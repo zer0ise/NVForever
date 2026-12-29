@@ -57,6 +57,20 @@ const TOPICS: &[Topic] = &[
         ],
     ),
     (
+        "Mod names, Nexus IDs and pages",
+        "Real names for your mods, and a way back to where each one came from.",
+        &[
+            ("Can a mod have its real name, not the download's?", "Yes. Right-click it, Fetch mod name. The Rename box opens with its name from Nexus filled in, and you can change it first. A new download from Nexus is offered its real name when you install it, with the download's name still in the list."),
+            ("Can I do several at once?", "Yes. Pick them, right-click one, Fetch mod names. You see every new name before anything is renamed. Picked mods without a Nexus ID are left out."),
+            ("Does a new name break anything?", "No. The mod keeps its place in the list, note, tags, version and update checks. Close the game first: mods can't be renamed while it runs."),
+            ("Why is there a file's name after the mod's?", "You have more than one file from that page, or it's an extra from it. The file's name tells them apart."),
+            ("What is the + in the Nexus ID column?", "That mod has no Nexus ID. Double-click the +, or right-click, Set Nexus ID or page. Type the number or paste the address of its page on Nexus. Its name and author can be fetched then, and Open on Nexus works."),
+            ("What if a mod isn't on Nexus?", "Paste the address of its page in the same box, whatever site it's on. The column shows the site, and right-clicking the mod opens the page."),
+            ("Can I change a Nexus ID?", "One you set, yes: double-click it. Leave the box empty to take it away. One from a download's name can't be changed."),
+            ("Why does a mod I gave an ID show no updates?", "The ID says which mod it is, not which file or version you have. Install it from its Nexus download and updates show. Mods from other sites aren't checked."),
+        ],
+    ),
+    (
         "Updates and downloads from Nexus",
         "Finding newer versions, and Mod Manager Download.",
         &[
@@ -65,9 +79,6 @@ const TOPICS: &[Topic] = &[
             ("What do the words in the Update column mean?", "Newest: you have the latest version of that file. Update: there is a newer one. Old file: it's no longer offered, and nothing on the page is clearly its next version. Skipped: you chose to ignore that update."),
             ("How do I see only the mods with an update?", "Pick Updates in the list beside the search box."),
             ("How do I update a mod?", "Right-click, Get the update. The new version takes the old one's place in the list, with its note and tags. In the installer, pick another name to keep both."),
-            ("Can a mod have its real name, not the download's?", "Yes. Right-click it, Fetch mod name. It works on several picked mods too. Its place in the list, note, tags and update checks stay. A new download from Nexus is offered its real name when you install it."),
-            ("What if a mod has no Nexus ID?", "Double-click the + in its Nexus ID column, or right-click, Set Nexus ID or page. Type the number or paste the address of its page. Then its name, author and page can be fetched."),
-            ("What if a mod isn't on Nexus?", "Paste the address of its page in the same place, whatever site it's on. Right-click the mod to open it. Updates are only checked on Nexus."),
             ("Does an update keep the files I hid?", "No. The new version comes with all its files, so look at its conflicts again."),
             ("How do I use Mod Manager Download?", "In the Downloads tab, press Open its links here, then Connect. After that, the button on a New Vegas mod's page downloads into that tab."),
             ("Will my other mod manager lose its links?", "Only for New Vegas. Links for other games still go to the program that had them, and Give them back undoes the change."),

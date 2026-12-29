@@ -271,6 +271,16 @@ impl App {
         if let Some(url) = self.own_page(name) {
             item(ui, &format!("Open on {}", resources::site_of(url)), &format!("Opens the mod's page in your browser.\n{url}"), NexusAct::Open(name.into()));
         }
+        // The picked ones that have a number, also when this row is one that has none.
+        let (n, left) = (self.to_name(name).len(), self.unnumbered(name));
+        if n > 0 {
+            let text = if n > 1 { format!("Fetch {n} mod names…") } else { "Fetch mod name…".into() };
+            let mut tip = "Gets the mod's name from its page on Nexus, to use in place of its download's name.".to_string();
+            if left > 0 {
+                tip += &format!("\n{} picked without a Nexus ID: left out.", many(left, "mod"));
+            }
+            item(ui, &text, &tip, NexusAct::Name(name.into()));
+        }
         if self.nexus_of(name).is_none() {
             return;
         }
@@ -281,9 +291,6 @@ impl App {
             }
             item(ui, if skipped { "Stop skipping the update" } else { "Skip this update" }, "Only this version. The next one shows again.", NexusAct::Skip(name.into()));
         }
-        let n = self.to_name(name).len();
-        let text = if n > 1 { format!("Fetch {n} mod names…") } else { "Fetch mod name…".into() };
-        item(ui, &text, "Gets the mod's name from its page on Nexus, to use in place of its download's name.", NexusAct::Name(name.into()));
         item(ui, "Open on Nexus", "Opens the mod's page in your browser.", NexusAct::Open(name.into()));
     }
 
@@ -333,10 +340,16 @@ impl App {
     /// The mods a click on `name`'s row is about: all picked ones when it is one of them. Only
     /// those from Nexus.
     fn to_name(&self, name: &str) -> Vec<String> {
+        let picked = self.mod_selected.contains(name);
+        self.mod_rows.iter().filter(|r| !r.separator && if picked { self.mod_selected.contains(&r.name) } else { r.name == name }).filter(|r| self.nexus_of(&r.name).is_some()).map(|r| r.name.clone()).collect()
+    }
+
+    /// How many of the mods picked with `name` have no number, so no name can be fetched.
+    fn unnumbered(&self, name: &str) -> usize {
         if !self.mod_selected.contains(name) {
-            return vec![name.to_string()];
+            return 0;
         }
-        self.mod_rows.iter().filter(|r| !r.separator && self.mod_selected.contains(&r.name) && self.nexus_of(&r.name).is_some()).map(|r| r.name.clone()).collect()
+        self.mod_rows.iter().filter(|r| !r.separator && self.mod_selected.contains(&r.name) && self.nexus_of(&r.name).is_none()).count()
     }
 
     fn fetch_names(&mut self, names: Vec<String>, ctx: &egui::Context) {
