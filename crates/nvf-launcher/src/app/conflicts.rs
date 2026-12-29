@@ -317,17 +317,20 @@ impl App {
 
     fn make_flags(&mut self) {
         let none = std::collections::BTreeSet::new();
-        self.mod_flags = self.folder_files.iter().map(|(name, files)| (name.clone(), mod_flags::flag(files, self.mod_facts.get(name).map_or(&none, |f| &f.calls)))).filter(|(_, f)| f.word.is_some()).collect();
+        // Not Working yet while its scripts are still to be read.
+        let read = |name: &String, files: &[String]| self.mod_facts.contains_key(name) || mod_flags::to_read(files).is_empty();
+        self.mod_flags = self.folder_files.iter().map(|(name, files)| (name, files, mod_flags::flag(files, self.mod_facts.get(name).map_or(&none, |f| &f.calls)))).filter(|(name, files, f)| f.word.is_some_and(|w| w != Word::Working || read(name, files))).map(|(name, _, f)| (name.clone(), f)).collect();
     }
 }
 
 /// The colour of a flag. The word says it too.
-pub(super) fn flag_ink(word: Option<Word>) -> Color32 {
+pub(super) fn flag_ink(ui: &egui::Ui, word: Option<Word>) -> Color32 {
     let p = theme::p();
     match word {
         Some(Word::Nothing) => p.bad,
-        Some(Word::Partly | Word::Unknown) => p.gold,
-        Some(Word::BuiltIn | Word::Working) => p.good,
+        Some(Word::Partly | Word::Unknown) => p.caution(),
+        Some(Word::BuiltIn) => ui.visuals().strong_text_color(),
+        Some(Word::Working) => p.go(),
         None => p.weak,
     }
 }

@@ -32,14 +32,14 @@ impl ModCol {
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
             ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
             ModCol::Priority => ("priority", "Load Order", 78.0, true, "A higher number sits lower and wins a loose-file conflict."),
-            ModCol::Functions => ("flags", "Functions", 118.0, true, "Whether the mod's script extender functions and DLLs work in NVForever: Working, Partly, Does nothing, Unknown or Built in. Hover a word for the numbers. Empty: it uses none."),
+            ModCol::Functions => ("flags", "Functions", 118.0, true, "Whether the mod's script extender functions and DLLs work in NVForever: Working, Partly, Does nothing, Unknown, or Built in: you don't need the mod. Hover a word for the numbers. Empty: there is nothing in the mod for the game."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download. Double-click an empty one to set it, or the mod's page on another site."),
             ModCol::Update => ("update", "Update", 96.0, false, "Whether Nexus has a newer version, as of the last check: Newest, Update, Old file (no longer offered) or Skipped. Tools, Check for updates looks again. Empty: not from Nexus, or not checked."),
             ModCol::Author => ("author", "Author", 110.0, false, "Who made it, from its page on Nexus. Filled in by Tools, Check for updates."),
             ModCol::Uploader => ("uploader", "Uploader", 110.0, false, "Whose page it is on Nexus. Filled in by Tools, Check for updates."),
-            ModCol::Installed => ("installed", "Installed", 135.0, false, "When it was installed here."),
+            ModCol::Installed => ("installed", "Installed", 135.0, false, "When it was installed here, or, for one put in the mods folder by hand, when its folder was made."),
             ModCol::Notes => ("notes", "Notes", 181.0, false, "Your note. Double-click here on a mod's row to write one."),
         }
     }
@@ -226,7 +226,7 @@ impl App {
             ModCol::Update => self.nexus.word(name).map(|(_, word)| word).unwrap_or_default(),
             ModCol::Author => self.nexus_page(name).map(|p| p.author.clone()).unwrap_or_default(),
             ModCol::Uploader => self.nexus_page(name).map(|p| p.uploader.clone()).unwrap_or_default(),
-            ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| log_tab::local_time(when.trim())).unwrap_or_default(),
+            ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| log_tab::local_time(when.trim())).or_else(|| self.mod_made.get(name).map(|&secs| log_tab::to_the_minute(secs))).unwrap_or_default(),
             ModCol::Notes => self.mod_notes.get(name).and_then(|n| n.lines().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string()).unwrap_or_default(),
         }
     }

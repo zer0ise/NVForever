@@ -126,10 +126,12 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
         Some(Word::Unknown)
     } else if !none.is_empty() {
         Some(Word::Partly)
-    } else if !have.is_empty() {
+    } else if !have.is_empty() && !rest {
+        // Only for a mod you can do without: turning off one whose menus are used breaks them.
         Some(Word::BuiltIn)
     } else {
-        (!calls.is_empty()).then_some(Word::Working)
+        // Nothing of it needs what the engine may lack: it works too. An empty mod says nothing.
+        keys.iter().any(|k| !not_for_the_game(k)).then_some(Word::Working)
     };
     let mut why: Vec<String> = Vec::new();
     if !lost.is_empty() {
@@ -140,7 +142,7 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
         why.push(format!("NVForever does not load DLLs, and the launcher does not know {}. What it did may be missing.", strange.join(", ")));
     }
     if !have.is_empty() {
-        let end = if rest { "Keep the mod: its other files are still used." } else { "The mod is not needed." };
+        let end = if rest { "Keep the mod: the game still uses its other files." } else { "You can remove this mod." };
         why.push(format!("NVForever does the work of {} itself. {end}", have.join(", ")));
     }
     let list = |names: &[&str]| {
@@ -158,7 +160,10 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
             }
         }
     }
-    Flag { word, spare: word == Some(Word::BuiltIn) && !rest, why: why.join("\n") }
+    if why.is_empty() && word.is_some() {
+        why.push("It needs no script extender functions or DLLs, so NVForever isn't missing anything for it.".into());
+    }
+    Flag { word, spare: word == Some(Word::BuiltIn), why: why.join("\n") }
 }
 
 fn functions() -> &'static HashMap<&'static str, u8> {
@@ -490,11 +495,13 @@ mod tests {
         assert_eq!(word(&["nvse/plugins/ttwplayerhairprototype.dll", "readme.txt"]), Some(Word::Nothing));
         assert_eq!(word(&["nvse/plugins/anacnative.dll", "a.esp"]), Some(Word::Partly));
         assert_eq!(word(&["nvse/plugins/somebody_new.dll"]), Some(Word::Unknown), "never called broken");
-        assert_eq!(word(&["textures/a.dds", "a.esp"]), None);
+        let plain = flag(&keys(&["textures/a.dds", "a.esp"]), &BTreeSet::new());
+        assert!(plain.word == Some(Word::Working) && !plain.tell() && plain.why.contains("needs no script extender"), "{plain:?}");
+        assert_eq!((word(&[]), word(&["readme.txt", "fomod/info.xml"])), (None, None), "nothing in it to work");
         let spare = flag(&keys(&["nvse/plugins/jip_nvse.dll"]), &BTreeSet::new());
         assert!(spare.word == Some(Word::BuiltIn) && spare.spare && spare.tell(), "{spare:?}");
         let kept = flag(&keys(&["nvse/plugins/mcm.dll", "menus/mcm.xml"]), &BTreeSet::new());
-        assert!(kept.word == Some(Word::BuiltIn) && !kept.spare && !kept.tell() && kept.why.contains("Keep the mod"), "{kept:?}");
+        assert!(kept.word == Some(Word::Working) && !kept.spare && !kept.tell() && kept.why.contains("Keep the mod"), "{kept:?}");
         // Its settings alone are a reason to keep it.
         assert!(!flag(&keys(&["nvse/plugins/yui.dll", "nvse/plugins/yui.ini"]), &BTreeSet::new()).spare);
     }

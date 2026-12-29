@@ -21,23 +21,21 @@ impl How {
 
 const TO_BIN: &str = if cfg!(windows) { "Move to Recycle Bin" } else { "Move to Trash" };
 
-/// The box's buttons: what was picked, and whether it was called off. For good stands apart, at
-/// the other end, so it is not hit by mistake.
+/// The box's buttons: what was picked, and whether it was called off. In
+/// one group at the right, as every box has them; for good is the red one, furthest out.
 pub(super) fn delete_buttons(ui: &mut egui::Ui) -> (Option<How>, bool) {
     ui.add_space(12.0);
     let mut how = None;
     let mut no = false;
-    ui.horizontal(|ui| {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        no = ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked();
+        if ui.add(gold_button(TO_BIN, true)).clicked() {
+            how = Some(How::Bin);
+        }
         let red = theme::button(theme::Kind::Regular, RichText::new("Delete for good").color(theme::p().bad));
         if ui.add(red).on_hover_text("It can't be brought back.").clicked() {
             how = Some(How::ForGood);
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            no = ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked();
-            if ui.add(gold_button(TO_BIN, true)).clicked() {
-                how = Some(How::Bin);
-            }
-        });
     });
     (how, no)
 }

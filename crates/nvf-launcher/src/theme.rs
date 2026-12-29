@@ -100,6 +100,20 @@ impl Palette {
     pub fn radius(&self, n: u8) -> u8 {
         if self.corner == 0 { 0 } else { n }
     }
+
+    /// Green for what works: the accent in a green theme, whose `good` is another hue so that
+    /// it stands apart from it.
+    pub fn go(&self) -> Color32 {
+        let [r, g, b, _] = self.accent_text.to_array().map(u32::from);
+        if g > r && g * 10 > b * 13 { self.accent_text } else { self.good }
+    }
+
+    /// Amber for what works in part: the accent where that is amber, else the loser's colour,
+    /// which is one in every theme.
+    pub fn caution(&self) -> Color32 {
+        let [r, g, b, _] = self.accent_text.to_array().map(u32::from);
+        if r >= g && g * 10 > r * 6 && g > b + 60 { self.accent_text } else { self.loser }
+    }
 }
 
 /// A theme: its INI id, the name the dropdown shows, and who made it.

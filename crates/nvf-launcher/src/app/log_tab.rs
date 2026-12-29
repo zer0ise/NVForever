@@ -79,7 +79,11 @@ pub(super) fn local_time(stamp: &str) -> String {
         [y, m, d, time] => crate::game_times::utc_secs(&format!("{y}{m}{d}"), time),
         _ => None,
     };
-    let Some(secs) = secs else { return stamp.to_string() };
+    secs.map_or_else(|| stamp.to_string(), to_the_minute)
+}
+
+/// Seconds since 1970 as a date and a time in the system's zone.
+pub(super) fn to_the_minute(secs: u64) -> String {
     let words = when(secs);
     match words.rfind(':') {
         Some(at) if !words.ends_with("UTC") => words[..at].to_string(),

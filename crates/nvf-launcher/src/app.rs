@@ -378,6 +378,8 @@ pub struct App {
     mod_notes: HashMap<String, String>,
     /// Each mod's install source line, from the last folder scan: the row's tooltip.
     mod_sources: HashMap<String, String>,
+    /// When each mod's folder was made, for those without an install record.
+    mod_made: HashMap<String, u64>,
     /// The `mod-order.txt` lines already logged as not a mod this run, so a reload does not
     /// write the same line into `mods.log` again.
     not_mods_logged: HashSet<String>,
@@ -1206,6 +1208,7 @@ impl App {
             content_types: HashMap::new(),
             mod_notes: HashMap::new(),
             mod_sources: HashMap::new(),
+            mod_made: HashMap::new(),
             not_mods_logged: HashSet::new(),
             columns: columns::Columns::default(),
             save_columns: false,
@@ -6244,7 +6247,7 @@ impl App {
                                             ),
                                             ModCol::Functions => {
                                                 let flag = self.mod_flags.get(&name);
-                                                plain(ui, conflicts::flag_ink(flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
+                                                plain(ui, conflicts::flag_ink(ui, flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
                                             }
                                             ModCol::Priority => {
                                                 ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Load order. A higher number sits lower and wins a loose-file conflict.");
@@ -6266,7 +6269,7 @@ impl App {
                                                 None if self.may_number(&name) => "Set by you. Double-click to change it.".into(),
                                                 None => "The mod's number on Nexus, from the name of its download.".to_string(),
                                             }),
-                                            ModCol::Installed => plain(ui, theme::p().weak, source.as_deref().unwrap_or("")),
+                                            ModCol::Installed => plain(ui, theme::p().weak, source.as_deref().filter(|s| s.contains(" · ")).unwrap_or("When its folder was put in the mods folder. The launcher didn't install it.")),
                                             ModCol::Notes => plain(ui, theme::p().weak, self.mod_notes.get(&name).map_or("", |n| n.trim())),
                                         }
                                     });
