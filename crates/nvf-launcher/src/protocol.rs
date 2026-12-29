@@ -10,7 +10,7 @@ use std::{
 pub(crate) fn channel_args(mut args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut out = vec![crate::channel::HANDOFF_ARG.into()];
     while let Some(arg) = args.next() {
-        if arg == "--add-source" {
+        if arg == "--add-source" || arg == NXM_ARG {
             out.push(arg);
             out.extend(args.next());
         }
@@ -18,10 +18,20 @@ pub(crate) fn channel_args(mut args: impl Iterator<Item = OsString>) -> Vec<OsSt
     out
 }
 
+/// Before a link Nexus hands over (src/nexus.rs).
+const NXM_ARG: &str = "--nxm";
+
+/// The Nexus link among a start's arguments.
+pub(crate) fn nxm_arg(mut args: impl Iterator<Item = OsString>) -> Option<String> {
+    args.find(|a| a == NXM_ARG)?;
+    args.next()?.into_string().ok()
+}
+
 pub struct Inbox {
     _lock: File,
     dir: PathBuf,
     next: Instant,
+    next_nxm: Instant,
 }
 
 pub enum Startup {
@@ -45,8 +55,10 @@ pub fn start() -> Startup {
         });
     }
     let source = codemods::cli_source(std::env::args_os().skip(1)).and_then(Result::ok);
+    let nxm = nxm_arg(std::env::args_os().skip(1));
+    let note = source.as_deref().map(|s| ("link", s)).or(nxm.as_deref().map(|s| ("nxm", s)));
     if let Some(home) = fnv_install::EngineHome::user().filter(codemods::writable_home) {
-        return route(&home.root, source.as_deref()).unwrap_or(Open(None));
+        return route(&home.root, note).unwrap_or(Open(None));
     }
     Open(None)
 }
@@ -66,7 +78,8 @@ pub(crate) fn reacquire(home: &fnv_install::EngineHome) -> Option<Inbox> {
     None
 }
 
-fn route(root: &Path, source: Option<&str>) -> std::io::Result<Startup> {
+/// `note`: what to hand to a launcher that is open already, with its file's ending.
+fn route(root: &Path, note: Option<(&str, &str)>) -> std::io::Result<Startup> {
     let dir = root.join("add-source-inbox");
     if codemods::checked_metadata(&dir)?.is_none() {
         fs::create_dir_all(&dir)?;
@@ -88,11 +101,12 @@ fn route(root: &Path, source: Option<&str>) -> std::io::Result<Startup> {
             _lock: lock,
             dir,
             next: Instant::now(),
+            next_nxm: Instant::now(),
         }))),
         Err(std::fs::TryLockError::WouldBlock) => {
-            if let Some(repo) = source {
-                let path = dir.join(format!("{}.link", uuid::Uuid::new_v4()));
-                if fnv_install::write_whole(&path, repo.as_bytes()).is_ok() {
+            if let Some((ending, text)) = note {
+                let path = dir.join(format!("{}.{ending}", uuid::Uuid::new_v4()));
+                if fnv_install::write_whole(&path, text.as_bytes()).is_ok() {
                     return Ok(Forwarded);
                 }
             }
@@ -109,7 +123,18 @@ impl Inbox {
         self.next = Instant::now() + Duration::from_secs(1);
         self.take()
     }
+    /// A Nexus link another start handed over.
+    pub(crate) fn poll_nxm(&mut self) -> Option<String> {
+        if Instant::now() < self.next_nxm {
+            return None;
+        }
+        self.next_nxm = Instant::now() + Duration::from_secs(1);
+        self.take_kind("nxm", |text| crate::nexus::Link::read(&text).is_ok().then_some(text))
+    }
     fn take(&self) -> Option<String> {
+        self.take_kind("link", |text| codemods::cli_source(["--add-source".into(), text.into()]).and_then(Result::ok))
+    }
+    fn take_kind(&self, ending: &str, read: impl Fn(String) -> Option<String>) -> Option<String> {
         use std::io::Read;
         const LIMIT: u64 = 512;
         if !codemods::checked_metadata(&self.dir).ok()??.is_dir() {
@@ -119,7 +144,7 @@ impl Inbox {
             .ok()?
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|s| s == "link"))
+            .filter(|p| p.extension().is_some_and(|s| s == ending))
             .collect();
         paths.sort_unstable();
         for path in paths {
@@ -137,8 +162,8 @@ impl Inbox {
             if fs::remove_file(&path).is_err() || !valid {
                 continue;
             }
-            if let Some(Ok(repo)) = codemods::cli_source(["--add-source".into(), value.into()]) {
-                return Some(repo);
+            if let Some(found) = read(value) {
+                return Some(found);
             }
         }
         None
@@ -146,7 +171,7 @@ impl Inbox {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn command(path: &str) -> Option<String> {
+fn command(path: &str, arg: &str) -> Option<String> {
     let drive = matches!(
         path.as_bytes(),
         [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
@@ -161,7 +186,7 @@ fn command(path: &str) -> Option<String> {
         && !path.ends_with('\\')
         && !path.contains(['"', '%'])
         && !path.chars().any(char::is_control))
-    .then(|| format!(r#""{path}" --add-source "%1""#))
+    .then(|| format!(r#""{path}" {arg} "%1""#))
 }
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop(path: &str) -> Option<String> {
@@ -239,13 +264,74 @@ fn register(_: &str) {}
 
 #[cfg(windows)]
 fn register(path: &str) {
-    if let Some(cmd) = command(path) {
+    if let Some(cmd) = command(path, "--add-source") {
         let root = r"Software\Classes\nvforever";
         set_value(root, "", "URL:NVForever Protocol");
         set_value(root, "URL Protocol", "");
         set_value(&format!(r"{root}\shell\open\command"), "", &cmd);
     }
 }
+
+const NXM_KEY: &str = r"Software\Classes\nxm";
+
+/// The command that opens Nexus's `nxm://` links now, for this Windows account or for all.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn nxm_command() -> Option<String> {
+    use windows_sys::Win32::System::Registry::*;
+    let key: Vec<u16> = r"nxm\shell\open\command".encode_utf16().chain([0]).collect();
+    let mut out = vec![0u16; 2048];
+    let mut size = u32::try_from(out.len() * 2).ok()?;
+    // SAFETY:
+    // Sound: the key is terminated and lives through the call, and the output buffer has size
+    // bytes. RegGetValueW ends the text it writes.
+    let r = unsafe { RegGetValueW(HKEY_CLASSES_ROOT, key.as_ptr(), std::ptr::null(), RRF_RT_REG_SZ, std::ptr::null_mut(), out.as_mut_ptr().cast(), &mut size) };
+    let text = String::from_utf16_lossy(out.get(..(size as usize / 2).saturating_sub(1))?);
+    (r == 0 && !text.trim().is_empty()).then_some(text)
+}
+#[cfg(not(windows))]
+pub(crate) fn nxm_command() -> Option<String> {
+    None
+}
+
+/// Whether `command` starts an NVForever launcher.
+pub(crate) fn nxm_is_ours(command: &str) -> bool {
+    command.contains(&format!(" {NXM_ARG} "))
+}
+
+/// Nexus's links open this launcher from now on. Only when the player asked for it.
+#[cfg(windows)]
+pub(crate) fn nxm_take() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let cmd = exe.to_str().and_then(|p| command(p, NXM_ARG)).ok_or("Windows can't open links with a program in this folder.")?;
+    set_value(NXM_KEY, "", "URL:NXM Protocol");
+    set_value(NXM_KEY, "URL Protocol", "");
+    set_value(&format!(r"{NXM_KEY}\shell\open\command"), "", &cmd);
+    if nxm_command().as_deref() == Some(cmd.as_str()) { Ok(()) } else { Err("Windows did not take the change.".into()) }
+}
+#[cfg(not(windows))]
+pub(crate) fn nxm_take() -> Result<(), String> {
+    Err("Set it in your desktop's own settings.".into())
+}
+
+/// Nexus's links open `before` again, or nothing when that is empty.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn nxm_give_back(before: &str) {
+    use windows_sys::Win32::System::Registry::*;
+    if !before.trim().is_empty() {
+        return set_value(&format!(r"{NXM_KEY}\shell\open\command"), "", before);
+    }
+    let key: Vec<u16> = NXM_KEY.encode_utf16().chain([0]).collect();
+    // SAFETY:
+    // Sound: the key is terminated and lives through the call. It is this account's own `nxm`
+    // entry, and only when nothing opened these links before the launcher did.
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr());
+    }
+}
+#[cfg(not(windows))]
+pub(crate) fn nxm_give_back(_: &str) {}
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -305,13 +391,36 @@ fn set_value(key: &str, name: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nexus_link_reaches_the_launcher_that_is_open() {
+        let root = std::env::temp_dir().join(format!("nvf-nxm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let link = "nxm://newvegas/mods/85459/files/1000123?key=abc&expires=1700000000&user_id=5";
+        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>().into_iter();
+        assert_eq!(nxm_arg(args(&["--nxm", link])).as_deref(), Some(link));
+        assert_eq!(nxm_arg(args(&["--add-source", link])), None);
+        assert!(channel_args(args(&["--nxm", link])).contains(&link.into()), "the other build gets it too");
+        let Open(Some(mut inbox)) = route(&root, None).unwrap() else { panic!("no inbox") };
+        assert!(matches!(route(&root, Some(("nxm", link))), Ok(Forwarded)));
+        assert_eq!(inbox.take(), None, "it is no source");
+        assert_eq!(inbox.poll_nxm().as_deref(), Some(link));
+        inbox.next_nxm = Instant::now();
+        assert_eq!(inbox.poll_nxm(), None, "once");
+        let cmd = command(r"C:\Program Files\app.exe", NXM_ARG).unwrap();
+        assert!(nxm_is_ours(&cmd) && !nxm_is_ours(r#""C:\MO2\nxmhandler.exe" "%1""#));
+        drop(inbox);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn commands() {
         assert_eq!(
-            command(r"C:\Program Files\app.exe").unwrap(),
+            command(r"C:\Program Files\app.exe", "--add-source").unwrap(),
             r#""C:\Program Files\app.exe" --add-source "%1""#
         );
-        assert!(command(r"\\server\share\app.exe").is_some());
+        assert!(command(r"\\server\share\app.exe", "--add-source").is_some());
         for bad in [
             "C:\\a\n",
             "C:\\a\0",
@@ -323,7 +432,7 @@ mod tests {
             r"C:relative",
             r"\\server\share",
         ] {
-            assert!(command(bad).is_none())
+            assert!(command(bad, "--add-source").is_none())
         }
         assert!(desktop("/a b%$\"\\").unwrap().ends_with(
             r#"Exec="/a b%%\\$\\"\\\\" --add-source %u
@@ -370,13 +479,13 @@ mod tests {
         let Open(Some(inbox)) = route(&root, None).unwrap() else {
             panic!()
         };
-        assert!(matches!(route(&root, Some("owner/repo")), Ok(Forwarded)));
+        assert!(matches!(route(&root, Some(("link", "owner/repo"))), Ok(Forwarded)));
         assert_eq!(inbox.take().as_deref(), Some("owner/repo"));
         fs::write(inbox.dir.join("bad.link"), "../bad").unwrap();
         assert!(inbox.take().is_none());
         drop(inbox);
         assert!(matches!(
-            route(&root, Some("owner/repo")),
+            route(&root, Some(("link", "owner/repo"))),
             Ok(Open(Some(_)))
         ));
         fs::remove_dir_all(root).unwrap();

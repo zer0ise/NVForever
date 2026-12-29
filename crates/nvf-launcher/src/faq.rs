@@ -56,6 +56,22 @@ const TOPICS: &[Topic] = &[
         ],
     ),
     (
+        "Updates and downloads from Nexus",
+        "Finding newer versions, and Mod Manager Download.",
+        &[
+            ("How do I check for updates?", "Tools, Check for updates. It asks Nexus about every mod that came from there, in a few seconds. You don't need an account for it."),
+            ("What do the words in the Update column mean?", "Newest: you have the latest version of that file. Update: there is a newer one. Old file: it's no longer offered, and nothing on the page is clearly its next version. Skipped: you chose to ignore that update."),
+            ("How do I see only the mods with an update?", "Pick Updates in the list beside the search box."),
+            ("How do I update a mod?", "Right-click, Get the update. The new version takes the old one's place in the list, with its note and tags. In the installer, pick another name to keep both."),
+            ("Does an update keep the files I hid?", "No. The new version comes with all its files, so look at its conflicts again."),
+            ("How do I use Mod Manager Download?", "In the Downloads tab, press Open its links here, then Connect. After that, the button on a New Vegas mod's page downloads into that tab."),
+            ("Will my other mod manager lose its links?", "Only for New Vegas. Links for other games still go to the program that had them, and Give them back undoes the change."),
+            ("Why does it need a key?", "Nexus only hands downloads to a program that has a key from your account. It stays on this PC and only ever goes to Nexus. Disconnect deletes it here."),
+            ("Why does a page open instead of a download?", "Only Nexus Premium accounts can download straight from the launcher. Without it, press Slow Download on the page and the file comes here."),
+            ("Why is a mod's Update empty?", "The launcher can't tell which file it is. That's so for mods you made or renamed, and ones from other sites."),
+        ],
+    ),
+    (
         "The Functions column",
         "What Working, Partly, Does nothing, Unknown and Built in mean.",
         &[

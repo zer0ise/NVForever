@@ -340,6 +340,7 @@ impl App {
                 }
             }
         }
+        self.refresh_news();
         let text = crate::modlist::mod_plugins_text(&record);
         if text != recorded && guard_write(&record_path, self.game().as_ref()).is_ok() {
             if let Err(e) = write_whole(&record_path, text.as_bytes()) {

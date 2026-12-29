@@ -3,6 +3,7 @@
 //! several together, right-click to choose). Kept in `[Launcher] ModColumns`.
 
 use super::*;
+pub(super) use crate::nexus::short_name;
 
 /// A column after the name. The name has the room the others leave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,13 +15,16 @@ pub(super) enum ModCol {
     Plugins,
     Version,
     NexusId,
+    Update,
+    Author,
+    Uploader,
     Installed,
     Notes,
 }
 
 impl ModCol {
     /// In the order they stand in the table at first.
-    pub(super) const ALL: [ModCol; 9] = [ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Functions, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
+    pub(super) const ALL: [ModCol; 12] = [ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Functions, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Update, ModCol::Author, ModCol::Uploader, ModCol::Installed, ModCol::Notes];
 
     /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
     fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
@@ -32,6 +36,9 @@ impl ModCol {
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
+            ModCol::Update => ("update", "Update", 96.0, false, "Whether Nexus has a newer version, as of the last check: Newest, Update, Old file (no longer offered) or Skipped. Tools, Check for updates looks again. Empty: not from Nexus, or not checked."),
+            ModCol::Author => ("author", "Author", 110.0, false, "Who made it, from its page on Nexus. Filled in by Tools, Check for updates."),
+            ModCol::Uploader => ("uploader", "Uploader", 110.0, false, "Whose page it is on Nexus. Filled in by Tools, Check for updates."),
             ModCol::Installed => ("installed", "Installed", 135.0, false, "When it was installed here."),
             ModCol::Notes => ("notes", "Notes", 181.0, false, "Your note. Double-click here on a mod's row to write one."),
         }
@@ -102,6 +109,10 @@ impl Columns {
         let at = |c: Option<ModCol>| c.and_then(|c| self.order.iter().position(|&o| o == c));
         let at = at(before).or_else(|| at(last).map(|i| i + 1)).unwrap_or(0);
         self.order.insert(at, col);
+    }
+
+    pub(super) fn show(&mut self, col: ModCol) {
+        self.on[col as usize] = true;
     }
 
     pub(super) fn width(&self, col: ModCol) -> f32 {
@@ -197,45 +208,6 @@ fn sorted_view(mut keys: Vec<(usize, Option<SortKey>)>, down: bool) -> Vec<usize
 /// The least room the name keeps.
 pub(super) const NAME_NARROWEST: f32 = 80.0;
 
-/// A mod's number on Nexus and its version, from the name its download had: Nexus's old form
-/// `Name-12345-1-2-1700000000`, or its new one `Name 12345 1.2 2026-06-15T20-38Z R3pdMTpm`.
-pub(super) fn nexus_name(folder: &str) -> Option<(u32, String)> {
-    let number = |s: &str| s.trim().parse::<u32>().ok().filter(|n| (10..10_000_000).contains(n) && !s.starts_with('0'));
-    let words: Vec<&str> = folder.split(' ').collect();
-    let is_day = |w: &str| w.len() > 11 && w.as_bytes()[10] == b'T' && w.is_char_boundary(10) && w[..10].split('-').map(str::len).eq([4, 2, 2]);
-    if let Some(at) = words.iter().position(|w| is_day(w)) {
-        // The version may be missing.
-        let id = |i: usize| at.checked_sub(i).and_then(|i| number(words[i]));
-        return id(2).map(|n| (n, words[at - 1].to_string())).or_else(|| id(1).map(|n| (n, String::new())));
-    }
-    let parts: Vec<&str> = folder.split('-').collect();
-    let last = parts.last()?.trim();
-    let stamped = last.len() >= 9 && last.bytes().all(|b| b.is_ascii_digit());
-    let end = if stamped { parts.len() - 1 } else { parts.len() };
-    // A name can hold a small number of its own ("Fallout-3-..."): one of four digits or more first.
-    let find = |least: usize| (1..end).find(|&i| parts[i].trim().len() >= least && number(parts[i]).is_some());
-    let at = find(4).or_else(|| find(2))?;
-    // Without a time after it, only a number with a version after it is Nexus's.
-    if !stamped && at + 1 >= end {
-        return None;
-    }
-    // The version ends where the parts stop beginning with a figure.
-    let version: Vec<&str> = parts[at + 1..end].iter().map(|p| p.trim()).take_while(|p| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'v' | 'V'))).collect();
-    Some((number(parts[at])?, version.join(".")))
-}
-
-/// A mod's name without what Nexus put after it: the number, the version and the time.
-pub(super) fn short_name(folder: &str) -> &str {
-    let Some((id, _)) = nexus_name(folder) else { return folder };
-    let id = id.to_string();
-    let cut = folder.match_indices(&id).map(|(i, _)| i).find(|&i| {
-        let after = folder[i + id.len()..].chars().next();
-        folder[..i].ends_with([' ', '-']) && after.is_none_or(|c| matches!(c, ' ' | '-'))
-    });
-    let short = cut.map_or(folder, |i| folder[..i].trim_end_matches([' ', '-']));
-    if short.is_empty() { folder } else { short }
-}
-
 impl App {
     /// What a column says about row `i`, as plain text: for the table and to fit its width.
     pub(super) fn mod_col_text(&self, col: ModCol, i: usize) -> String {
@@ -249,8 +221,11 @@ impl App {
             ModCol::Priority => crate::modlist::priority(self.mod_rows.iter().take(i).filter(|r| !r.separator).count()).to_string(),
             ModCol::Functions => self.mod_flags.get(name).map(|f| f.label().to_string()).unwrap_or_default(),
             ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
-            ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
-            ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
+            ModCol::Version => self.nexus_of(name).map(|n| n.version).unwrap_or_default(),
+            ModCol::NexusId => self.nexus_of(name).map(|n| n.mod_id.to_string()).unwrap_or_default(),
+            ModCol::Update => self.nexus.word(name).map(|(_, word)| word).unwrap_or_default(),
+            ModCol::Author => self.nexus_page(name).map(|p| p.author.clone()).unwrap_or_default(),
+            ModCol::Uploader => self.nexus_page(name).map(|p| p.uploader.clone()).unwrap_or_default(),
             ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| log_tab::local_time(when.trim())).unwrap_or_default(),
             ModCol::Notes => self.mod_notes.get(name).and_then(|n| n.lines().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string()).unwrap_or_default(),
         }
@@ -270,8 +245,10 @@ impl App {
                 // The worst first.
                 Some(ModCol::Functions) => self.mod_flags.get(name).and_then(|f| f.word).map(|w| (vec![w as u64], String::new())),
                 Some(ModCol::Plugins) => number(self.folder_counts.get(name).copied().unwrap_or(0)),
-                Some(ModCol::NexusId) => nexus_name(name).map(|(id, _)| (vec![u64::from(id)], String::new())),
-                Some(ModCol::Version) => nexus_name(name).filter(|(_, v)| !v.is_empty()).map(|(_, v)| version_key(&v)),
+                Some(ModCol::NexusId) => self.nexus_of(name).map(|n| (vec![u64::from(n.mod_id)], String::new())),
+                // Those with one first.
+                Some(ModCol::Update) => self.nexus.word(name).map(|(place, word)| (vec![u64::from(place)], word)),
+                Some(ModCol::Version) => self.nexus_of(name).filter(|n| !n.version.is_empty()).map(|n| version_key(&n.version)),
                 // By the mods it loses to, then those it wins over.
                 Some(ModCol::Conflicts) => self.clash_counts.get(name).filter(|(w, l, _, _)| w + l > 0).map(|&(w, l, _, _)| (vec![l as u64, w as u64], String::new())),
                 Some(col) => words(self.mod_col_text(col, i)),
@@ -518,6 +495,7 @@ pub(super) fn column_lines(ui: &egui::Ui, edges: &[f32], beside: &[egui::Rangef]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nexus::nexus_name;
 
     #[test]
     fn an_edge_moves_with_the_pointer_and_nothing_else_does() {

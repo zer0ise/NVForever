@@ -23,6 +23,7 @@ mod compact;
 mod conflicts;
 mod log_tab;
 mod mods_warning;
+mod nexus_ui;
 mod parts;
 pub(crate) mod pictures;
 pub(crate) mod scan;
@@ -488,6 +489,8 @@ pub struct App {
     downloads_list: Option<Vec<(String, u64)>>,
     /// The download the Downloads tab is asking to remove.
     library_remove: Option<String>,
+    /// Updates and downloads from Nexus (src/app/nexus_ui.rs).
+    nexus: nexus_ui::Nexus,
     /// Archive copies into Downloads still running off the UI thread (`keep_download`).
     keep_jobs: Vec<KeepJob>,
     /// The window was closed while a Downloads copy ran: asking whether to quit anyway.
@@ -777,7 +780,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_PLUGINS, "Plugins", "Load order. An ESM should sit above the plugins that need it."),
     (TAB_CONFLICTS, "Conflicts", "Which mod wins each file two enabled mods both have."),
     (TAB_OVERWRITE, "Overwrite", "Files written outside any mod."),
-    (TAB_LIBRARY, "Downloads", "Archives kept from installs."),
+    (TAB_LIBRARY, "Downloads", "Downloads from Nexus, and the archives of your installs."),
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
@@ -794,7 +797,7 @@ const LOG_LINES: usize = 500;
 /// The Overwrite tab lists at most this many files; the header counts them all.
 const OVERWRITE_LINES: usize = 500;
 /// What the mod list's filter shows, in `mod_filter`'s order.
-const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin", "Function issues"];
+const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin", "Function issues", "Updates"];
 /// The mod table's columns, in points. The name column takes the room that is left.
 const MOD_COL_GRIP: f32 = 14.0;
 const MOD_COL_BOX: f32 = 20.0;
@@ -1249,6 +1252,7 @@ impl App {
             path_dialog: None,
             downloads_list: None,
             library_remove: None,
+            nexus: nexus_ui::Nexus::default(),
             keep_jobs: Vec::new(),
             keep_quit_ask: false,
             keep_quit_ok: false,
@@ -1522,6 +1526,9 @@ impl App {
         if let Some(source) = crate::codemods::cli_source(std::env::args_os().skip(1)) {
             app.code_mods = crate::codemods::view::Browser::from_cli(source);
             app.page = Page::CodeMods;
+        }
+        if let Some(link) = crate::protocol::nxm_arg(std::env::args_os().skip(1)) {
+            app.take_link(&link, &cc.egui_ctx);
         }
         app
     }
@@ -2245,7 +2252,11 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Some(link) = self.inbox.as_mut().and_then(crate::protocol::Inbox::poll_nxm) {
+            self.take_link(&link, ctx);
+        }
         self.poll_news();
+        self.poll_nexus(ctx);
         self.poll_keeps(ctx);
         self.poll_install(ctx);
         self.auto_refresh(ctx);
@@ -5028,6 +5039,7 @@ impl App {
                         self.overwrite_list = None;
                     }
                     if id == TAB_LIBRARY {
+                        self.forget_nexus_state();
                         self.downloads_list = None;
                         self.library_remove = None;
                     }
@@ -5552,7 +5564,7 @@ impl App {
     }
 
     /// The Downloads tab: the archives kept in the launcher's `downloads` folder (plan item 23).
-    /// A copy of each archive is kept after it installs; nothing is downloaded here.
+    /// A copy of each archive is kept after it installs; downloads from Nexus arrive here too.
     fn library_tab(&mut self, ui: &mut egui::Ui) {
         let Some(home) = self.home.clone() else {
             ui.label(RichText::new("No launcher home folder, so no downloads.").small().color(theme::p().weak));
@@ -5563,8 +5575,9 @@ impl App {
             self.downloads_list = Some(download_files(&dir));
         }
         let files = self.downloads_list.clone().unwrap_or_default();
+        self.nexus_lines(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Downloads").small().color(theme::p().accent_text)).on_hover_text("Archives that were installed, kept so they can be installed again. Nothing is downloaded from the internet.");
+            ui.label(RichText::new("Downloads").small().color(theme::p().accent_text)).on_hover_text("What came from Nexus, and the archives you installed, kept so they can be installed again.");
             let count = if files.len() == 1 { "1 archive".to_string() } else { format!("{} archives", files.len()) };
             ui.label(RichText::new(count).small().color(theme::p().weak));
             if ui.add(theme::button(theme::Kind::Regular, "Reload").small()).clicked() {
@@ -5587,7 +5600,7 @@ impl App {
         }
         if files.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new("Nothing kept yet. A copy of an archive is put here after it installs, so it can be installed again.").small().color(theme::p().weak));
+            ui.label(RichText::new("Nothing here yet. Downloads from Nexus arrive here, and a copy of an archive is kept after it installs.").small().color(theme::p().weak));
             return;
         }
         // A mod's own record names the archive it came from (`note_install`).
@@ -5811,16 +5824,19 @@ impl App {
             }
         };
         let (title, running_text) = match (installing, self.keep_jobs.is_empty()) {
+            (false, true) => ("A download is still running", "A download from Nexus is still running."),
             (true, true) => ("An install is still running", "An install is still running."),
             (true, false) => ("An install is still running", "An install is still running. A copy of an archive into Downloads is too."),
             _ => ("A copy is still running", "A copy into Downloads is still running."),
         };
         let lost = if installing {
             "The install is stopped first: what it copied into the mods folder is removed, and a mod it was replacing is put back. A partly unpacked copy may stay in the system's temporary folder."
+        } else if self.keep_jobs.is_empty() {
+            "The download stops and has to start again."
         } else {
             "The mod stays installed. Its archive is not kept in Downloads, and a partly copied file is left in the downloads folder."
         };
-        let ends = if installing { "Close when it ends" } else { "Close when the copy ends" };
+        let ends = if installing || self.keep_jobs.is_empty() { "Close when it ends" } else { "Close when the copy ends" };
         let mut quit = false;
         match self.own_close {
             Some(OwnClose::Ask { why, other_open }) => {
@@ -5853,7 +5869,7 @@ impl App {
                     .resizable(false)
                     .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-12.0, -12.0))
                     .show(ctx, |ui| {
-                        ui.label(RichText::new(if installing { "The launcher closes when the install ends." } else { "The launcher closes when the copy into Downloads ends." }).small());
+                        ui.label(RichText::new(if installing { "The launcher closes when the install ends." } else if self.keep_jobs.is_empty() { "The launcher closes when the download ends." } else { "The launcher closes when the copy into Downloads ends." }).small());
                         if other_open {
                             ui.label(RichText::new("The other launcher is open on this home: change nothing here, or one may write over the other.").small().color(theme::p().bad));
                         }
@@ -6058,6 +6074,7 @@ impl App {
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
             let mut menu: Option<ModAct> = None;
+            let mut nexus_act = None;
             let mut rects = Vec::with_capacity(n);
             let fold_all = (self.mod_rows.iter().any(|r| r.separator && !r.collapsed), self.mod_rows.iter().any(|r| r.separator && r.collapsed));
             let sorted = self.mod_sort.is_some();
@@ -6196,6 +6213,16 @@ impl App {
                                             }
                                             ModCol::Plugins => plain(ui, theme::p().weak, "Plugins in this folder."),
                                             ModCol::Version => plain(ui, theme::p().weak, "The version, from the name of the mod's download."),
+                                            ModCol::Update => {
+                                                let ink = match self.nexus.word(&name).map(|w| w.0) {
+                                                    Some(0) => theme::p().gold,
+                                                    Some(1) => theme::p().bad,
+                                                    _ => theme::p().weak,
+                                                };
+                                                plain(ui, ink, &self.update_tip(&name));
+                                            }
+                                            ModCol::Author => plain(ui, theme::p().weak, &text),
+                                            ModCol::Uploader => plain(ui, theme::p().weak, &text),
                                             ModCol::NexusId => plain(ui, theme::p().weak, "The mod's number on Nexus, from the name of its download."),
                                             ModCol::Installed => plain(ui, theme::p().weak, source.as_deref().unwrap_or("")),
                                             ModCol::Notes => plain(ui, theme::p().weak, self.mod_notes.get(&name).map_or("", |n| n.trim())),
@@ -6219,6 +6246,8 @@ impl App {
                 resp.container_context_menu(|ui| {
                     Self::mod_row_menu(ui, on, i, n, shared, locked, separator, folded, fold_all, self.plugin_only_folder.as_deref() == Some(name.as_str()), &|| self.shared_paths(&name), self.drag_undo.is_some(), &mut menu);
                     if !separator {
+                        self.nexus_menu(ui, &name, &mut nexus_act);
+                        ui.separator();
                         ui.checkbox(&mut wrap_now, "Wrap notes").on_hover_text("Shows each note whole, on as many lines as it needs.");
                     }
                 });
@@ -6311,6 +6340,9 @@ impl App {
             }
             columns::column_lines(ui, &edges, &beside);
             end_of_list(ui, end);
+            if let Some(act) = nexus_act {
+                self.nexus_act(act, ui.ctx());
+            }
             if let Some(act) = menu {
                 self.apply_mod_act(act);
             }
@@ -7080,7 +7112,15 @@ impl App {
         if !name.eq_ignore_ascii_case(&stem) {
             suggestions.push(name.clone());
         }
-        suggestions.push(stem);
+        suggestions.push(stem.clone());
+        // Another version of a mod you have: in its place, unless a name was typed.
+        let mut name = name;
+        if let Some(old) = self.older_version(&stem).filter(|old| !old.eq_ignore_ascii_case(&stem)) {
+            suggestions.push(old.clone());
+            if typed.trim().is_empty() {
+                name = old;
+            }
+        }
         self.quick = Some(QuickAsk { source: path, name, suggestions });
     }
 
@@ -7117,6 +7157,8 @@ impl App {
                         }
                     });
                 }
+                let taken = self.mod_rows.iter().any(|r| !r.separator && r.name.eq_ignore_ascii_case(current.trim()));
+                ui.add(egui::Label::new(RichText::new(if taken { "Takes the place of the mod you have by that name. Its place in the list, note and tags stay, and its old files go to the recycle folder. Pick another name to keep both." } else { " " }).small().color(theme::p().weak)).wrap());
                 ui.horizontal(|ui| {
                     if ui.add(theme::button(theme::Kind::Regular, "Manual")).on_hover_text("Shows the archive. You choose the data folder. Nothing is copied until OK.").clicked() {
                         manual = true;
@@ -7190,7 +7232,7 @@ impl App {
 
     /// Work off the UI thread that closing the window would cut short: an install, a Downloads copy.
     fn jobs_busy(&self) -> bool {
-        !self.keep_jobs.is_empty() || self.install_running()
+        !self.keep_jobs.is_empty() || self.install_running() || self.nexus.busy() > 0
     }
 
     /// Why no install can start now, if one cannot.
@@ -7356,7 +7398,8 @@ impl App {
         }
         self.log_mod(&format!("installed {name}"));
         self.finish_import(Ok(name.to_string()));
-        self.flag_new = Some(name.to_string());
+        let name = self.name_by_version(name, source);
+        self.flag_new = Some(name);
     }
 
     fn manual_window(&mut self, ctx: &egui::Context) {
@@ -8880,6 +8923,7 @@ impl App {
             3 => self.clashes.contains_key(&row.name),
             4 => self.folder_counts.get(&row.name).copied().unwrap_or(0) > 0,
             5 => self.mod_flags.get(&row.name).is_some_and(crate::mod_flags::Flag::issue),
+            6 => self.nexus.has_update(&row.name),
             _ => true,
         }
     }

@@ -301,8 +301,19 @@ pub fn open_url(url: &str) {
 }
 
 fn open(target: &str) {
+    // A page's address in quotes: Explorer reads an unquoted `=` or `,` as a switch of its own and
+    // opens Documents instead.
     #[cfg(windows)]
-    let r = Command::new("explorer").arg(target).spawn();
+    let r = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("explorer");
+        if is_web_url(target) && !target.contains('"') {
+            c.raw_arg(format!("\"{target}\""));
+        } else {
+            c.arg(target);
+        }
+        c.spawn()
+    };
     #[cfg(target_os = "macos")]
     let r = Command::new("open").arg(target).spawn();
     #[cfg(all(not(windows), not(target_os = "macos")))]

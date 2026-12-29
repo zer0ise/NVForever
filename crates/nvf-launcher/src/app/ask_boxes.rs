@@ -5,7 +5,7 @@
 use super::*;
 
 /// A box over the page with `title` as its heading. True when Escape was pressed.
-fn ask_box(ctx: &egui::Context, id: &'static str, title: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+pub(super) fn ask_box(ctx: &egui::Context, id: &'static str, title: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
     egui::Modal::new(egui::Id::unique(id)).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(20, 16))).show(ctx, |ui| {
         ui.set_width(width.min(fit_to_screen(ctx).x - 40.0));
         ui.add(egui::Label::new(RichText::new(title).font(crate::fonts::title(17.0)).color(theme::p().accent_text)).wrap());
@@ -15,12 +15,12 @@ fn ask_box(ctx: &egui::Context, id: &'static str, title: &str, width: f32, add: 
     ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-fn small(text: impl Into<String>) -> RichText {
+pub(super) fn small(text: impl Into<String>) -> RichText {
     RichText::new(text).small().color(theme::p().weak)
 }
 
 /// The box's two buttons at the bottom right: `yes` first from the left, then `no`.
-fn buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
+pub(super) fn buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
     ui.add_space(12.0);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let no = ui.add(theme::button(theme::Kind::Regular, no)).clicked();
@@ -58,6 +58,8 @@ impl App {
             self.downloads_box(ctx);
         } else if self.save_ask.is_some() {
             self.save_box(ctx);
+        } else if self.nexus.asks() {
+            self.nexus_box(ctx);
         } else if self.flag_box.is_some() {
             self.flag_box(ctx);
         } else {
@@ -77,7 +79,7 @@ impl App {
         self.box_error.is_none()
     }
 
-    fn box_error_line(&self, ui: &mut egui::Ui) {
+    pub(super) fn box_error_line(&self, ui: &mut egui::Ui) {
         if let Some(error) = &self.box_error {
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(error).small().color(theme::p().bad)).wrap());
@@ -588,7 +590,7 @@ fn mods(n: usize) -> String {
 }
 
 /// A box's one-line text field, with the keyboard when the box opens. True on Enter.
-fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, hint: &str, width: f32) -> bool {
+pub(super) fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, hint: &str, width: f32) -> bool {
     let id = egui::Id::unique(id);
     let pass = ui.ctx().cumulative_pass_nr();
     // Not drawn in the last pass or two: the box has just opened.

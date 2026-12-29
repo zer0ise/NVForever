@@ -15,7 +15,7 @@ pub(super) enum ListAsk {
 }
 
 /// A button that opens a menu, with a small arrow painted on it: the fonts have none.
-fn drop_button(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+pub(super) fn drop_button(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     let resp = theme::menu_button(ui, RichText::new(format!("{text}\u{a0}\u{a0}\u{a0}\u{a0}")).small(), content);
     let at = resp.rect.right_center() - Vec2::new(15.0, 0.0);
     let points = vec![at + Vec2::new(-4.0, -2.0), at + Vec2::new(4.0, -2.0), at + Vec2::new(0.0, 3.0)];
@@ -24,7 +24,7 @@ fn drop_button(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui
 }
 
 /// A menu's item. Closes the menu when clicked.
-fn item(ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str) -> bool {
+pub(super) fn item(ui: &mut egui::Ui, enabled: bool, text: &str, tip: &str) -> bool {
     let clicked = ui.add_enabled(enabled, theme::button(theme::Kind::Regular, text)).on_hover_text(tip).clicked();
     if clicked {
         ui.close();
@@ -92,6 +92,9 @@ impl App {
         ui.separator();
         if item(ui, true, "Refresh", "Picks up new mod folders, their plugins and the profiles.") {
             self.rescan_mods();
+        }
+        if item(ui, !self.checking() && !self.mod_rows.is_empty(), "Check for updates", "Asks Nexus about every mod that came from there. No account needed. The Update column shows the answers.") {
+            self.check_updates(ui.ctx());
         }
         if item(ui, !self.mod_rows.is_empty(), "Export list (.csv)", "Every mod with its version, Nexus number, tags and conflicts, for a spreadsheet. Saved in the logs folder and opened.") {
             self.export_list();
@@ -194,8 +197,8 @@ impl App {
 
     /// The mod list as a spreadsheet's text.
     fn list_csv(&self) -> String {
-        const COLUMNS: [ModCol; 9] = [ModCol::Priority, ModCol::Version, ModCol::NexusId, ModCol::Tags, ModCol::Conflicts, ModCol::Functions, ModCol::Plugins, ModCol::Installed, ModCol::Notes];
-        let mut out = String::from("On,Mod,Group,Load Order,Version,Nexus ID,Tags,Conflicts,Functions,Plugins,Installed,Notes\r\n");
+        const COLUMNS: [ModCol; 12] = [ModCol::Priority, ModCol::Version, ModCol::NexusId, ModCol::Update, ModCol::Author, ModCol::Uploader, ModCol::Tags, ModCol::Conflicts, ModCol::Functions, ModCol::Plugins, ModCol::Installed, ModCol::Notes];
+        let mut out = String::from("On,Mod,Group,Load Order,Version,Nexus ID,Update,Author,Uploader,Tags,Conflicts,Functions,Plugins,Installed,Notes\r\n");
         let mut group = "";
         for (i, row) in self.mod_rows.iter().enumerate() {
             if row.separator {
