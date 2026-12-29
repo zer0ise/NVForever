@@ -361,7 +361,7 @@ pub struct App {
     folder_warnings: HashMap<String, &'static str>,
     /// `conflict_counts` of each mod's clashes, made with them (`recompute_clashes`).
     clash_counts: HashMap<String, (usize, usize, usize, usize)>,
-    /// How tall a mod's row and a separator's row were last drawn, for the rows off screen.
+    /// How tall a mod's row and a separator's row are: a whole number, for the rows off screen too.
     mod_row_h: [f32; 2],
     /// Each plugin row's height by its place, and the width they were drawn at (a long name
     /// wraps), for the rows off screen.
@@ -6163,6 +6163,9 @@ impl App {
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
                     row_frame(fill, stroke).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, if self.compact { 1 } else { 2 })).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // A row's own height is a fraction off from one place on the screen to the
+                        // next: over a long list's rows off screen that moved the page by several rows.
+                        ui.set_min_height(self.mod_row_h[usize::from(separator)] - if self.compact { 2.0 } else { 4.0 });
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         let note = noted.then(|| {
                             let text = self.mod_notes.get(&name).map_or("", |n| n.trim()).to_string();
@@ -6336,7 +6339,8 @@ impl App {
                 if noted {
                     self.note_row_h.insert(name.clone(), resp.rect.height());
                 } else {
-                    self.mod_row_h[usize::from(separator)] = resp.rect.height();
+                    let h = &mut self.mod_row_h[usize::from(separator)];
+                    *h = h.max(resp.rect.height().ceil());
                 }
                 rects.push(resp.rect);
             }
