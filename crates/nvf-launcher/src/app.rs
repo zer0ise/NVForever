@@ -343,6 +343,8 @@ pub struct App {
     /// What each mod folder holds: data, game-root or both (`modlist::folder_type`), or
     /// `linked` when the folder in `mods` is a link to where it really sits.
     folder_types: HashMap<String, &'static str>,
+    /// What each mod's files are (`mod_types`): its tags until the player saves some.
+    content_types: HashMap<String, Vec<&'static str>>,
     /// Each mod's note, from the last folder scan, so a search does not read the files.
     mod_notes: HashMap<String, String>,
     /// Each mod's install source line, from the last folder scan: the row's tooltip.
@@ -455,6 +457,8 @@ pub struct App {
     plugin_selected: HashSet<String>,
     /// 0 all, 1 ticked, 2 unticked, 3 has an overwrite, 4 has a plugin.
     mod_filter: u8,
+    /// Only mods with this tag are shown (picked in the same list as `mod_filter`).
+    mod_tag_filter: Option<String>,
     /// Play is asking because the mod list or the load order is unsaved.
     play_dirty_ask: bool,
     /// Set when Add profile would replace a profile that already has a mod list.
@@ -473,7 +477,7 @@ pub struct App {
     tags_for: Option<String>,
     /// The tags the Tags window edits, as typed.
     tags_edit: String,
-    /// The tags the open mod's files suggest: shown grey until the player adds one.
+    /// The tags the open mod's files suggest, for a click in the Tags window.
     tags_suggested: Vec<&'static str>,
     /// The separator whose colour is being picked, by name (no case).
     sep_colour_for: Option<String>,
@@ -701,7 +705,7 @@ const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
 const MOD_COL_GRIP: f32 = 14.0;
 const MOD_COL_BOX: f32 = 18.0;
 const MOD_COL_TYPE: f32 = 96.0;
-const MOD_COL_TAGS: f32 = 88.0;
+const MOD_COL_TAGS: f32 = 108.0;
 const MOD_COL_CONFLICTS: f32 = 124.0;
 const MOD_COL_PRIORITY: f32 = 48.0;
 const MOD_COL_PLUGINS: f32 = 52.0;
@@ -1078,6 +1082,7 @@ impl App {
             folder_counts: HashMap::new(),
             folder_files: HashMap::new(),
             folder_types: HashMap::new(),
+            content_types: HashMap::new(),
             mod_notes: HashMap::new(),
             mod_sources: HashMap::new(),
             not_mods_logged: HashSet::new(),
@@ -1133,6 +1138,7 @@ impl App {
             mod_selected: crate::mod_select::ModSelection::default(),
             plugin_selected: HashSet::new(),
             mod_filter: 0,
+            mod_tag_filter: None,
             play_dirty_ask: false,
             profile_replace: None,
             separator_at: None,
@@ -5825,10 +5831,24 @@ impl App {
             }
             egui::ComboBox::from_id_salt("mod-filter")
                 .width(132.0)
-                .selected_text(MOD_FILTERS.get(self.mod_filter as usize).copied().unwrap_or(MOD_FILTERS[0]))
+                .selected_text(self.mod_tag_filter.as_deref().unwrap_or_else(|| MOD_FILTERS.get(self.mod_filter as usize).copied().unwrap_or(MOD_FILTERS[0])))
+                .height(420.0)
                 .show_ui(ui, |ui| {
                     for (id, label) in MOD_FILTERS.iter().enumerate() {
-                        theme::selectable_value(ui, &mut self.mod_filter, id as u8, *label);
+                        let picked = self.mod_tag_filter.is_none() && self.mod_filter == id as u8;
+                        if ui.add(theme::selectable(theme::Kind::Regular, picked, *label)).clicked() {
+                            self.mod_filter = id as u8;
+                            self.mod_tag_filter = None;
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Tags").small().color(theme::p().weak));
+                    for tag in self.tags_in_use() {
+                        let picked = self.mod_tag_filter.as_ref() == Some(&tag);
+                        if ui.add(theme::selectable(theme::Kind::Regular, picked, tag.as_str())).clicked() {
+                            self.mod_filter = 0;
+                            self.mod_tag_filter = Some(tag);
+                        }
                     }
                 })
                 .response
@@ -5880,7 +5900,10 @@ impl App {
                 let count = self.folder_counts.get(&name).copied().unwrap_or(0);
                 let (wins, loses, won_files, lost_files) = self.clashes.get(&name).map(|notes| conflict_counts(notes)).unwrap_or((0, 0, 0, 0));
                 let source = self.mod_sources.get(&name).cloned();
-                let tags = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", "));
+                let own_tags = self.mod_tags.contains_key(&name.to_ascii_lowercase());
+                let tags = self.shown_tags(&name);
+                let tag_line = tags.join(", ");
+                let tag_words = crate::mod_types::words(tags.into_iter(), egui::TextStyle::Small.resolve(ui.style()), &theme::p());
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
                     Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -5943,8 +5966,9 @@ impl App {
                                     }
                                 });
                                 mod_cell(ui, MOD_COL_TAGS, |ui| {
-                                    if let Some(tags) = &tags {
-                                        ui.add(egui::Label::new(RichText::new(tags.clone()).small().color(theme::p().weak)).truncate()).on_hover_text(tags.clone());
+                                    if !tag_line.is_empty() {
+                                        let why = if own_tags { "Your tags." } else { "Worked out from this mod's files. Right-click, Tags… to change them." };
+                                        ui.add(egui::Label::new(tag_words).truncate()).on_hover_text(format!("{tag_line}\n{why}"));
                                     }
                                 });
                                 mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
@@ -5997,7 +6021,7 @@ impl App {
                     let visible: Vec<&str> = (0..n).filter(|&j| !self.mod_rows[j].separator && self.mod_row_visible(j, &mod_find)).map(|j| self.mod_rows[j].name.as_str()).collect();
                     self.mod_selected.click(crate::mod_select::ClickKind::from_modifiers(ctrl, shift), &name, &visible);
                 }
-                if resp.drag_started_by(egui::PointerButton::Primary) && mod_find.is_empty() && self.mod_filter == 0 && !locked {
+                if resp.drag_started_by(egui::PointerButton::Primary) && mod_find.is_empty() && self.mods_unfiltered() && !locked {
                     self.mod_drag = Some(i);
                 }
                 if self.mod_jump && shown {
@@ -6007,7 +6031,7 @@ impl App {
                 let _ = resp.clone().on_hover_cursor(egui::CursorIcon::Grab);
                 rects.push(resp.rect);
             }
-            if mod_find.is_empty() && self.mod_filter == 0 { if let Some(from) = self.mod_drag {
+            if mod_find.is_empty() && self.mods_unfiltered() { if let Some(from) = self.mod_drag {
                 let ctx = ui.ctx().clone();
                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 if let Some(pos) = ctx.pointer_latest_pos() {
@@ -7371,7 +7395,7 @@ impl App {
             *act = Some(ModAct::Note(index));
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Tags…")).on_hover_text("This mod's own labels. They are kept by the launcher, in one file for every profile.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Tags…")).on_hover_text("What this mod is. The launcher works it out from the files until you save tags of your own, which are kept in one file for every profile.").clicked() {
             *act = Some(ModAct::Tags(index));
             ui.close();
         }
@@ -7466,11 +7490,12 @@ impl App {
             ModAct::MakeBelow(index) => self.make_mod_below(index),
             ModAct::Tags(index) => {
                 if let Some(name) = self.mod_rows.get(index).filter(|r| !r.separator).map(|r| r.name.clone()) {
-                    self.tags_edit = self.mod_tags.get(&name.to_ascii_lowercase()).map(|tags| tags.join(", ")).unwrap_or_default();
+                    self.tags_edit = self.shown_tags(&name).join(", ");
                     let files = self.folder_files.get(&name).cloned().unwrap_or_default();
                     let roots = self.home.as_ref().map(|home| top_level_names(&home.mods().join(&name))).unwrap_or_default();
                     let kind = self.folder_types.get(&name).copied().unwrap_or("");
-                    self.tags_suggested = suggested_tags(kind, &files, &roots);
+                    self.tags_suggested = self.content_types.get(&name).cloned().unwrap_or_default();
+                    self.tags_suggested.extend(suggested_tags(kind, &files, &roots));
                     self.tags_for = Some(name);
                     self.mod_note_for = None;
                     self.mod_rename = None;
@@ -8489,10 +8514,37 @@ impl App {
         self.refresh_plugin_notes();
     }
 
+    /// No filter hides a row, so the rows on screen are the list and one can be dragged.
+    fn mods_unfiltered(&self) -> bool {
+        self.mod_filter == 0 && self.mod_tag_filter.is_none()
+    }
+
+    /// The tags a mod shows: the player's own when they saved any, else what its files say.
+    fn shown_tags(&self, name: &str) -> Vec<&str> {
+        match self.mod_tags.get(&name.to_ascii_lowercase()) {
+            Some(own) => own.iter().map(String::as_str).collect(),
+            None => self.content_types.get(name).into_iter().flatten().copied().collect(),
+        }
+    }
+
+    /// Every tag some mod shows, for the filter: the types first, then the others by name.
+    fn tags_in_use(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for row in self.mod_rows.iter().filter(|r| !r.separator) {
+            for tag in self.shown_tags(&row.name) {
+                if !out.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                    out.push(tag.to_ascii_lowercase());
+                }
+            }
+        }
+        out.sort_by_key(|tag| (crate::mod_types::TYPES.iter().position(|t| t == tag).unwrap_or(usize::MAX), tag.clone()));
+        out
+    }
+
     fn mod_row_visible(&self, index: usize, find: &str) -> bool {
         let Some(row) = self.mod_rows.get(index) else { return false };
         if row.separator {
-            return find.is_empty() && self.mod_filter == 0;
+            return find.is_empty() && self.mods_unfiltered();
         }
         // A folded separator hides the mods of its group, up to the next separator.
         if folded_below(&self.mod_rows, index) {
@@ -8501,9 +8553,14 @@ impl App {
         if !find.is_empty() {
             let kind = self.folder_types.get(&row.name).copied().unwrap_or("");
             let note = self.mod_notes.get(&row.name).map(String::as_str).unwrap_or("");
-            let tagged = self.mod_tags.get(&row.name.to_ascii_lowercase()).is_some_and(|tags| tags.iter().any(|tag| tag.to_ascii_lowercase().contains(find)));
+            let tagged = self.shown_tags(&row.name).iter().any(|tag| tag.to_ascii_lowercase().contains(find));
             let hit = row.name.to_ascii_lowercase().contains(find) || kind.contains(find) || note.to_ascii_lowercase().contains(find) || tagged;
             if !hit {
+                return false;
+            }
+        }
+        if let Some(only) = &self.mod_tag_filter {
+            if !self.shown_tags(&row.name).iter().any(|tag| tag.eq_ignore_ascii_case(only)) {
                 return false;
             }
         }
@@ -8788,7 +8845,7 @@ impl App {
         Some(self.home.as_ref()?.root.join("mod-meta").join(name).join("note.txt"))
     }
 
-    /// The Tags window of a mod: its tags as typed, and what its files suggest in grey.
+    /// The Tags window of a mod: its tags as typed, and the ones a click adds or takes out.
     fn mod_tags_row(&mut self, ui: &mut egui::Ui) {
         let Some(name) = self.tags_for.clone() else { return };
         ui.horizontal(|ui| {
@@ -8801,18 +8858,20 @@ impl App {
                 self.tags_for = None;
             }
         });
-        if self.tags_suggested.is_empty() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Suggested:").small().color(theme::p().weak));
-            for tag in self.tags_suggested.clone() {
-                if fnv_install::mod_tags::split_tags(&self.tags_edit).iter().any(|t| t.eq_ignore_ascii_case(tag)) {
-                    continue;
-                }
-                if ui.add(theme::button(theme::Kind::Regular, RichText::new(tag).small().color(theme::p().weak)).frame(false)).on_hover_text("This mod's files suggest the tag. Click to add it.").clicked() {
-                    let mut tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
-                    tags.push(tag.to_string());
+        // One click puts a tag in the box, or takes it out: what the files say, then the tags
+        // files cannot tell.
+        let offered: Vec<&'static str> = self.tags_suggested.iter().copied().chain(crate::mod_types::OFFERED.iter().copied()).collect();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Click to add or remove:").small().color(theme::p().weak));
+            for (i, tag) in offered.into_iter().enumerate() {
+                let mut tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
+                let at = tags.iter().position(|t| t.eq_ignore_ascii_case(tag));
+                let why = if i < self.tags_suggested.len() { "This mod's files say so." } else { "Files cannot tell this one, so it is yours to say." };
+                if ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(tag).small())).on_hover_text(why).clicked() {
+                    match at {
+                        Some(at) => drop(tags.remove(at)),
+                        None => tags.push(tag.to_string()),
+                    }
                     self.tags_edit = tags.join(", ");
                 }
             }
@@ -8846,8 +8905,10 @@ impl App {
         let Some(name) = self.tags_for.clone() else { return };
         let tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
         let key = name.to_ascii_lowercase();
-        let whole = tags.is_empty() || fnv_install::mod_tags::writes_whole(&name, &tags);
-        if tags.is_empty() {
+        // Nothing in the box, or just what the files say: the launcher goes on working them out.
+        let auto = tags.is_empty() || self.content_types.get(&name).is_some_and(|types| crate::mod_types::same_tags(&tags, types));
+        let whole = auto || fnv_install::mod_tags::writes_whole(&name, &tags);
+        if auto {
             self.mod_tags.remove(&key);
         } else {
             self.mod_tags.insert(key, tags);
@@ -8857,6 +8918,7 @@ impl App {
         }
         match self.write_mod_tags() {
             Ok(()) if !whole => self.message = Some((format!("Tags for {name} were not saved: the tags file cannot hold a tab in a mod name or a tag."), true)),
+            Ok(()) if auto => self.message = Some((format!("{name} shows the tags its files suggest."), false)),
             Ok(()) => self.message = Some((format!("Tags saved for {name}. One file holds every mod's tags, in every profile."), false)),
             Err(e) => self.message = Some((e, true)),
         }

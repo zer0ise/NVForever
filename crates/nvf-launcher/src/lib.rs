@@ -37,6 +37,8 @@ mod mod_archive;
 #[cfg(feature = "desktop")]
 mod mod_select;
 #[cfg(feature = "desktop")]
+mod mod_types;
+#[cfg(feature = "desktop")]
 mod modlist;
 #[cfg(all(test, feature = "desktop"))]
 mod mods_bench;

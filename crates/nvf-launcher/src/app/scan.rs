@@ -17,6 +17,8 @@ const AUTO_RETRY_PAUSE: Duration = Duration::from_secs(1);
 pub(crate) struct Folder {
     pub files: Vec<String>,
     pub kind: &'static str,
+    /// What the files are (`mod_types`), most files first.
+    pub types: Vec<&'static str>,
     pub note: String,
     pub source: Option<String>,
     /// The plugins in the folder, as the game's lookup lists them.
@@ -89,14 +91,14 @@ pub(crate) fn scan(home: &EngineHome, game: Option<&GameInstall>, names: &[Strin
     let reads = read_folders(home, &mods, &all);
     for (name, read) in all.into_iter().zip(reads) {
         let key = name.to_ascii_lowercase();
-        let Some(Read { files, kind, note, source, listed, stamps }) = read else {
+        let Some(Read { files, kind, types, note, source, listed, stamps }) = read else {
             let kept: Vec<String> = recorded.get(&key).into_iter().flatten().cloned().collect();
             add(&|h| (&key, &kept).hash(h));
             out.gone.insert(key, kept);
             continue;
         };
-        add(&|h| (&name, &files, kind, &note, &source, &listed, &stamps).hash(h));
-        out.folders.insert(name, Folder { files, kind, note, source, plugins: listed });
+        add(&|h| (&name, &files, kind, &types, &note, &source, &listed, &stamps).hash(h));
+        out.folders.insert(name, Folder { files, kind, types, note, source, plugins: listed });
     }
     let mut loose: Vec<&String> = out.loose.iter().collect();
     loose.sort();
@@ -117,6 +119,7 @@ pub(crate) fn scan(home: &EngineHome, game: Option<&GameInstall>, names: &[Strin
 struct Read {
     files: Vec<String>,
     kind: &'static str,
+    types: Vec<&'static str>,
     note: String,
     source: Option<String>,
     /// The plugins' names, sorted, and each one's size and time, in the same order.
@@ -139,7 +142,8 @@ fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str) -> Option<
     let mut stamped: Vec<(String, (u64, Option<std::time::SystemTime>))> = found.iter().map(|(n, p)| (n.clone(), std::fs::metadata(p).map_or((0, None), |m| (m.len(), m.modified().ok())))).collect();
     stamped.sort();
     let (listed, stamps) = stamped.into_iter().unzip();
-    Some(Read { files, kind, note, source, listed, stamps })
+    let types = crate::mod_types::mod_types(&folder, &files);
+    Some(Read { files, kind, types, note, source, listed, stamps })
 }
 
 /// [`read_folder`] for each name, a few threads at once, the results in the names' order.
@@ -220,6 +224,7 @@ impl App {
         self.folder_counts.clear();
         self.folder_files.clear();
         self.folder_types.clear();
+        self.content_types.clear();
         self.mod_notes.clear();
         self.mod_sources.clear();
         self.row_plugins.clear();
@@ -258,6 +263,7 @@ impl App {
             }
             self.folder_counts.insert(row.name.clone(), f.plugins.len());
             self.folder_types.insert(row.name.clone(), f.kind);
+            self.content_types.insert(row.name.clone(), f.types);
             self.mod_notes.insert(row.name.clone(), f.note);
             if let Some(source) = f.source {
                 self.mod_sources.insert(row.name.clone(), source);

@@ -1,0 +1,202 @@
+//! What a mod is, worked out from its files: texture, model, animation and so on. The mod list
+//! shows these as the mod's tags until the player saves tags of their own (`mod-tags.txt`),
+//! which then stand in their place.
+
+use crate::theme::{self, Palette};
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{Color32, FontId};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+/// The types, in the order a tie is shown. `plugin` is only for a mod that holds nothing else.
+pub const TYPES: &[&str] = &["model", "texture", "animation", "sound", "ui", "script", "video", "plugin"];
+
+/// Tags a mod's files cannot tell, offered in the Tags window for one click.
+pub const OFFERED: &[&str] = &["weather", "lighting", "patch", "place", "gameplay", "weapon", "armour", "people", "creature"];
+
+/// The type of one file, by its path below Data (either slash, any case), or `None` for a file
+/// that says nothing about the mod (a readme, a setting, a switched-off `.hidden` file).
+pub fn file_type(path: &str) -> Option<&'static str> {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let (_, ext) = name.rsplit_once('.')?;
+    if path.starts_with("nvse/") {
+        let script = path.starts_with("nvse/plugins/scripts/") || path.starts_with("nvse/user_defined_functions/");
+        return (script && matches!(ext, "txt" | "gek")).then_some("script");
+    }
+    if path.starts_with("textures/interface/") && ext == "dds" {
+        return Some("ui");
+    }
+    match ext {
+        "dds" => Some("texture"),
+        "nif" | "egm" | "egt" | "tri" => Some("model"),
+        "kf" => Some("animation"),
+        "json" if path.starts_with("meshes/animgroupoverride/") => Some("animation"),
+        "wav" | "ogg" | "mp3" | "lip" => Some("sound"),
+        "xml" if path.starts_with("menus/") => Some("ui"),
+        "bik" => Some("video"),
+        "esp" | "esm" => Some("plugin"),
+        _ => None,
+    }
+}
+
+/// The types of a mod's files, the one with the most files first.
+fn ranked<'a>(files: impl Iterator<Item = &'a str>) -> Vec<(&'static str, usize)> {
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for kind in files.filter_map(file_type) {
+        *counts.entry(kind).or_default() += 1;
+    }
+    counts.into_iter().collect()
+}
+
+/// The types in the archive at `path`, by its file table alone. Kept by the archive's size and
+/// time, since the mod folders are read again each time the window gets focus.
+fn archive_types(path: &Path) -> Vec<(&'static str, usize)> {
+    type Known = HashMap<PathBuf, ((u64, Option<SystemTime>), Vec<(&'static str, usize)>)>;
+    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
+    let Ok(meta) = std::fs::metadata(path) else { return Vec::new() };
+    let stamp = (meta.len(), meta.modified().ok());
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some((was, types)) = known.lock().ok().as_ref().and_then(|k| k.get(path)) {
+        if *was == stamp {
+            return types.clone();
+        }
+    }
+    // An archive that cannot be read says nothing: the game's own start reports it.
+    let types = fnv_bsa::Archive::open(path).map(|archive| {
+        let names: Vec<String> = archive.entries().map(|e| e.path()).collect();
+        ranked(names.iter().map(String::as_str))
+    });
+    let types = types.unwrap_or_default();
+    if let Ok(mut known) = known.lock() {
+        known.insert(path.to_path_buf(), (stamp, types.clone()));
+    }
+    types
+}
+
+/// The types of the mod in `folder`, most files first: its loose files (`mod_file_keys`) and
+/// what its archives hold.
+pub fn mod_types(folder: &Path, files: &[String]) -> Vec<&'static str> {
+    let root = if folder.join("Data").is_dir() { folder.join("Data") } else { folder.to_path_buf() };
+    let mut all = ranked(files.iter().map(String::as_str));
+    for file in files.iter().filter(|f| f.ends_with(".bsa") && !f.contains('/')) {
+        for (kind, n) in archive_types(&root.join(file)) {
+            match all.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, sum)) => *sum += n,
+                None => all.push((kind, n)),
+            }
+        }
+    }
+    if all.len() > 1 {
+        all.retain(|(kind, _)| *kind != "plugin");
+    }
+    all.sort_by_key(|(kind, n)| (std::cmp::Reverse(*n), TYPES.iter().position(|t| t == kind)));
+    all.into_iter().map(|(kind, _)| kind).collect()
+}
+
+/// Whether two tag lists name the same tags, whatever their order and case.
+pub fn same_tags(a: &[String], b: &[&str]) -> bool {
+    a.len() == b.len() && a.iter().all(|tag| b.iter().any(|other| other.eq_ignore_ascii_case(tag)))
+}
+
+/// A tag's own colour, moved towards the theme's text until it reads on a row, plain or picked.
+/// A tag of the player's own wording is in the theme's dim text.
+fn colour(tag: &str, p: &Palette) -> Color32 {
+    let (r, g, b) = match tag.to_ascii_lowercase().as_str() {
+        "texture" => (0x6F, 0xB7, 0xE8),
+        "model" => (0xE0, 0xA4, 0x5C),
+        "animation" => (0xC3, 0x92, 0xE6),
+        "sound" => (0x6C, 0xCB, 0xA8),
+        "ui" => (0xE6, 0x8F, 0xB4),
+        "script" => (0xB9, 0xCB, 0x62),
+        "video" => (0xD9, 0x8A, 0x7A),
+        _ => return p.weak,
+    };
+    let mix = |from: u8, to: u8, k: f32| (f32::from(from) + (f32::from(to) - f32::from(from)) * k).round() as u8;
+    let steps = (0..=10u8).map(|i| {
+        let k = f32::from(i) / 10.0;
+        Color32::from_rgb(mix(r, p.text.r(), k), mix(g, p.text.g(), k), mix(b, p.text.b(), k))
+    });
+    let reads = |c: &Color32| [p.card, p.selected].iter().all(|back| theme::contrast(*c, *back) >= crate::readable::TEXT);
+    steps.into_iter().find(reads).unwrap_or(p.text)
+}
+
+/// Tags as one line of coloured words: the word is always there, the colour only helps.
+pub fn words<'a>(tags: impl Iterator<Item = &'a str>, font: FontId, p: &Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for (i, tag) in tags.enumerate() {
+        if i > 0 {
+            job.append(" · ", 0.0, TextFormat::simple(font.clone(), p.weak));
+        }
+        job.append(tag, 0.0, TextFormat::simple(font.clone(), colour(tag, p)));
+    }
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_file_says_what_it_is() {
+        for (path, kind) in [
+            ("textures/a.dds", Some("texture")),
+            ("Textures\\Interface\\icon.DDS", Some("ui")),
+            ("meshes/a.nif", Some("model")),
+            ("meshes/characters/head.egm", Some("model")),
+            ("meshes/_male/locomotion/walk.kf", Some("animation")),
+            ("meshes/animgroupoverride/set.json", Some("animation")),
+            ("sound/fx/a.wav", Some("sound")),
+            ("menus/main/hud.xml", Some("ui")),
+            ("nvse/plugins/scripts/ln_mod.txt", Some("script")),
+            ("nvse/user_defined_functions/mod/a.gek", Some("script")),
+            ("video/a.bik", Some("video")),
+            ("mod.esp", Some("plugin")),
+            // Nothing the mod can be told by.
+            ("readme.txt", None),
+            ("nvse/plugins/mod.dll", None),
+            ("textures/a.dds.hidden", None),
+            ("fomod/moduleconfig.xml", None),
+            ("noending", None),
+        ] {
+            assert_eq!(file_type(path), kind, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_mod_is_named_by_what_it_holds_most_of() {
+        let folder = std::env::temp_dir().join("nvf-types-none");
+        assert_eq!(mod_types(&folder, &keys(&["a.esp", "meshes/a.nif", "textures/a.dds", "textures/b.dds"])), ["texture", "model"]);
+        // A tie goes by the list's order; a plugin counts only when there is nothing else.
+        assert_eq!(mod_types(&folder, &keys(&["textures/a.dds", "meshes/a.nif"])), ["model", "texture"]);
+        assert_eq!(mod_types(&folder, &keys(&["patch.esp", "readme.txt"])), ["plugin"]);
+        assert!(mod_types(&folder, &keys(&["readme.txt"])).is_empty());
+        // An archive that is not there or cannot be read says nothing.
+        assert_eq!(mod_types(&folder, &keys(&["a.esp", "a.bsa"])), ["plugin"]);
+    }
+
+    #[test]
+    fn the_same_tags_in_another_order_are_the_same() {
+        assert!(same_tags(&keys(&["Model", "texture"]), &["texture", "model"]));
+        assert!(!same_tags(&keys(&["model", "weather"]), &["texture", "model"]));
+        assert!(!same_tags(&keys(&["model"]), &["texture", "model"]));
+    }
+
+    #[test]
+    fn every_type_reads_in_every_theme() {
+        for theme in theme::THEMES {
+            for tag in TYPES.iter().chain(OFFERED) {
+                let c = colour(tag, &theme.palette);
+                for back in [theme.palette.card, theme.palette.selected] {
+                    assert!(theme::contrast(c, back) >= crate::readable::TEXT, "{tag} in {}", theme.name);
+                }
+            }
+        }
+    }
+}

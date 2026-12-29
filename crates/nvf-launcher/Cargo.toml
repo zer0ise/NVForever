@@ -13,7 +13,7 @@ required-features = ["desktop"]
 [features]
 default = ["desktop"]
 desktop = [
-    "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
+    "dep:fnv-bsa", "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
     "dep:egui_commonmark", "dep:ureq", "dep:sha2", "dep:zip", "dep:tar", "dep:flate2",
     "dep:rfd", "dep:windows-sys", "dep:winit", "dep:winresource", "dep:trash", "dep:bytemuck",
 ]
@@ -33,6 +33,8 @@ undocumented_unsafe_blocks = "deny"
 [dependencies]
 fnv-install = { path = "../fnv-install" }
 fnv-save = { path = "../fnv-save" }
+# What a mod's archives hold, for its type tags in the mod list (src/mod_types.rs).
+fnv-bsa = { path = "../fnv-bsa", optional = true }
 # The languages NVForever's own words come in (the Language list), as the game reads them.
 fnv-util = { path = "../fnv-util" }
 # The game's settings menu: its tabs, categories and row order, and the menu file it writes
