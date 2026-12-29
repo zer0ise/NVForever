@@ -777,7 +777,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
     (TAB_FAQ, "FAQ", "How things work here, and why."),
-    (TAB_RESOURCES, "Resources", "Guides and tools."),
+    (TAB_RESOURCES, "Resources", "Links, and the plugins NVForever has built in."),
     (TAB_LOG, "Log", "What this page changed."),
 ];
 /// The mod list's share of the page's width: the default and the limits of the splitter.
