@@ -2936,6 +2936,13 @@ fn end_room(ui: &mut egui::Ui) -> egui::Rect {
     ui.allocate_space(Vec2::new(ui.available_width().max(1.0), 44.0)).1
 }
 
+/// A list row's frame. Its outline takes no height, so a picked row is as tall as any other: the
+/// rows off screen are given the height of the last one drawn, and with a taller one last the list
+/// jumped up and back without end.
+fn row_frame(fill: Color32, stroke: Stroke) -> Frame {
+    Frame::new().fill(fill).stroke(stroke).outer_margin(Margin::symmetric(0, -(stroke.width.round() as i8))).corner_radius(theme::p().radius(4))
+}
+
 /// Says in the middle of that room that the list ends, over any column lines.
 fn end_of_list(ui: &egui::Ui, room: egui::Rect) {
     let seen = room.intersect(ui.clip_rect());
@@ -6154,7 +6161,7 @@ impl App {
                 let tag_line = tags.join(", ");
                 let tag_words = crate::mod_types::words(tags.into_iter(), egui::TextStyle::Small.resolve(ui.style()), colours_on.then_some(&self.tag_colours), &theme::p());
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, if self.compact { 1 } else { 2 })).show(ui, |ui| {
+                    row_frame(fill, stroke).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, if self.compact { 1 } else { 2 })).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         let note = noted.then(|| {
@@ -6575,7 +6582,7 @@ impl App {
                 let mut name_rect = egui::Rect::NOTHING;
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-row", i)).sense(sense), |ui| {
                     let hot = !base && (dragged || ui.response().hovered());
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, if thin { 1 } else { 4 })).show(ui, |ui| {
+                    row_frame(fill, stroke).inner_margin(Margin::symmetric(10, if thin { 1 } else { 4 })).show(ui, |ui| {
                         // The page's width, not the list's: a row with a long warning makes the
                         // list wider, and must not push the other rows' Origin off the page.
                         ui.set_width(view_w - 20.0);
