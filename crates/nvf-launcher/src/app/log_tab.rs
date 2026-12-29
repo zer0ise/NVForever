@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(super) struct Log {
     lines: Vec<String>,
+    /// How many lines the whole log has of each kind, in `LogKind::ALL`'s order.
+    counts: [usize; LogKind::ALL.len()],
     picked: BTreeSet<usize>,
     /// Where a Shift+click or a drag grows from.
     anchor: Option<usize>,
@@ -16,10 +18,29 @@ pub(super) struct Log {
 }
 
 impl Log {
-    /// The last `n` lines of `text`, each with its time in words.
-    fn read(text: &str, n: usize) -> Self {
-        let all: Vec<&str> = text.lines().collect();
-        Self { lines: all[all.len().saturating_sub(n)..].iter().map(|l| readable(l)).collect(), ..Self::default() }
+    /// The last `n` lines of `text` that are of the kind `only` (all of them when it is none),
+    /// each with its time in words. By time: the game's own times are added after it ran.
+    fn read(text: &str, n: usize, only: Option<LogKind>) -> Self {
+        let mut stamp = 0;
+        let mut counts = [0; LogKind::ALL.len()];
+        let mut all: Vec<(u64, String)> = Vec::new();
+        for line in text.lines() {
+            let (secs, rest) = match line.split_once(' ').and_then(|(s, rest)| Some((s.parse::<u64>().ok()?, rest))) {
+                Some((secs, rest)) => (Some(secs), rest),
+                None => (None, line),
+            };
+            // A line without a time stays after the one above it.
+            stamp = secs.unwrap_or(stamp);
+            let (kind, words) = LogKind::of(rest);
+            counts[kind as usize] += 1;
+            if only.is_none_or(|k| k == kind) {
+                let time = secs.map_or_else(String::new, |s| format!("{}  ", when(s)));
+                all.push((stamp, format!("{time}{:<7} {words}", kind.tag())));
+            }
+        }
+        all.sort_by_key(|(stamp, _)| *stamp);
+        let lines = all.split_off(all.len().saturating_sub(n)).into_iter().map(|(_, line)| line).collect();
+        Self { lines, counts, ..Self::default() }
     }
 
     /// A click on line `i`: alone, with Ctrl one more or one less, with Shift all from the anchor.
@@ -47,14 +68,6 @@ impl Log {
     fn text(&self) -> String {
         let chosen = |i: &usize| self.picked.is_empty() || self.picked.contains(i);
         self.lines.iter().enumerate().filter(|(i, _)| chosen(i)).map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n")
-    }
-}
-
-/// A line of `mods.log` with its seconds since 1970 as a date and a time.
-fn readable(line: &str) -> String {
-    match line.split_once(' ').and_then(|(stamp, rest)| Some((stamp.parse::<u64>().ok()?, rest))) {
-        Some((secs, rest)) => format!("{}  {rest}", when(secs)),
-        None => line.to_string(),
     }
 }
 
@@ -90,16 +103,21 @@ fn utc_words(secs: u64) -> String {
 
 impl App {
     pub(super) fn log_tab(&mut self, ui: &mut egui::Ui) {
+        // New lines come in by themselves, but not under lines being highlighted.
+        if self.mod_log.as_ref().is_some_and(|l| l.picked.is_empty()) && self.log_news.swap(false, Ordering::Relaxed) {
+            self.mod_log = None;
+        }
         if self.mod_log.is_none() {
             let text = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.logs().join("mods.log")).ok()).unwrap_or_default();
-            self.mod_log = Some(Log::read(&text, LOG_LINES));
+            self.mod_log = Some(Log::read(&text, LOG_LINES, self.log_only));
         }
         let Some(mut log) = self.mod_log.take() else { return };
         let mut reload = false;
         let mut print = false;
         let mut copy = false;
+        let mut filtered = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Mod manager log").small().color(theme::p().accent_text)).on_hover_text("Installs, removals and other changes this page made.");
+            ui.label(RichText::new("Mod manager log").small().color(theme::p().accent_text)).on_hover_text("What was done, how long it took and what went wrong.");
             reload = ui.add(theme::button(theme::Kind::Regular, "Reload").small()).clicked();
             if let Some(h) = &self.home {
                 if ui.add(theme::button(theme::Kind::Regular, "Open logs folder").small()).clicked() {
@@ -111,6 +129,25 @@ impl App {
             copy = ui.add_enabled(some, theme::button(theme::Kind::Regular, "Copy").small()).on_hover_text("Copies the highlighted lines, or the whole log when none is (Ctrl+C).").clicked();
             if !log.picked.is_empty() {
                 ui.label(RichText::new(format!("{} highlighted", log.picked.len())).small().color(theme::p().weak));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Show").small().color(theme::p().weak));
+            let total: usize = log.counts.iter().sum();
+            let mut choice = |ui: &mut egui::Ui, only: Option<LogKind>, words: String, tip: &str| {
+                if ui.add(theme::selectable(theme::Kind::Regular, self.log_only == only, RichText::new(words)).small()).on_hover_text(tip).clicked() && self.log_only != only {
+                    self.log_only = only;
+                    filtered = true;
+                }
+            };
+            choice(ui, None, format!("All {total}"), "Every line.");
+            for (kind, n) in LogKind::ALL.into_iter().zip(log.counts) {
+                let tip = match kind {
+                    LogKind::Time => "How long things took: the launcher and the Mods page opening, installs, the game's starts and loading screens.",
+                    LogKind::Call => "What you and the launcher did: installs, removals, renames, profiles, the game started and closed.",
+                    LogKind::Error => "What went wrong.",
+                };
+                choice(ui, Some(kind), format!("{} {n}", kind.tag()), tip);
             }
         });
         if log.lines.is_empty() {
@@ -161,7 +198,9 @@ impl App {
         if print {
             self.print_log(&log.text());
         }
-        if !reload {
+        if reload {
+            self.log_game_times();
+        } else if !filtered {
             self.mod_log = Some(log);
         }
     }
@@ -195,21 +234,35 @@ mod tests {
 
     #[test]
     fn the_last_lines_are_kept_and_a_time_is_in_words() {
-        let log = Log::read("old\n1798469262 installed A\nno time here\n", 2);
+        let log = Log::read("old\n1798469262 installed A\nno time here\n", 2, None);
         assert_eq!(log.lines.len(), 2);
-        assert!(log.lines[0].starts_with("2026-12-2") && log.lines[0].ends_with("  installed A"), "{}", log.lines[0]);
-        assert_eq!(log.lines[1], "no time here");
+        assert!(log.lines[0].starts_with("2026-12-2") && log.lines[0].ends_with("  [Call]  installed A"), "{}", log.lines[0]);
+        assert_eq!(log.lines[1], "[Call]  no time here");
         assert!(utc_words(1_798_469_262).starts_with("2026-12-28 "), "{}", utc_words(1_798_469_262));
     }
 
     #[test]
+    fn a_line_has_a_kind_and_the_filter_keeps_one() {
+        let text = "100 [Call] started the game\n300 [Error] no space left\n200 [Time] game start to playing: 18.2 s\n90 The folder X could not be removed: gone\n80 Mods page opened in 220 ms";
+        let kinds = |only| Log::read(text, 9, only).lines.iter().map(|l| l.split("  ").nth(1).unwrap().trim().to_string()).collect::<Vec<_>>();
+        // By time, though the game's line was written after a later one; old lines by their words.
+        let all = Log::read(text, 9, None);
+        assert_eq!(all.counts, [2, 1, 2]);
+        assert!(all.lines[0].contains("[Time]") && all.lines[1].contains("[Error]") && all.lines[2].contains("[Call]"), "{:?}", all.lines);
+        assert!(all.lines[3].ends_with("18.2 s") && all.lines[4].ends_with("no space left"));
+        assert_eq!(kinds(Some(LogKind::Error)).len(), 2);
+        assert!(Log::read(text, 1, Some(LogKind::Time)).lines[0].ends_with("18.2 s"), "the last ones of the kind");
+        assert_eq!(LogKind::Error.line(5, "a\r\n  b"), "5 [Error] a b");
+    }
+
+    #[test]
     fn lines_are_highlighted_as_in_a_file_list() {
-        let mut log = Log::read("a\nb\nc\nd\ne", 9);
-        assert_eq!(log.text(), "a\nb\nc\nd\ne", "none highlighted: all of them");
+        let mut log = Log::read("a\nb\nc\nd\ne", 9, None);
+        assert_eq!(log.text().replace("[Call]  ", ""), "a\nb\nc\nd\ne", "none highlighted: all of them");
         log.click(1, false, false);
         log.click(3, false, true);
         assert_eq!(picked(&log), [1, 2, 3]);
-        assert_eq!(log.text(), "b\nc\nd");
+        assert_eq!(log.text().replace("[Call]  ", ""), "b\nc\nd");
         // Back over the anchor: the range turns round.
         log.click(0, false, true);
         assert_eq!(picked(&log), [0, 1]);

@@ -24,6 +24,7 @@ mod fomod;
 #[cfg(feature = "desktop")]
 mod fonts;
 #[cfg(feature = "desktop")]
+mod game_times;
 mod gpu;
 #[cfg(feature = "desktop")]
 mod wine;
@@ -73,3 +74,11 @@ pub use app::App;
 pub use app::hand_over_to_wanted_channel;
 #[cfg(feature = "desktop")]
 pub use app::default_icon;
+
+/// When the program began, for the log's line of how long the window took.
+static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Called first thing in `main`.
+pub fn mark_start() {
+    let _ = BEGAN.set(std::time::Instant::now());
+}

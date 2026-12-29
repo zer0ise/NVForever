@@ -1,6 +1,7 @@
 //! The launcher's window: Home (news), Settings, Mods and Game folder pages beside a bar
 //! that starts the game.
 
+use crate::modlist::LogKind;
 use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
 use crate::channel::{self as chan, shown_version, Channel};
@@ -386,6 +387,17 @@ pub struct App {
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
     mod_log: Option<log_tab::Log>,
+    /// The kind of line the Log tab shows; `None` for all of them.
+    log_only: Option<LogKind>,
+    /// Lines were added since the Log tab read the log. Shared with the thread of `game_times`.
+    log_news: Arc<AtomicBool>,
+    /// The last error message on the page that went into the log, so a message that stays is
+    /// logged once.
+    logged_error: String,
+    /// The window has drawn its first frame, and the log says how long that took.
+    opened: bool,
+    /// When the game now running was started.
+    game_began: Option<std::time::Instant>,
     /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
     /// opens or Reload is pressed.
     overwrite_list: Option<Vec<(String, u64)>>,
@@ -1133,6 +1145,11 @@ impl App {
             warning: Default::default(),
             find_focus: false,
             mod_log: None,
+            log_only: None,
+            log_news: Arc::default(),
+            logged_error: String::new(),
+            opened: false,
+            game_began: None,
             overwrite_list: None,
             tools: Vec::new(),
             tool_name: String::new(),
@@ -1639,6 +1656,9 @@ impl App {
                 crate::watch::Poll::Running => true,
                 crate::watch::Poll::Ended(ended) => {
                     self.child = None;
+                    let played = self.game_began.take().map_or(0, |at| at.elapsed().as_secs());
+                    self.log_mod(&format!("the game closed after {} min {} s", played / 60, played % 60));
+                    self.log_game_times();
                     self.reload_ini();
                     self.find_newest_save();
                     // An error is said, with where the logs are (a lost graphics device in
@@ -1759,6 +1779,8 @@ impl App {
         match started {
             Ok(w) => {
                 self.child = Some(w);
+                self.game_began = Some(std::time::Instant::now());
+                self.log_mod("started the game");
                 self.code_mods.set_running(true);
                 self.code_mods.set_started_developer(extra.iter().any(|a| a == "--codemod-dev"));
                 // The game started: a picture decode cut short from here on is not the picture's
@@ -2280,6 +2302,7 @@ impl eframe::App for App {
             launch::open_url(&url);
         }
         self.remember_lists();
+        self.log_frame();
     }
 }
 
@@ -2902,6 +2925,7 @@ struct InstallJob {
     progress: crate::fomod::Progress,
     rx: Receiver<InstallDone>,
     step: InstallStep,
+    began: std::time::Instant,
 }
 
 /// What an install step was started from.
@@ -4435,7 +4459,7 @@ impl App {
             self.profile_restored = true;
             self.restore_remembered_profile();
         }
-        self.log_mod(&format!("Mods page opened in {} ms", started.elapsed().as_millis()));
+        self.log_as(LogKind::Time, &format!("Mods page opened in {} ms", started.elapsed().as_millis()));
     }
 
     fn page_unsaved(&self) -> bool {
@@ -5461,7 +5485,7 @@ impl App {
             self.library_remove = None; // a Remove asked for the archive this copy replaces
         }
         if self.keep_jobs.iter().any(|job| job.dest == dest) {
-            self.log_mod(&format!("{} not kept: a copy of that name is still running", name.to_string_lossy()));
+            self.log_as(LogKind::Error, &format!("{} not kept: a copy of that name is still running", name.to_string_lossy()));
             self.keep_note = Some(format!("{} was not kept in Downloads: a copy of that name is still running.", name.to_string_lossy()));
             return;
         }
@@ -5520,7 +5544,7 @@ impl App {
                 }
                 Ok(false) => {}
                 Err(e) => {
-                    self.log_mod(&format!("{name} not kept in downloads: {e}"));
+                    self.log_as(LogKind::Error, &format!("{name} not kept in downloads: {e}"));
                     self.message = Some((format!("Installed {mod_name}. Its archive was not kept in Downloads: {e}"), true));
                 }
             }
@@ -5704,7 +5728,7 @@ impl App {
             self.log_mod(line);
         }
         for line in &found.failed {
-            self.log_mod(line);
+            self.log_as(LogKind::Error, line);
         }
         let failed = !found.failed.is_empty();
         if failed {
@@ -6867,7 +6891,7 @@ impl App {
             let done = crate::fomod::with_progress(&theirs, work);
             let _ = tx.send(done);
         });
-        self.install_job = Some(InstallJob { label, progress, rx, step });
+        self.install_job = Some(InstallJob { label, progress, rx, step, began: std::time::Instant::now() });
     }
 
     /// An install step running off the UI thread.
@@ -6911,7 +6935,7 @@ impl App {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => {
                 let job = self.install_job.take().expect("checked above");
-                self.log_mod(&format!("install of {} stopped unexpectedly", job.label));
+                self.log_as(LogKind::Error, &format!("install of {} stopped unexpectedly", job.label));
                 // A copy that died may have been between its two renames: put things right now,
                 // as a launcher start would (its lock went with the thread).
                 let failed = self.recover_installs();
@@ -6926,6 +6950,8 @@ impl App {
             return;
         };
         let job = self.install_job.take().expect("checked above");
+        let did = if matches!(job.step, InstallStep::Unpack { .. } | InstallStep::Open { .. }) { "unpacking" } else { "copying" };
+        self.log_as(LogKind::Time, &format!("{did} {}: {:.1} s", job.label, job.began.elapsed().as_secs_f64()));
         // Quit anyway was chosen: an unpack that ended anyway starts nothing more (no copy, no
         // wizard); its temporary folder goes and the window closes. A copy that ended is kept.
         if self.install_quitting.is_some() {
@@ -6934,7 +6960,7 @@ impl App {
                 InstallDone::Opened(Ok((temp, ..))) => crate::fomod::discard(&temp),
                 InstallDone::Placed(result, left) => {
                     if let Some(left) = left {
-                        self.log_mod(&left);
+                        self.log_as(LogKind::Error, &left);
                     }
                     if let (InstallStep::Place { from, source, .. }, Ok(name)) = (job.step, &result) {
                         if let PlaceFrom::Manual(manual) = &from {
@@ -6961,7 +6987,7 @@ impl App {
             },
             (InstallStep::Place { from, source, .. }, InstallDone::Placed(result, left)) => {
                 if let Some(left) = left {
-                    self.log_mod(&left);
+                    self.log_as(LogKind::Error, &left);
                 }
                 self.after_place(ctx, from, source, result);
             }
@@ -8403,10 +8429,47 @@ impl App {
         self.set_launcher_key("Profile", name);
     }
 
+    /// Something done, for the log.
     fn log_mod(&self, line: &str) {
+        self.log_as(LogKind::Call, line);
+    }
+
+    fn log_as(&self, kind: LogKind, line: &str) {
         let Some(home) = &self.home else { return };
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let _ = crate::modlist::append_log(&home.logs().join("mods.log"), &format!("{stamp} {line}"));
+        let _ = crate::modlist::append_log(&home.logs().join("mods.log"), &kind.line(stamp, line));
+        self.log_news.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes the game's start and load times into the log, on a thread of its own: its logs are
+    /// megabytes long.
+    fn log_game_times(&self) {
+        let Some(logs) = self.home.as_ref().map(EngineHome::logs) else { return };
+        let news = self.log_news.clone();
+        std::thread::spawn(move || {
+            if crate::game_times::record(&logs) > 0 {
+                news.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
+    /// At the end of a frame: the first one's time, and an error the page has begun to show.
+    fn log_frame(&mut self) {
+        if !self.opened {
+            self.opened = true;
+            if let Some(began) = crate::BEGAN.get() {
+                self.log_as(LogKind::Time, &format!("launcher opened in {:.2} s", began.elapsed().as_secs_f64()));
+            }
+            self.log_game_times();
+        }
+        match &self.message {
+            Some((said, true)) if *said != self.logged_error => {
+                self.logged_error = said.clone();
+                self.log_as(LogKind::Error, said);
+            }
+            Some((_, true)) => {}
+            _ => self.logged_error.clear(),
+        }
     }
 
     /// Picks up new mod folders, their plugins and the profile list, keeping the order of what

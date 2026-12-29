@@ -24,6 +24,7 @@ use nvf_launcher::App;
 pub static NvOptimusEnablement: u32 = 1;
 
 fn main() -> eframe::Result {
+    nvf_launcher::mark_start();
     // The INI may want the other build (Stable / Nightly): its launcher opens instead.
     if nvf_launcher::hand_over_to_wanted_channel() {
         return Ok(());

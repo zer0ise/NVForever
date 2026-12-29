@@ -415,13 +415,60 @@ pub fn newest_history(profile: &Path) -> Option<PathBuf> {
     dirs.pop()
 }
 
+/// What a line of `mods.log` is about, written in front of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogKind {
+    /// How long something took.
+    Time,
+    /// Something the player or the launcher did.
+    Call,
+    /// Something that went wrong.
+    Error,
+}
+
+impl LogKind {
+    pub(crate) const ALL: [LogKind; 3] = [LogKind::Time, LogKind::Call, LogKind::Error];
+
+    pub(crate) fn tag(self) -> &'static str {
+        match self {
+            LogKind::Time => "[Time]",
+            LogKind::Call => "[Call]",
+            LogKind::Error => "[Error]",
+        }
+    }
+
+    /// A whole line of `mods.log`: seconds since 1970, the tag, the text on one line.
+    pub(crate) fn line(self, secs: u64, text: &str) -> String {
+        format!("{secs} {} {}", self.tag(), text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    /// The kind of a line's text (after its time) and the text without the tag. A line of a
+    /// launcher before the tags has none: its words tell.
+    pub(crate) fn of(text: &str) -> (LogKind, &str) {
+        for kind in Self::ALL {
+            if let Some(rest) = text.strip_prefix(kind.tag()) {
+                return (kind, rest.trim_start());
+            }
+        }
+        let kind = if ["could not be", "not kept", "stopped unexpectedly", "(os error"].iter().any(|w| text.contains(w)) {
+            LogKind::Error
+        } else if text.starts_with("Mods page opened in ") {
+            LogKind::Time
+        } else {
+            LogKind::Call
+        };
+        (kind, text)
+    }
+}
+
 pub fn append_log(path: &Path, line: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    writeln!(file, "{line}").map_err(|e| format!("{}: {e}", path.display()))
+    // In one write: the game's times are added from a thread of their own.
+    file.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A list and its lock side file with the mod `from` renamed `to`, written back in MO2's form
