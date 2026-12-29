@@ -27,13 +27,13 @@ impl ModCol {
         match self {
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
             ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
-            ModCol::Priority => ("priority", "Priority", 70.0, true, "A higher number sits lower and wins a loose-file conflict."),
+            ModCol::Priority => ("priority", "Load Order", 78.0, true, "A higher number sits lower and wins a loose-file conflict."),
             ModCol::Functions => ("flags", "Functions", 118.0, true, "What of the mod does not work in NVForever, or is not needed. Two numbers: how many of the script extender functions it calls work."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
             ModCol::Installed => ("installed", "Installed", 135.0, false, "When it was installed here."),
-            ModCol::Notes => ("notes", "Notes", 181.0, false, "The first line of your note."),
+            ModCol::Notes => ("notes", "Notes", 181.0, false, "Your note. Double-click here on a mod's row to write one."),
         }
     }
 
@@ -423,6 +423,10 @@ impl App {
             self.save_columns |= ui.checkbox(on, col.title()).on_hover_text(col.about().4).changed();
         }
         ui.separator();
+        let mut wrap = self.wrap_notes;
+        if ui.checkbox(&mut wrap, "Wrap notes").on_hover_text("Shows each note whole, on as many lines as it needs.").changed() {
+            self.set_wrap_notes(wrap);
+        }
         if ui.add(theme::button(theme::Kind::Regular, "Fit all columns")).on_hover_text("Each as wide as its longest entry. The name takes the rest.").clicked() {
             for col in self.columns.shown() {
                 self.fit_mod_col(ui, col);
@@ -434,6 +438,12 @@ impl App {
             self.save_columns = true;
             ui.close();
         }
+    }
+
+    pub(super) fn set_wrap_notes(&mut self, on: bool) {
+        self.wrap_notes = on;
+        self.note_row_h.clear();
+        self.set_launcher_key("WrapNotes", if on { "1" } else { "0" });
     }
 
     /// Keeps the columns in the INI once a drag ends or a choice is made.

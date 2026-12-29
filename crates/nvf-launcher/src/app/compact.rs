@@ -41,6 +41,7 @@ impl App {
     /// Reads the view and its bar's height from the INI.
     pub(super) fn read_view(&mut self) {
         self.compact = self.launcher_flag("Compact", false);
+        self.wrap_notes = self.launcher_flag("WrapNotes", false);
         self.bar_h = bar_from_ini(&self.ini_text, self.compact);
     }
 

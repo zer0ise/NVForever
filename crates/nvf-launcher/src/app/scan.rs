@@ -350,6 +350,7 @@ impl App {
         self.master_cache.clear();
         self.notes_gen = self.notes_gen.wrapping_add(1);
         self.scan_print = s.print;
+        self.note_row_h.clear();
         self.overwrite_list = None;
         self.recompute_clashes();
         self.read_facts();
@@ -380,6 +381,8 @@ impl App {
             || self.separator_edit.is_some()
             || self.profile_delete_ask
             || self.list_ask.is_some()
+            || self.save_ask.is_some()
+            || self.downloads_ask
             || self.home_job.is_some()
     }
 

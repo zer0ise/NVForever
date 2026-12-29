@@ -408,6 +408,19 @@ pub struct App {
     conflict_folds: HashSet<&'static str>,
     /// The lines open to their files, by `Line::id`.
     conflict_open: HashSet<u64>,
+    /// The conflicts the player has seen and is fine with, by `Line::mark`: `None` until read.
+    conflict_acks: Option<BTreeMap<u64, String>>,
+    show_acks: bool,
+    /// Notes on as many lines as they need, and how tall such a mod's row was when last drawn.
+    wrap_notes: bool,
+    note_row_h: HashMap<String, f32>,
+    note_wrap_w: f32,
+    /// A save to delete, or (true) to put its backup back.
+    save_ask: Option<(PathBuf, bool)>,
+    /// The saves with a backup of the player's own.
+    save_backups: HashSet<PathBuf>,
+    /// Delete all in the Downloads tab has been pressed.
+    downloads_ask: bool,
     /// Goes up each time the clashes may have changed.
     clash_gen: u64,
     /// What of each mod does not work here, for its row.
@@ -1185,6 +1198,14 @@ impl App {
             conflict_groups: None,
             conflict_folds: HashSet::new(),
             conflict_open: HashSet::new(),
+            conflict_acks: None,
+            show_acks: false,
+            wrap_notes: false,
+            note_row_h: HashMap::new(),
+            note_wrap_w: 0.0,
+            save_ask: None,
+            save_backups: HashSet::new(),
+            downloads_ask: false,
             clash_gen: 0,
             mod_flags: HashMap::new(),
             mod_facts: HashMap::new(),
@@ -1611,6 +1632,7 @@ impl App {
             let detail = parts.join(" · ");
             NewestSave { path, name, detail, shot }
         }).collect();
+        self.save_backups = self.saves.iter().map(|s| s.path.clone()).filter(|p| save_backup(p).is_file()).collect();
         self.newest = keep.and_then(|p| self.saves.iter().find(|s| s.path == p).cloned()).or_else(|| self.saves.first().cloned());
     }
 
@@ -4828,7 +4850,7 @@ impl App {
     /// The line above the lists: the page's name and hint, then the profile switch, Save,
     /// Apply, Refresh and a menu.
     fn mods_toolbar(&mut self, ui: &mut egui::Ui) {
-        let help = "Drag a row to change priority: a lower mod wins a file both have. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
+        let help = "Drag a row to change the load order: a lower mod wins a file both have. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
         let unsaved = self.page_unsaved();
         let heading = match &self.profile_pick {
             Some(name) if unsaved => format!("Mods — {name} *"),
@@ -4986,9 +5008,16 @@ impl App {
             1 => "1 file".to_string(),
             n => format!("{n} files"),
         };
-        let row = conflicts::heading_row(ui, "Overwrite", &said, None, |_| {});
+        let row = conflicts::heading_row(ui, "", "", None, |_| {});
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let mut line = egui::text::LayoutJob::simple_singleline("Overwrite".into(), font.clone(), theme::p().separator);
+        line.append(&said, 10.0, egui::TextFormat::simple(font, theme::p().weak));
+        let words = ui.fonts_mut(|f| f.layout_job(line));
+        // The middle of what shows, as End of List under it.
+        let seen = row.rect.intersect(ui.clip_rect());
+        ui.painter().galley(seen.center() - words.size() / 2.0, words, theme::p().separator);
         let row = ui.interact(row.rect, ui.scope_id().with("overwrite-row"), Sense::click());
-        if row.on_hover_text("Loose files that belong to no mod. The game does not load them until you make a mod from them. Click to open the tab.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if row.on_hover_text("A folder for loose files that belong to no mod, such as what a tool made. The game does not read it. Its tab turns what is in it into a mod. Click to open the tab.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.right_tab = TAB_OVERWRITE;
             self.overwrite_list = None;
         }
@@ -5462,6 +5491,9 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 launch::open_folder(&dir);
             }
+            if ui.add_enabled(!files.is_empty(), theme::button(theme::Kind::Regular, "Delete all…").small()).on_hover_text("Deletes every archive kept here. Asks first. The mods made from them stay.").clicked() {
+                self.downloads_ask = true;
+            }
         });
         let copying: Vec<String> = self.keep_jobs.iter().map(KeepJob::name).collect();
         for job in &self.keep_jobs {
@@ -5504,6 +5536,26 @@ impl App {
         if let Some(name) = act {
             self.begin_install(dir.join(&name));
         }
+    }
+
+    /// Deletes every kept archive, after its box asked. One still being copied in is left.
+    fn remove_downloads(&mut self) {
+        let Some(home) = self.home.clone() else { return };
+        let dir = home.root.join(DOWNLOADS);
+        let (mut gone, mut size, mut left) = (0, 0, Vec::new());
+        for (name, bytes) in download_files(&dir) {
+            let path = dir.join(&name);
+            let busy = self.keep_jobs.iter().any(|job| job.dest == path);
+            if busy || guard_write(&path, self.game().as_ref()).is_err() || std::fs::remove_file(&path).is_err() {
+                left.push(name);
+            } else {
+                gone += 1;
+                size += bytes;
+            }
+        }
+        self.downloads_list = None;
+        self.log_mod(&format!("deleted {gone} archives from downloads ({})", byte_size(size)));
+        self.message = Some(if left.is_empty() { (format!("Deleted {gone} archives, {}. The mods stay.", byte_size(size)), false) } else { (format!("Deleted {gone} archives. Still there: {}.", left.join(", ")), true) });
     }
 
     /// Deletes one kept archive, after its box asked. Mods made from it are not touched.
@@ -5910,6 +5962,13 @@ impl App {
                 compact::thin_rows(ui);
             }
             let shown_cols = self.columns.shown();
+            let note_w = self.columns.width(ModCol::Notes);
+            let wrap = self.wrap_notes && shown_cols.contains(&ModCol::Notes);
+            if self.note_wrap_w != note_w {
+                self.note_wrap_w = note_w;
+                self.note_row_h.clear();
+            }
+            let mut wrap_now = self.wrap_notes;
             let mut stripe = true;
             let colours_on = self.tag_colours_on();
             let n = self.mod_rows.len();
@@ -5932,7 +5991,9 @@ impl App {
                 let mut on = self.mod_rows[i].on;
                 let dragged = self.mod_drag == Some(i);
                 let shown = marked.as_deref() == Some(name.as_str());
-                if let Some(rect) = off_screen_row(ui, self.mod_row_h[usize::from(separator)]).filter(|_| !dragged) {
+                let noted = wrap && !separator && self.mod_notes.get(&name).is_some_and(|n| !n.trim().is_empty());
+                let was = if noted { self.note_row_h.get(&name).copied().unwrap_or(0.0) } else { self.mod_row_h[usize::from(separator)] };
+                if let Some(rect) = off_screen_row(ui, was).filter(|_| !dragged) {
                     if self.mod_jump && shown {
                         ui.scroll_to_rect(rect, Some(Align::Center));
                         self.mod_jump = false;
@@ -5957,7 +6018,12 @@ impl App {
                     Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, if self.compact { 1 } else { 2 })).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
-                        ui.horizontal(|ui| {
+                        let note = noted.then(|| {
+                            let text = self.mod_notes.get(&name).map_or("", |n| n.trim()).to_string();
+                            ui.painter().layout(text, egui::TextStyle::Small.resolve(ui.style()), theme::p().weak, note_w - 6.0)
+                        });
+                        let tall = note.as_ref().map_or(0.0, |n| n.size().y + 2.0).max(ui.spacing().interact_size.y);
+                        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), tall), Layout::left_to_right(Align::Center), |ui| {
                             let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, compact::cell_h(ui)), Sense::hover());
                             let c = if dragged { theme::p().gold } else { theme::p().weak };
                             // No grip while sorted, as in the plugin list.
@@ -6012,6 +6078,11 @@ impl App {
                                     }
                                 });
                                 for &col in &shown_cols {
+                                    if let Some(note) = note.as_ref().filter(|_| col == ModCol::Notes) {
+                                        let (cell, _) = ui.allocate_exact_size(Vec2::new(note_w, tall), Sense::hover());
+                                        ui.painter().galley(egui::pos2(cell.left() + 3.0, cell.center().y - note.size().y / 2.0), note.clone(), theme::p().weak);
+                                        continue;
+                                    }
                                     let text = self.mod_col_text(col, i);
                                     mid_cell(ui, self.columns.width(col), |ui| {
                                         if text.is_empty() {
@@ -6036,7 +6107,7 @@ impl App {
                                                 plain(ui, conflicts::flag_ink(flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
                                             }
                                             ModCol::Priority => {
-                                                ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
+                                                ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Load order. A higher number sits lower and wins a loose-file conflict.");
                                             }
                                             ModCol::Plugins => plain(ui, theme::p().weak, "Plugins in this folder."),
                                             ModCol::Version => plain(ui, theme::p().weak, "The version, from the name of the mod's download."),
@@ -6062,12 +6133,23 @@ impl App {
                 let folded = self.mod_rows[i].collapsed;
                 resp.container_context_menu(|ui| {
                     Self::mod_row_menu(ui, on, i, n, shared, locked, separator, folded, fold_all, self.plugin_only_folder.as_deref() == Some(name.as_str()), &|| self.shared_paths(&name), self.drag_undo.is_some(), &mut menu);
+                    if !separator {
+                        ui.checkbox(&mut wrap_now, "Wrap notes").on_hover_text("Shows each note whole, on as many lines as it needs.");
+                    }
                 });
                 if resp.secondary_clicked() && !separator {
                     self.mod_selected.right_click(&name);
                 }
                 if separator && resp.double_clicked() {
                     menu = Some(ModAct::RenameSeparator(i));
+                } else if resp.double_clicked() {
+                    // On its name: another name. On its note: the note.
+                    let at = resp.interact_pointer_pos().and_then(|p| edges.iter().rposition(|&x| p.x >= x));
+                    match at {
+                        None => menu = Some(ModAct::Rename(i)),
+                        Some(at) if shown_cols.get(at) == Some(&ModCol::Notes) => menu = Some(ModAct::Note(i)),
+                        _ => {}
+                    }
                 }
                 if resp.clicked() && !separator {
                     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
@@ -6084,7 +6166,11 @@ impl App {
                 if !sorted {
                     grip_cursor(&resp);
                 }
-                self.mod_row_h[usize::from(separator)] = resp.rect.height();
+                if noted {
+                    self.note_row_h.insert(name.clone(), resp.rect.height());
+                } else {
+                    self.mod_row_h[usize::from(separator)] = resp.rect.height();
+                }
                 rects.push(resp.rect);
             }
             if !sorted && mod_find.is_empty() && self.mods_unfiltered() {
@@ -6134,6 +6220,9 @@ impl App {
                     self.mods_dirty = true;
                     self.recompute_clashes();
                 }
+            }
+            if wrap_now != self.wrap_notes {
+                self.set_wrap_notes(wrap_now);
             }
             columns::column_lines(ui, &edges, &beside);
             end_of_list(ui, end);
@@ -6337,7 +6426,7 @@ impl App {
                                     ui.painter().line_segment([egui::pos2(grip.left() + 1.0, y), egui::pos2(grip.right() - 1.0, y)], Stroke::new(1.5, c));
                                 }
                             }
-                            let place = if sorted { "Load position. A higher number loads later." } else { "Priority. A plugin lower in this list loads later." };
+                            let place = if sorted { "Load position. A higher number loads later." } else { "Load order. A plugin lower in this list loads later." };
                             ui.label(RichText::new(format!("{i:02}")).small().monospace().color(theme::p().weak)).on_hover_text(place);
                             match load_index.get(i).copied().flatten() {
                                 Some(index) => ui.label(RichText::new(format!("{index:02X}")).monospace().color(theme::p().weak)).on_hover_text("Mod index: the plugin's place among the plugins that load, the first two digits of its form IDs in a save."),
@@ -9055,7 +9144,9 @@ impl App {
 
 
     fn saves_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Saves").small().color(theme::p().accent_text)).on_hover_text("The save Continue uses.");
+        ui.label(RichText::new("Saves").small().color(theme::p().accent_text)).on_hover_text("The save Continue uses. Right-click one to back it up or delete it.");
+        let running = self.running();
+        let mut back_up = None;
         if self.saves.is_empty() {
             ui.label(RichText::new("No saves found.").small().color(theme::p().weak));
             return;
@@ -9065,14 +9156,79 @@ impl App {
         egui::ScrollArea::both().id_salt("save-rows").auto_shrink([false, false]).show(ui, |ui| {
             for (i, save) in self.saves.iter().enumerate() {
                 let on = current.as_ref().is_some_and(|p| p == &save.path);
-                if ui.add(theme::selectable(theme::Kind::Regular,on, format!("{} · {}", save.name, save.detail))).clicked() {
+                let kept = self.save_backups.contains(&save.path);
+                let row = ui.add(theme::selectable(theme::Kind::Regular, on, format!("{} · {}{}", save.name, save.detail, if kept { " · backed up" } else { "" })));
+                if row.clicked() {
                     pick = Some(i);
                 }
+                row.context_menu(|ui| {
+                    if ui.add(theme::button(theme::Kind::Regular, "Back up")).on_hover_text("Keeps a copy beside the save. A backup you made before is replaced. The game never touches it.").clicked() {
+                        back_up = Some(save.path.clone());
+                        ui.close();
+                    }
+                    let why = if running { "The game is running." } else { "This save has no backup yet." };
+                    if ui.add_enabled(kept && !running, theme::button(theme::Kind::Regular, "Restore backup…")).on_disabled_hover_text(why).clicked() {
+                        self.save_ask = Some((save.path.clone(), true));
+                        ui.close();
+                    }
+                    if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Delete…")).on_disabled_hover_text("The game is running.").clicked() {
+                        self.save_ask = Some((save.path.clone(), false));
+                        ui.close();
+                    }
+                });
             }
         });
         if let Some(i) = pick {
             self.newest = self.saves.get(i).cloned();
         }
+        if let Some(path) = back_up {
+            let done = guard_write(&save_backup(&path), self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| copy_whole(&path, &save_backup(&path)));
+            self.after_save_act(&path, done, "backed up");
+        }
+    }
+
+    /// Says how it went and reads the saves again.
+    fn after_save_act(&mut self, path: &Path, done: Result<(), String>, what: &str) {
+        let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("save").to_string();
+        match done {
+            Ok(()) => {
+                self.log_mod(&format!("{what} the save {name}"));
+                self.message = Some((format!("The save {name} is {what}."), false));
+            }
+            Err(e) => self.message = Some((e, true)),
+        }
+        self.find_newest_save();
+    }
+
+    /// Moves a save to the system's bin, with the backups beside it.
+    fn delete_save(&mut self, path: &Path) {
+        let done = guard_write(path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| {
+            let game_own = path.with_extension("nvfsave.bak");
+            let all: Vec<PathBuf> = [path.to_path_buf(), game_own, save_backup(path)].into_iter().filter(|p| p.is_file()).collect();
+            trash::delete_all(&all).map_err(|e| format!("Could not move it to {BIN}: {e}"))
+        });
+        self.after_save_act(path, done, "in the bin");
+    }
+
+    /// Puts a save's backup back. The save it replaces goes to the system's bin.
+    fn restore_save(&mut self, path: &Path) {
+        let done = guard_write(path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| {
+            let from = save_backup(path);
+            if !from.is_file() {
+                return Err("Its backup is gone.".to_string());
+            }
+            // The copy is whole before the save makes room for it.
+            let new = path.with_extension("nvfsave.new");
+            copy_whole(&from, &new)?;
+            if path.exists() {
+                if let Err(e) = trash::delete(path) {
+                    let _ = std::fs::remove_file(&new);
+                    return Err(format!("Could not move the save to {BIN}, so nothing was changed: {e}"));
+                }
+            }
+            std::fs::rename(&new, path).map_err(|e| format!("{}: {e}", path.display()))
+        });
+        self.after_save_act(path, done, "restored");
     }
 
     fn pick_root(&mut self, index: usize) {
@@ -10842,6 +10998,25 @@ mod tests {
     }
 
     #[test]
+    fn a_saves_backup_is_not_the_games_own() {
+        let t = std::env::temp_dir().join(format!("nvf-save-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(&t).unwrap();
+        let save = t.join("Save 1.nvfsave");
+        std::fs::write(&save, "one").unwrap();
+        copy_whole(&save, &save_backup(&save)).unwrap();
+        assert_ne!(save_backup(&save), save.with_extension("nvfsave.bak"));
+        std::fs::write(&save, "two").unwrap();
+        // It is no save of its own in the list, and copying over what is there works.
+        assert_eq!(fnv_save::list(&t).iter().filter(|(p, _)| *p == save_backup(&save)).count(), 0);
+        copy_whole(&save_backup(&save), &save).unwrap();
+        assert_eq!(std::fs::read_to_string(&save).unwrap(), "one");
+        assert!(copy_whole(&t.join("none"), &save).is_err());
+        assert_eq!((std::fs::read_to_string(&save).unwrap().as_str(), std::fs::read_dir(&t).unwrap().count()), ("one", 2));
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
     fn a_rename_that_changes_only_the_case_is_refused() {
         let t = std::env::temp_dir().join(format!("nvf-app-rename-case-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
@@ -11995,6 +12170,23 @@ fn split_from_ini(value: Option<&str>) -> f32 {
 fn split_width(total: f32, split: f32) -> f32 {
     let floor = 240.0_f32.min(total * 0.5);
     (total * split).clamp(floor, (total - floor).max(floor))
+}
+
+/// Where the player's own backup of a save is kept. Not `.bak`: the game writes that one itself
+/// each time it saves over the file (`fnv_save::write`).
+fn save_backup(save: &Path) -> PathBuf {
+    save.with_extension("nvfsave.backup")
+}
+
+/// Copies `from` over `to` through a file beside it, so a copy that fails leaves `to` as it was.
+fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::copy(from, &part).and_then(|_| std::fs::rename(&part, to)).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("{}: {e}", to.display())
+    })
 }
 
 /// A tab whose feature has not landed yet: what it will hold, and that it is coming.

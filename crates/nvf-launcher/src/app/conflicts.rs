@@ -18,6 +18,9 @@ const KINDS: &[(&str, &str)] = &[
     ("other", "Everything else"),
 ];
 
+/// The acknowledged conflicts, in the launcher's home.
+const ACKS: &str = "conflicts-acknowledged.txt";
+
 /// The most files listed under one line; all of them can be copied.
 const FILES_SHOWN: usize = 300;
 
@@ -30,9 +33,24 @@ pub(super) struct Line {
     files: usize,
     /// Why, for a clash that the mod list's order does not decide.
     why: Option<String>,
+    /// What an acknowledgement is kept by: another loser or another file is another conflict.
+    mark: u64,
 }
 
 impl Line {
+    /// A number for exactly this conflict, the same in every version of the launcher (FNV-1a).
+    fn made_of(&self, kind: &str) -> u64 {
+        let words = [kind, &self.winner, if self.why.is_some() { "clash" } else { "" }].into_iter();
+        let words = words.chain(self.losers.iter().flat_map(|(name, files)| std::iter::once(name.as_str()).chain(files.iter().map(String::as_str))));
+        words.flat_map(|w| w.bytes().chain([0])).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// Its mods, for the file of acknowledged ones.
+    fn words(&self) -> String {
+        let losers: Vec<&str> = self.losers.iter().map(|(name, _)| name.as_str()).collect();
+        format!("{} beats {}", self.winner, losers.join(", ")).replace(['\t', '\n', '\r'], " ")
+    }
+
     /// Tells it from every other line while the lists change.
     fn id(&self, kind: &str) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -45,10 +63,7 @@ impl Line {
 pub(super) struct Group {
     kind: &'static str,
     title: &'static str,
-    files: usize,
     lines: Vec<Line>,
-    /// Clips that clash from different folders.
-    clips: usize,
 }
 
 /// Sorts `clashes` into the kinds, the lines in the mod list's `order`.
@@ -56,11 +71,11 @@ fn by_kind(clashes: &HashMap<String, Vec<Clash>>, order: &HashMap<&str, usize>, 
     let place = |name: &str| order.get(name).copied().unwrap_or(usize::MAX);
     let mut winners: Vec<&String> = clashes.iter().filter(|(_, notes)| notes.iter().any(|n| n.wins)).map(|(name, _)| name).collect();
     winners.sort_by_key(|name| place(name));
-    let mut groups: Vec<Group> = KINDS.iter().map(|&(kind, title)| Group { kind, title, files: 0, lines: Vec::new(), clips: 0 }).collect();
+    let mut groups: Vec<Group> = KINDS.iter().map(|&(kind, title)| Group { kind, title, lines: Vec::new() }).collect();
     for winner in winners {
         let mut beaten: Vec<&Clash> = clashes[winner].iter().filter(|n| n.wins && shown(winner, &n.other)).collect();
         beaten.sort_by_key(|n| place(&n.other));
-        let mut lines: Vec<Line> = KINDS.iter().map(|_| Line { winner: winner.clone(), losers: Vec::new(), files: 0, why: None }).collect();
+        let mut lines: Vec<Line> = KINDS.iter().map(|_| Line { winner: winner.clone(), losers: Vec::new(), files: 0, why: None, mark: 0 }).collect();
         let mut seen: HashSet<&str> = HashSet::new();
         for clash in beaten {
             for file in &clash.files {
@@ -74,8 +89,6 @@ fn by_kind(clashes: &HashMap<String, Vec<Clash>>, order: &HashMap<&str, usize>, 
             }
         }
         for (group, line) in groups.iter_mut().zip(lines).filter(|(_, line)| !line.losers.is_empty()) {
-            // A file has one winner, so the lines' files add up.
-            group.files += line.files;
             group.lines.push(line);
         }
     }
@@ -85,6 +98,10 @@ fn by_kind(clashes: &HashMap<String, Vec<Clash>>, order: &HashMap<&str, usize>, 
 impl App {
     /// Which mod wins each file both it and another enabled mod have. A lower mod wins.
     pub(super) fn conflicts_tab(&mut self, ui: &mut egui::Ui) {
+        self.sort_conflicts();
+        self.read_acks();
+        let acked = self.conflict_acks.take().unwrap_or_default();
+        let hidden = self.conflict_groups.iter().flat_map(|(_, g)| g).flat_map(|g| &g.lines).filter(|l| acked.contains_key(&l.mark)).count();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Winner").small().color(theme::p().winner));
             ui.label(RichText::new("beats").small().color(theme::p().weak)).on_hover_text("A lower mod in the list wins a file it shares with a higher one. Open a line for the files.");
@@ -92,24 +109,42 @@ impl App {
             if ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).").changed() {
                 self.conflict_folds.clear();
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Over the Top Model buttons, which stand this far in.
+                ui.add_space(6.0);
+                let words = if self.show_acks { format!("Hide acknowledged ({hidden})") } else { format!("Show acknowledged ({hidden})") };
+                let tip = "The conflicts you acknowledged. Right-click one to bring it back.";
+                if ui.add_enabled(hidden > 0, theme::button(theme::Kind::Regular, RichText::new(words).small()).small()).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
+                    self.show_acks = !self.show_acks;
+                }
+            });
         });
+        // Picking other mods in this frame.
         self.sort_conflicts();
+        let show_acks = self.show_acks && hidden > 0;
+        let mut ack: Option<(Vec<(u64, String)>, bool)> = None;
         let groups = self.conflict_groups.take();
         let top_model = self.tools.iter().position(|t| t.name.to_ascii_lowercase().contains("top model"));
         let mut run = None;
         let mut copied: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let some = groups.iter().flat_map(|(_, g)| g).filter(|g| !g.lines.is_empty());
             let mut none = true;
-            for group in some {
+            for group in groups.iter().flat_map(|(_, g)| g) {
+                let lines: Vec<&Line> = group.lines.iter().filter(|l| show_acks || !acked.contains_key(&l.mark)).collect();
+                if lines.is_empty() {
+                    continue;
+                }
                 none = false;
+                // A file has one winner, so the lines' files add up.
+                let count = |clash: bool| lines.iter().filter(|l| l.why.is_some() == clash).map(|l| l.files).sum::<usize>();
+                let (files, clips) = (count(false), count(true));
                 // Closed at first; with a few mods picked, open: there is little to wade through.
                 let open = self.conflicts_selected_only != self.conflict_folds.contains(group.kind);
-                let mut said = if group.files == 1 { "1 file".to_string() } else { format!("{} files", group.files) };
-                if group.clips > 0 {
-                    let clips = if group.clips == 1 { "1 clip".to_string() } else { format!("{} clips", group.clips) };
-                    said = if group.files > 0 { format!("{said}, {clips} from different folders") } else { format!("{clips} from different folders") };
+                let mut said = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
+                if clips > 0 {
+                    let clips = if clips == 1 { "1 clip".to_string() } else { format!("{clips} clips") };
+                    said = if files > 0 { format!("{said}, {clips} from different folders") } else { format!("{clips} from different folders") };
                 }
                 let button = matches!(group.kind, "model" | "texture");
                 let head = heading_row(ui, group.title, &said, Some(!open), |ui| {
@@ -124,15 +159,27 @@ impl App {
                 if head.clicked() && !self.conflict_folds.remove(group.kind) {
                     self.conflict_folds.insert(group.kind);
                 }
+                head.context_menu(|ui| {
+                    if ui.add(theme::button(theme::Kind::Regular, "Acknowledge all")).on_hover_text("Hides every conflict in this group. One that changes later comes back.").clicked() {
+                        ack = Some((lines.iter().map(|l| (l.mark, l.words())).collect(), true));
+                        ui.close();
+                    }
+                });
                 if open {
-                    for (i, line) in group.lines.iter().enumerate() {
+                    for (i, &line) in lines.iter().enumerate() {
+                        let done = acked.contains_key(&line.mark);
                         let id = line.id(group.kind);
                         let open = self.conflict_open.contains(&id);
-                        let row = conflict_line(ui, line, i % 2 == 1, open);
+                        let row = conflict_line(ui, line, i % 2 == 1, open, done);
                         if row.clicked() && !self.conflict_open.remove(&id) {
                             self.conflict_open.insert(id);
                         }
                         row.context_menu(|ui| {
+                            let (words, tip) = if done { ("Bring back", "Shows this conflict in the list again.") } else { ("Acknowledge", "Hides this conflict: you have seen it and it is fine. It comes back when its mods or files change.") };
+                            if ui.add(theme::button(theme::Kind::Regular, words)).on_hover_text(tip).clicked() {
+                                ack = Some((vec![(line.mark, line.words())], !done));
+                                ui.close();
+                            }
                             if ui.add(theme::button(theme::Kind::Regular, "Copy file paths")).clicked() {
                                 copied = Some(line.losers.iter().flat_map(|(_, files)| files.iter().cloned()).collect::<Vec<_>>().join("\n"));
                                 ui.close();
@@ -146,15 +193,45 @@ impl App {
                 }
             }
             if none {
-                ui.label(RichText::new("No conflicts between enabled mods.").small().color(theme::p().weak));
+                ui.label(RichText::new(if hidden > 0 { "Every conflict is acknowledged." } else { "No conflicts between enabled mods." }).small().color(theme::p().weak));
             }
         });
         self.conflict_groups = groups;
+        self.conflict_acks = Some(acked);
+        if let Some((lines, on)) = ack {
+            self.keep_acks(lines, on);
+        }
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
         }
         if let Some(index) = run {
             self.ask_or_run_tool(ui.ctx(), index);
+        }
+    }
+
+    /// Reads the acknowledged conflicts once: a line each, its number and, for a reader, its mods.
+    fn read_acks(&mut self) {
+        if self.conflict_acks.is_none() {
+            let text = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.root.join(ACKS)).ok()).unwrap_or_default();
+            self.conflict_acks = Some(text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(mark, words)| Some((u64::from_str_radix(mark, 16).ok()?, words.to_string()))).collect());
+        }
+    }
+
+    /// Adds or takes back acknowledgements and writes them.
+    fn keep_acks(&mut self, lines: Vec<(u64, String)>, on: bool) {
+        let acks = self.conflict_acks.get_or_insert_default();
+        for (mark, words) in lines {
+            if on {
+                acks.insert(mark, words);
+            } else {
+                acks.remove(&mark);
+            }
+        }
+        let text: String = acks.iter().map(|(mark, words)| format!("{mark:016x}\t{words}\n")).collect();
+        let Some(path) = self.home.as_ref().map(|h| h.root.join(ACKS)) else { return };
+        let done = guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| write_whole(&path, text.as_bytes()).map_err(|e| e.to_string()));
+        if let Err(e) = done {
+            self.message = Some((format!("Not remembered for next time: {e}"), true));
         }
     }
 
@@ -183,8 +260,12 @@ impl App {
             .collect();
         if let Some(group) = groups.iter_mut().find(|g| g.kind == "animation") {
             for fight in mod_flags::anim_fights(&on).into_iter().filter(|f| shown(&f.winner, &f.loser)) {
-                group.clips += fight.clips.len();
-                group.lines.push(Line { winner: fight.winner, files: fight.clips.len(), losers: vec![(fight.loser, fight.clips)], why: Some(fight.why) });
+                group.lines.push(Line { winner: fight.winner, files: fight.clips.len(), losers: vec![(fight.loser, fight.clips)], why: Some(fight.why), mark: 0 });
+            }
+        }
+        for group in &mut groups {
+            for line in &mut group.lines {
+                line.mark = line.made_of(group.kind);
             }
         }
         self.conflict_groups = Some((key, groups));
@@ -283,13 +364,15 @@ fn fold_arrow(ui: &egui::Ui, at: egui::Pos2, folded: bool, hot: bool) {
 
 /// One line of a group: who beats whom, cut to the page's width, and how many files. The whole
 /// names are in its hover text.
-fn conflict_line(ui: &mut egui::Ui, line: &Line, stripe: bool, open: bool) -> egui::Response {
+/// An acknowledged one is dimmed.
+fn conflict_line(ui: &mut egui::Ui, line: &Line, stripe: bool, open: bool, done: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), compact::cell_h(ui) + 4.0), Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let p = theme::p();
     ui.painter().rect_filled(rect, p.radius(4), if resp.hovered() { p.selected } else { row_fill(stripe) });
+    let dim = |c: Color32| if done { c.gamma_multiply(0.45) } else { c };
     fold_arrow(ui, egui::pos2(rect.left() + 22.0, rect.center().y), !open, resp.hovered());
     let small = egui::TextStyle::Small.resolve(ui.style());
     let count = ui.painter().layout_no_wrap(if line.why.is_some() { format!("{} clips", line.files) } else { line.files.to_string() }, small, p.weak);
@@ -297,10 +380,10 @@ fn conflict_line(ui: &mut egui::Ui, line: &Line, stripe: bool, open: bool) -> eg
     ui.painter().galley(egui::pos2(right, rect.center().y - count.size().y / 2.0), count, p.weak);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let left = rect.left() + 34.0;
-    let mut job = egui::text::LayoutJob::simple_singleline(columns::short_name(&line.winner).to_string(), font.clone(), p.winner);
-    job.append("beats", 7.0, egui::TextFormat::simple(font.clone(), p.weak));
+    let mut job = egui::text::LayoutJob::simple_singleline(columns::short_name(&line.winner).to_string(), font.clone(), dim(p.winner));
+    job.append("beats", 7.0, egui::TextFormat::simple(font.clone(), dim(p.weak)));
     let names: Vec<&str> = line.losers.iter().map(|(name, _)| columns::short_name(name)).collect();
-    job.append(&names.join(", "), 7.0, egui::TextFormat::simple(font, p.loser));
+    job.append(&names.join(", "), 7.0, egui::TextFormat::simple(font, dim(p.loser)));
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - left - 10.0).max(40.0));
     let words = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(egui::pos2(left, rect.center().y - words.size().y / 2.0), words, p.text);
@@ -349,9 +432,18 @@ mod tests {
         let clashes = clash_notes(&rows, &files);
         let order = HashMap::from([("A", 0), ("B", 1), ("C", 2)]);
         let groups = by_kind(&clashes, &order, &|_, _| true);
-        let got: Vec<_> = groups.iter().filter(|g| !g.lines.is_empty()).map(|g| (g.title, g.files, g.lines.len(), g.lines[0].losers.len())).collect();
+        let got: Vec<_> = groups.iter().filter(|g| !g.lines.is_empty()).map(|g| (g.title, g.lines[0].files, g.lines.len(), g.lines[0].losers.len())).collect();
         // One texture won over two mods is one file; the readme and the hidden file are none.
         assert_eq!(got, [("Meshes", 1, 1, 1), ("Textures", 1, 1, 2), ("Everything else", 1, 1, 1)]);
         assert!(by_kind(&clashes, &order, &|_, _| false).iter().all(|g| g.lines.is_empty()));
+        // An acknowledgement holds for the same mods and files, and for nothing else.
+        let texture = |files: &HashMap<String, Vec<String>>| by_kind(&clash_notes(&rows, files), &order, &|_, _| true).into_iter().find(|g| g.kind == "texture").map(|g| g.lines[0].made_of("texture"));
+        let mark = texture(&files);
+        assert_eq!(texture(&files), mark);
+        let mut more = files.clone();
+        for name in ["B", "C"] {
+            more.get_mut(name).unwrap().push("textures/new.dds".into());
+        }
+        assert_ne!(texture(&more), mark);
     }
 }

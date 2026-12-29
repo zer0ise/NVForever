@@ -54,6 +54,10 @@ impl App {
             self.profile_box(ctx);
         } else if self.library_remove.is_some() {
             self.download_box(ctx);
+        } else if self.downloads_ask {
+            self.downloads_box(ctx);
+        } else if self.save_ask.is_some() {
+            self.save_box(ctx);
         } else if self.flag_box.is_some() {
             self.flag_box(ctx);
         } else {
@@ -253,6 +257,48 @@ impl App {
             }
         } else if answer.1 || escape {
             self.library_remove = None;
+        }
+    }
+
+    /// The Downloads tab's Delete all.
+    fn downloads_box(&mut self, ctx: &egui::Context) {
+        let files = self.downloads_list.clone().unwrap_or_default();
+        let size: u64 = files.iter().map(|(_, size)| size).sum();
+        let title = if files.len() == 1 { "Delete the archive?".to_string() } else { format!("Delete all {} archives?", files.len()) };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-downloads", &title, 420.0, |ui| {
+            ui.add(egui::Label::new(format!("Frees {}. They are deleted for good. Mods made from them stay.", byte_size(size))).wrap());
+            answer = buttons(ui, "Delete all", "Cancel");
+        });
+        if answer.0 {
+            self.remove_downloads();
+        }
+        if answer.0 || answer.1 || escape {
+            self.downloads_ask = false;
+        }
+    }
+
+    /// The Saves tab's Delete and Restore backup.
+    fn save_box(&mut self, ctx: &egui::Context) {
+        let Some((path, restore)) = self.save_ask.clone() else { return };
+        let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("save").to_string();
+        let (title, what, yes) = if restore {
+            ("Restore this save's backup?", format!("{name}. Your backup takes its place, and the save as it is now goes to {BIN}."), "Restore")
+        } else {
+            ("Delete this save?", format!("{name}. It goes to {BIN}, with its backups."), "Delete")
+        };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-save", title, 420.0, |ui| {
+            ui.add(egui::Label::new(what).wrap());
+            self.box_error_line(ui);
+            answer = buttons(ui, yes, "Cancel");
+        });
+        if answer.0 {
+            if self.box_act(|app| if restore { app.restore_save(&path) } else { app.delete_save(&path) }) {
+                self.save_ask = None;
+            }
+        } else if answer.1 || escape {
+            self.save_ask = None;
         }
     }
 
