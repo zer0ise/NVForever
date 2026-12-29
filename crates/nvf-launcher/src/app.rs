@@ -375,6 +375,8 @@ pub struct App {
     /// An edge being dragged: which, the pointer's and the name's place when it began, and the
     /// columns then.
     col_drag: Option<(usize, f32, f32, columns::Columns)>,
+    /// The columns picked in the heading, resized together; the one Shift counts from is last.
+    col_picked: Vec<ModCol>,
     /// The same for the plugin list's edge: the pointer's place and Origin's width then.
     origin_drag: Option<(f32, f32)>,
     /// The toolbar's open question, and the text typed in it.
@@ -1143,6 +1145,7 @@ impl App {
             columns: columns::Columns::default(),
             save_columns: false,
             col_drag: None,
+            col_picked: Vec::new(),
             origin_drag: None,
             list_ask: None,
             list_ask_text: String::new(),
@@ -3354,11 +3357,12 @@ fn mid_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// One fixed-width cell of the mod table.
-fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+fn mod_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::left_to_right(Align::Center), |ui| {
         ui.set_width(width);
-        add(ui);
-    });
+        add(ui)
+    })
+    .inner
 }
 
 // Paints itself rather than building an `egui::Button`, so clippy can't see it: it draws through
@@ -5918,7 +5922,8 @@ impl App {
                                     line.append(&text, 8.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), theme::p().weak));
                                 }
                                 let fold = if folded { "The mods under it are hidden: click the arrow to expand it." } else { "Click the arrow to collapse the mods under it." };
-                                ui.add(egui::Label::new(line).truncate()).on_hover_text(format!("Separator. Not a mod. Double-click to rename it; drag it to move its group. {fold}"));
+                                // Inside the Mod column, as a mod's name is.
+                                mod_cell(ui, name_w, |ui| ui.add(egui::Label::new(line).truncate())).on_hover_text(format!("{name}\nSeparator. Not a mod. Double-click to rename it; drag it to move its group. {fold}"));
                             } else {
                                 mod_cell(ui, MOD_COL_BOX, |ui| box_changed |= ui.add(egui::Checkbox::without_text(&mut on)).changed());
                                 mod_cell(ui, name_w, |ui| {

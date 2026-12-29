@@ -1,5 +1,6 @@
 //! The mod table's columns: which are shown, how wide each is, and the heading that changes both
-//! (drag an edge, double-click one to fit, right-click to choose). Kept in `[Launcher] ModColumns`.
+//! (drag an edge, double-click one for the standard width, Ctrl or Shift+click headings to resize
+//! several together, right-click to choose). Kept in `[Launcher] ModColumns`.
 
 use super::*;
 
@@ -24,15 +25,15 @@ impl ModCol {
     /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
     fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
         match self {
-            ModCol::Type => ("type", "Type", 96.0, true, "Files the game reads below Data, files beside its program, or both."),
-            ModCol::Tags => ("tags", "Tags", 108.0, true, "What the mod's files are, or your own tags."),
-            ModCol::Conflicts => ("conflicts", "Conflicts", 124.0, true, "Mods it shares files with: how many it wins over and loses to."),
-            ModCol::Priority => ("priority", "Priority", 52.0, true, "A higher number sits lower and wins a loose-file conflict."),
-            ModCol::Plugins => ("plugins", "Plugins", 52.0, false, "How many plugins the mod has."),
-            ModCol::Version => ("version", "Version", 64.0, false, "From the name of the mod's download."),
-            ModCol::NexusId => ("nexus", "Nexus ID", 64.0, false, "The mod's number on Nexus, from the name of its download."),
-            ModCol::Installed => ("installed", "Installed", 84.0, false, "When it was installed here."),
-            ModCol::Notes => ("notes", "Notes", 140.0, false, "The first line of your note."),
+            ModCol::Type => ("type", "Type", 64.0, true, "Files the game reads below Data, files beside its program, or both."),
+            ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
+            ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
+            ModCol::Priority => ("priority", "Priority", 70.0, true, "A higher number sits lower and wins a loose-file conflict."),
+            ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
+            ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
+            ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
+            ModCol::Installed => ("installed", "Installed", 135.0, false, "When it was installed here."),
+            ModCol::Notes => ("notes", "Notes", 181.0, false, "The first line of your note."),
         }
     }
 
@@ -105,6 +106,37 @@ impl Columns {
         }
     }
 
+    /// Drags the edge before shown column `at` with the columns `picked` picked: they all grow or
+    /// shrink by the same, and the edge stays under the pointer. With a picked column on the
+    /// edge's right, pulling left widens them; with one on its left only, pulling right does.
+    /// The name, `name` points wide, gives and takes the rest.
+    fn drag_picked(&mut self, at: usize, dx: f32, name: f32, picked: &[ModCol]) {
+        let shown = self.shown();
+        let is = |i: usize| shown.get(i).is_some_and(|c| picked.contains(c));
+        if picked.len() < 2 || !(is(at) || at.checked_sub(1).is_some_and(is)) {
+            return self.drag(at, dx, name);
+        }
+        let group: Vec<ModCol> = shown.iter().copied().filter(|c| picked.contains(c)).collect();
+        let count = group.len() as f32;
+        // How much each grows; `give` is what the unpicked column on the right gives for it.
+        let give = !is(at);
+        let by = if give { dx } else { -dx / (at..shown.len()).filter(|&i| is(i)).count() as f32 };
+        let narrow = group.iter().map(|&c| self.width(c)).fold(f32::MAX, f32::min);
+        let wide = group.iter().map(|&c| self.width(c)).fold(0.0, f32::max);
+        let spare = (name - NAME_NARROWEST).max(0.0);
+        let mut most = (WIDEST - wide).min(if give { spare / (count - 1.0) } else { spare / count });
+        if give {
+            most = most.min(self.width(shown[at]) - NARROWEST);
+        }
+        let by = by.clamp((NARROWEST - narrow).min(0.0), most.max(0.0)).round();
+        for col in group {
+            self.width[col as usize] += by;
+        }
+        if give {
+            self.width[shown[at] as usize] -= by;
+        }
+    }
+
     fn fit(&mut self, col: ModCol, longest: f32) {
         self.width[col as usize] = longest.ceil().clamp(NARROWEST, WIDEST);
     }
@@ -171,6 +203,7 @@ impl App {
     /// columns stand.
     pub(super) fn mod_header(&mut self, ui: &mut egui::Ui, name_w: f32) -> Vec<f32> {
         let shown = self.columns.shown();
+        self.col_picked.retain(|c| shown.contains(c));
         let mut edges = Vec::with_capacity(shown.len());
         let head = Frame::new().inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 3)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -184,19 +217,28 @@ impl App {
                 mod_cell(ui, name_w, |ui| title(ui, "Mod", "Search matches a mod's name, type, tags and note."));
                 for &col in &shown {
                     edges.push(ui.cursor().left() - MOD_COL_GAP / 2.0);
+                    if self.col_picked.contains(&col) {
+                        let cell = egui::Rect::from_min_size(ui.cursor().min - Vec2::new(MOD_COL_GAP / 2.0, 3.0), Vec2::new(self.columns.width(col) + MOD_COL_GAP, 24.0));
+                        ui.painter().rect_filled(cell, 0.0, theme::p().selection);
+                    }
                     mid_cell(ui, self.columns.width(col), |ui| title(ui, col.title(), col.about().4));
                 }
             });
         });
         let rect = head.response.rect;
         let resp = ui.interact(rect, ui.scope_id().with("mod-heading"), Sense::click());
+        if resp.clicked() {
+            let at = resp.interact_pointer_pos().and_then(|p| edges.iter().rposition(|&x| p.x >= x));
+            let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            pick(&mut self.col_picked, &shown, at, ctrl, shift);
+        }
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.mod_columns_menu(ui));
         // Down to where the rows' own lines begin.
         let tall = egui::Rangef::new(rect.top(), rect.bottom() + ui.spacing().item_spacing.y);
         for (at, &x) in edges.iter().enumerate() {
             ui.painter().vline(x, tall, faint());
             let grab = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, rect.y_range());
-            let edge = ui.interact(grab, ui.scope_id().with(("mod-edge", at)), Sense::click_and_drag()).on_hover_text_at_pointer("Drag to resize. Double-click to fit.");
+            let edge = ui.interact(grab, ui.scope_id().with(("mod-edge", at)), Sense::click_and_drag()).on_hover_text_at_pointer("Drag to resize. Double-click for the standard width. Ctrl or Shift+click headings to resize several together.");
             if edge.hovered() || edge.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, theme::p().gold));
@@ -205,8 +247,14 @@ impl App {
                 self.col_drag = ui.input(|i| i.pointer.press_origin()).map(|p| (at, p.x, name_w, self.columns.clone()));
             }
             if edge.double_clicked() {
-                // The column the edge ends; the name has what is left, so its edge fits the next.
-                self.fit_mod_col(ui, shown[at.saturating_sub(1)]);
+                // The column the edge ends; the name has what is left, so its edge is the next's.
+                let col = shown[at.saturating_sub(1)];
+                let beside = [Some(shown[at]), at.checked_sub(1).map(|i| shown[i])];
+                let all = if beside.iter().flatten().any(|c| self.col_picked.contains(c)) { self.col_picked.clone() } else { vec![col] };
+                for col in all {
+                    self.columns.width[col as usize] = col.about().2;
+                }
+                self.save_columns = true;
             }
         }
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::p().line));
@@ -221,7 +269,7 @@ impl App {
         match ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos())) {
             (true, Some(p)) => {
                 let mut now = start.clone();
-                now.drag(*at, (p.x - from).round(), *name);
+                now.drag_picked(*at, (p.x - from).round(), *name, &self.col_picked);
                 self.columns = now;
             }
             _ => {
@@ -264,6 +312,33 @@ impl App {
     }
 }
 
+/// A click on the heading of shown column `at` (`None`: the name's): with Ctrl one more or one
+/// less, with Shift all from the one picked last, else none.
+fn pick(picked: &mut Vec<ModCol>, shown: &[ModCol], at: Option<usize>, ctrl: bool, shift: bool) {
+    let Some(&col) = at.and_then(|i| shown.get(i)).filter(|_| ctrl || shift) else { return picked.clear() };
+    if shift {
+        let from = picked.last().and_then(|last| shown.iter().position(|c| c == last));
+        if let (Some(from), Some(to)) = (from, at) {
+            let last = shown[from];
+            for &c in &shown[from.min(to)..=from.max(to)] {
+                if !picked.contains(&c) {
+                    picked.push(c);
+                }
+            }
+            // It stays the one a next Shift+click counts from.
+            picked.retain(|&c| c != last);
+            picked.push(last);
+            return;
+        }
+    }
+    match picked.iter().position(|&c| c == col) {
+        Some(i) => {
+            picked.remove(i);
+        }
+        None => picked.push(col),
+    }
+}
+
 fn faint() -> Stroke {
     Stroke::new(1.0, theme::p().line.gamma_multiply(0.6))
 }
@@ -286,7 +361,7 @@ mod tests {
         let (taken, name) = (c.taken(), 300.0);
         // Between Type and Tags.
         c.drag(1, 20.0, name);
-        assert_eq!((c.width(ModCol::Type), c.width(ModCol::Tags)), (116.0, 88.0));
+        assert_eq!((c.width(ModCol::Type), c.width(ModCol::Tags)), (84.0, 86.0));
         assert_eq!(c.taken(), taken);
         // Neither column goes below the narrowest.
         c.drag(1, 500.0, name);
@@ -299,6 +374,53 @@ mod tests {
     }
 
     #[test]
+    fn picked_columns_change_together_and_the_edge_follows() {
+        use ModCol::{Conflicts, Priority, Tags, Type};
+        // Where the edge before column `at` stands, from the table's left.
+        let edge = |c: &Columns, at: usize| -c.shown()[at..].iter().map(|&x| c.width(x) + MOD_COL_GAP).sum::<f32>();
+        let grown = |c: &Columns| [Type, Tags, Conflicts, Priority].map(|x| c.width(x) - Columns::default().width(x));
+        // The edge between Tags and Conflicts, both picked: pulled left, both widen.
+        let mut c = Columns::default();
+        c.drag_picked(2, -20.0, 400.0, &[Tags, Conflicts]);
+        assert_eq!(grown(&c), [0.0, 20.0, 20.0, 0.0]);
+        assert_eq!(edge(&c, 2) - edge(&Columns::default(), 2), -20.0);
+        // Priority is not picked: pulled right, it gives and the picked ones widen.
+        let mut c = Columns::default();
+        c.drag_picked(3, 15.0, 400.0, &[Tags, Conflicts]);
+        assert_eq!(grown(&c), [0.0, 15.0, 15.0, -15.0]);
+        assert_eq!(edge(&c, 3) - edge(&Columns::default(), 3), 15.0);
+        // They stop together: at the narrowest, and when the name has no more to give.
+        let mut c = Columns::default();
+        c.drag_picked(0, 900.0, 400.0, &[Type, Tags]);
+        assert_eq!(grown(&c), [-28.0, -28.0, 0.0, 0.0]);
+        let mut c = Columns::default();
+        c.drag_picked(0, -900.0, 100.0, &[Type, Tags]);
+        assert_eq!(grown(&c), [10.0, 10.0, 0.0, 0.0]);
+        // An edge that touches no picked column moves as ever.
+        let mut c = Columns::default();
+        c.drag_picked(1, 10.0, 400.0, &[Conflicts, Priority]);
+        assert_eq!(grown(&c), [10.0, -10.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn headings_are_picked_as_in_a_file_list() {
+        use ModCol::{Conflicts, Priority, Tags, Type};
+        let shown = Columns::default().shown();
+        let mut p = Vec::new();
+        pick(&mut p, &shown, Some(1), true, false);
+        pick(&mut p, &shown, Some(3), true, false);
+        assert_eq!(p, [Tags, Priority]);
+        pick(&mut p, &shown, Some(3), true, false);
+        assert_eq!(p, [Tags]);
+        pick(&mut p, &shown, Some(3), false, true);
+        assert_eq!(p, [Conflicts, Priority, Tags], "from Tags, which stays the start");
+        pick(&mut p, &shown, Some(0), false, true);
+        assert!(p.contains(&Type) && p.last() == Some(&Tags));
+        pick(&mut p, &shown, Some(2), false, false);
+        assert!(p.is_empty());
+    }
+
+    #[test]
     fn columns_are_kept_and_a_broken_line_does_no_harm() {
         let mut c = Columns::default();
         c.on[ModCol::Notes as usize] = true;
@@ -307,7 +429,7 @@ mod tests {
         assert_eq!(Columns::read(Some(&c.text())), c);
         assert_eq!(Columns::read(None), Columns::default());
         let odd = Columns::read(Some("tags:NaN,,-conflicts,wat:3,priority:9999"));
-        assert_eq!((odd.width(ModCol::Tags), odd.width(ModCol::Priority)), (108.0, WIDEST));
+        assert_eq!((odd.width(ModCol::Tags), odd.width(ModCol::Priority)), (106.0, WIDEST));
         assert!(!odd.shown().contains(&ModCol::Conflicts));
     }
 
