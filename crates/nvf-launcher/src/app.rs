@@ -380,6 +380,8 @@ pub struct App {
     col_picked: Vec<ModCol>,
     /// The column whose heading is being dragged to another place.
     col_move: Option<ModCol>,
+    /// What the mod list is sorted by on the page. The list's own order is not touched.
+    mod_sort: Option<columns::Sort>,
     /// The same for the plugin list's edge: the pointer's place and Origin's width then.
     origin_drag: Option<(f32, f32)>,
     /// The toolbar's open question, and the text typed in it.
@@ -1152,6 +1154,7 @@ impl App {
             col_drag: None,
             col_picked: Vec::new(),
             col_move: None,
+            mod_sort: None,
             origin_drag: None,
             list_ask: None,
             list_ask_text: String::new(),
@@ -5854,7 +5857,12 @@ impl App {
     fn mod_column(&mut self, ui: &mut egui::Ui) {
         self.list_toolbar(ui);
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 140.0).max(80.0);
+            // In this row, whose height it does not change: the headings stay under the pointer.
+            let back = if self.mod_sort.is_some() { 156.0 } else { 0.0 };
+            let width = (ui.available_width() - 140.0 - back).max(80.0);
+            if back > 0.0 && ui.add(gold_button("Back to list order", true).min_size(Vec2::new(back - ui.spacing().item_spacing.x, 0.0))).on_hover_text("The list is sorted on the page only. Your order is as it was: this shows it again, with its separators.").clicked() {
+                self.mod_sort = None;
+            }
             let find = ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
             // Ctrl+F focused it (`mods_page` set the flag this frame).
             if std::mem::take(&mut self.find_focus) {
@@ -5924,7 +5932,9 @@ impl App {
             let mut menu: Option<ModAct> = None;
             let mut rects = Vec::with_capacity(n);
             let fold_all = (self.mod_rows.iter().any(|r| r.separator && !r.collapsed), self.mod_rows.iter().any(|r| r.separator && r.collapsed));
-            for i in 0..n {
+            let sorted = self.mod_sort.is_some();
+            let view = self.mod_view();
+            for &i in &view {
                 let name = self.mod_rows[i].name.clone();
                 let separator = self.mod_rows[i].separator;
                 let locked = self.mod_rows[i].locked;
@@ -5965,7 +5975,8 @@ impl App {
                         ui.horizontal(|ui| {
                             let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, compact::cell_h(ui)), Sense::hover());
                             let c = if dragged { theme::p().gold } else { theme::p().weak };
-                            for k in [-4.0, 0.0, 4.0] {
+                            // No grip while sorted, as in the plugin list.
+                            for k in if sorted { &[][..] } else { &[-4.0, 0.0, 4.0][..] } {
                                 let y = grip.center().y + k;
                                 ui.painter().line_segment([egui::pos2(grip.left() + 1.0, y), egui::pos2(grip.right() - 1.0, y)], Stroke::new(1.5, c));
                             }
@@ -6073,7 +6084,7 @@ impl App {
                 }
                 if resp.clicked() && !separator {
                     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                    let visible: Vec<&str> = (0..n).filter(|&j| !self.mod_rows[j].separator && self.mod_row_visible(j, mod_find)).map(|j| self.mod_rows[j].name.as_str()).collect();
+                    let visible: Vec<&str> = view.iter().copied().filter(|&j| !self.mod_rows[j].separator && self.mod_row_visible(j, mod_find)).map(|j| self.mod_rows[j].name.as_str()).collect();
                     self.mod_selected.click(crate::mod_select::ClickKind::from_modifiers(ctrl, shift), &name, &visible);
                 }
                 if resp.drag_started_by(egui::PointerButton::Primary) && mod_find.is_empty() && self.mods_unfiltered() && !locked {
@@ -6083,12 +6094,14 @@ impl App {
                     ui.scroll_to_rect(resp.rect, Some(Align::Center));
                     self.mod_jump = false;
                 }
-                grip_cursor(&resp);
+                if !sorted {
+                    grip_cursor(&resp);
+                }
                 self.mod_row_h[usize::from(separator)] = resp.rect.height();
                 rects.push(resp.rect);
             }
             let end = end_room(ui);
-            let beside = columns::mod_runs(self.mod_rows.iter().map(|r| r.separator).zip(&rects));
+            let beside = columns::mod_runs(view.iter().map(|&i| self.mod_rows[i].separator).zip(&rects));
             if drag_lost(ui.ctx()) {
                 self.mod_drag = None;
             }
@@ -8602,9 +8615,10 @@ impl App {
         self.refresh_plugin_notes();
     }
 
-    /// No filter hides a row, so the rows on screen are the list and one can be dragged.
+    /// No filter hides a row and no sort moves one, so the rows on screen are the list: the
+    /// separators show and a row can be dragged.
     fn mods_unfiltered(&self) -> bool {
-        self.mod_filter == 0 && self.mod_tag_filter.is_none()
+        self.mod_sort.is_none() && self.mod_filter == 0 && self.mod_tag_filter.is_none()
     }
 
     /// The tags a mod shows: the player's own when they saved any, else what its files say.
@@ -8635,7 +8649,8 @@ impl App {
             return find.is_empty() && self.mods_unfiltered();
         }
         // A folded separator hides the mods of its group, up to the next separator.
-        if folded_below(&self.mod_rows, index) {
+        // A sorted list has no groups.
+        if self.mod_sort.is_none() && folded_below(&self.mod_rows, index) {
             return false;
         }
         if !find.is_empty() {

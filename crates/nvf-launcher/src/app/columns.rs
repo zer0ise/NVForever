@@ -164,6 +164,36 @@ impl Columns {
     }
 }
 
+/// What the table is sorted by: a column (`None`: the name), and whether from the end.
+pub(super) type Sort = (Option<ModCol>, bool);
+
+/// The sort after a click on the heading of `col`: up, then down, then the list's own order.
+fn next_sort(now: Option<Sort>, col: Option<ModCol>) -> Option<Sort> {
+    match now {
+        Some((c, false)) if c == col => Some((col, true)),
+        Some((c, true)) if c == col => None,
+        _ => Some((col, false)),
+    }
+}
+
+/// What a row is sorted by: its numbers first, then its words.
+type SortKey = (Vec<u64>, String);
+
+/// The numbers in a version, so 1.10 comes after 1.9, then the version itself (1.4a, 1.4b).
+fn version_key(version: &str) -> SortKey {
+    (version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect(), version.to_lowercase())
+}
+
+/// The places in `keys`, sorted. One with nothing to sort by (`None`) comes last both ways, and
+/// equal ones keep the list's order.
+fn sorted_view(mut keys: Vec<(usize, Option<SortKey>)>, down: bool) -> Vec<usize> {
+    keys.sort_by(|(_, a), (_, b)| match (a, b) {
+        (Some(a), Some(b)) => if down { b.cmp(a) } else { a.cmp(b) },
+        (a, b) => a.is_none().cmp(&b.is_none()),
+    });
+    keys.into_iter().map(|(i, _)| i).collect()
+}
+
 /// The least room the name keeps.
 pub(super) const NAME_NARROWEST: f32 = 80.0;
 
@@ -214,6 +244,28 @@ impl App {
         }
     }
 
+    /// The rows' places in the order they are shown: the list's own, or the mods by the sort.
+    pub(super) fn mod_view(&self) -> Vec<usize> {
+        let all = 0..self.mod_rows.len();
+        let Some((col, down)) = self.mod_sort else { return all.collect() };
+        let words = |text: String| (!text.is_empty()).then(|| (Vec::new(), text.to_lowercase()));
+        let number = |n: usize| (n > 0).then(|| (vec![n as u64], String::new()));
+        let key = |i: usize| {
+            let name = &self.mod_rows[i].name;
+            match col {
+                None => words(name.clone()),
+                Some(ModCol::Priority) => Some((vec![i as u64], String::new())),
+                Some(ModCol::Plugins) => number(self.folder_counts.get(name).copied().unwrap_or(0)),
+                Some(ModCol::NexusId) => nexus_name(name).map(|(id, _)| (vec![u64::from(id)], String::new())),
+                Some(ModCol::Version) => nexus_name(name).filter(|(_, v)| !v.is_empty()).map(|(_, v)| version_key(&v)),
+                // By the mods it loses to, then those it wins over.
+                Some(ModCol::Conflicts) => self.clash_counts.get(name).filter(|(w, l, _, _)| w + l > 0).map(|&(w, l, _, _)| (vec![l as u64, w as u64], String::new())),
+                Some(col) => words(self.mod_col_text(col, i)),
+            }
+        };
+        sorted_view(all.filter(|&i| !self.mod_rows[i].separator).map(|i| (i, key(i))).collect(), down)
+    }
+
     /// The width that shows a column's heading and its longest entry whole.
     fn fit_mod_col(&mut self, ui: &egui::Ui, col: ModCol) {
         let font = egui::TextStyle::Small.resolve(ui.style());
@@ -235,17 +287,25 @@ impl App {
             ui.horizontal(|ui| {
                 ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, 18.0), Sense::hover());
                 mod_cell(ui, MOD_COL_BOX, |_| {});
-                let title = |ui: &mut egui::Ui, text: &str, tip: &str| {
-                    ui.add(egui::Label::new(RichText::new(text).small().color(theme::p().accent_text)).selectable(false).truncate()).on_hover_text(tip);
+                let sort = self.mod_sort;
+                let title = |ui: &mut egui::Ui, col: Option<ModCol>, text: &str, tip: &str| {
+                    let sorted = sort.filter(|(by, _)| *by == col);
+                    let ink = if sorted.is_some() { theme::p().gold } else { theme::p().accent_text };
+                    let label = ui.add(egui::Label::new(RichText::new(text).small().color(ink)).selectable(false).truncate()).on_hover_text(format!("{tip}\nClick to sort by it, again to reverse, a third time for the list's own order. Drag to move the column."));
+                    if let Some((_, down)) = sorted {
+                        // An arrow after the word: up for the smallest first.
+                        let (c, d) = (label.rect.right_center() + Vec2::new(8.0, 0.0), if down { -1.0 } else { 1.0 });
+                        ui.painter().add(egui::Shape::convex_polygon(vec![c + Vec2::new(-4.0, 2.0 * d), c + Vec2::new(4.0, 2.0 * d), c + Vec2::new(0.0, -3.0 * d)], ink, Stroke::NONE));
+                    }
                 };
-                mod_cell(ui, name_w, |ui| title(ui, "Mod", "Search matches a mod's name, type, tags and note."));
+                mod_cell(ui, name_w, |ui| title(ui, None, "Mod", "Search matches a mod's name, type, tags and note."));
                 for &col in &shown {
                     edges.push(ui.cursor().left() - MOD_COL_GAP / 2.0);
                     if self.col_picked.contains(&col) {
                         let cell = egui::Rect::from_min_size(ui.cursor().min - Vec2::new(MOD_COL_GAP / 2.0, 3.0), Vec2::new(self.columns.width(col) + MOD_COL_GAP, 24.0));
                         ui.painter().rect_filled(cell, 0.0, theme::p().selection);
                     }
-                    mid_cell(ui, self.columns.width(col), |ui| title(ui, col.title(), col.about().4));
+                    mid_cell(ui, self.columns.width(col), |ui| title(ui, Some(col), col.title(), col.about().4));
                 }
             });
         });
@@ -255,6 +315,10 @@ impl App {
         if resp.clicked() {
             let at = resp.interact_pointer_pos().and_then(|p| edges.iter().rposition(|&x| p.x >= x));
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            // The first plain click after picking only lets the picked ones go.
+            if !ctrl && !shift && self.col_picked.is_empty() {
+                self.mod_sort = next_sort(self.mod_sort, at.map(|i| shown[i]));
+            }
             pick(&mut self.col_picked, &shown, at, ctrl, shift);
         }
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.mod_columns_menu(ui));
@@ -494,6 +558,21 @@ mod tests {
         assert!(p.contains(&Type) && p.last() == Some(&Tags));
         pick(&mut p, &shown, Some(2), false, false);
         assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_heading_sorts_up_then_down_then_not() {
+        let tags = Some(ModCol::Tags);
+        let up = next_sort(None, tags);
+        assert_eq!(up, Some((tags, false)));
+        assert_eq!(next_sort(up, tags), Some((tags, true)));
+        assert_eq!(next_sort(Some((tags, true)), tags), None);
+        assert_eq!(next_sort(up, None), Some((None, false)), "another column starts again");
+        // Numbers as numbers, nothing last both ways, equal ones as they stood.
+        let keys = |v: &[&str]| v.iter().enumerate().map(|(i, v)| (i, (!v.is_empty()).then(|| version_key(v)))).collect::<Vec<_>>();
+        let list = ["1.10", "", "1.9", "0.21b", "1.9", "1.4a", "1.4b"];
+        assert_eq!(sorted_view(keys(&list), false), [3, 5, 6, 2, 4, 0, 1]);
+        assert_eq!(sorted_view(keys(&list), true), [0, 2, 4, 6, 5, 3, 1]);
     }
 
     #[test]
