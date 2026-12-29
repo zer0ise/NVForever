@@ -34,6 +34,7 @@ pub(crate) mod pictures;
 pub(crate) mod scan;
 mod themes;
 mod toolbar;
+mod upkeep;
 pub use parts::default_icon;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -446,6 +447,7 @@ pub struct App {
     /// A mod just installed, until its flag is known, and the one whose flag is being told.
     flag_new: Option<String>,
     flag_box: Option<String>,
+    upkeep: upkeep::Upkeep,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
     mods_split: f32,
     warning: mods_warning::Warning,
@@ -1244,6 +1246,7 @@ impl App {
             facts_job: None,
             flag_new: None,
             flag_box: None,
+            upkeep: Default::default(),
             mods_split: MODS_SPLIT_DEFAULT,
             warning: Default::default(),
             find_focus: false,
@@ -4659,6 +4662,8 @@ impl App {
             self.profile_restored = true;
             self.restore_remembered_profile();
         }
+        self.offer_shaders();
+        self.note_data_files();
         self.log_as(LogKind::Time, &format!("Mods page opened in {} ms", started.elapsed().as_millis()));
     }
 
@@ -6014,8 +6019,11 @@ impl App {
             if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Install mod…")).on_hover_text(hover).clicked() {
                 self.pick_mod_to_install();
             }
-            ui.add_enabled(false, theme::button(theme::Kind::Regular, "Add staged mod…")).on_disabled_hover_text("Adds a folder where it is, without copying it. Not built yet.");
-            ui.add_enabled(false, theme::button(theme::Kind::Regular, "Catch new files")).on_disabled_hover_text("Turns files a tool left in Data into a mod. Not built yet.");
+            let can = !running && self.game().is_some();
+            let tip = "Looks for files that a tool or a mod's own installer left in the game's Data folder, and makes a mod from them.";
+            if ui.add_enabled(can, theme::button(theme::Kind::Regular, "Find new files…")).on_hover_text(tip).clicked() {
+                self.find_new_files();
+            }
         });
     }
 
@@ -6237,7 +6245,7 @@ impl App {
                                     mid_cell(ui, self.columns.width(col), |ui| {
                                         if text.is_empty() {
                                             if col == ModCol::NexusId {
-                                                ui.label(RichText::new("+").small().color(theme::p().weak)).on_hover_text("Double-click to set its Nexus ID, or its page on another site.");
+                                                ui.label(RichText::new("+").small().color(theme::p().weak)).on_hover_text("Double-click to set its Nexus ID, its page on another site, or Homebrew if you made it.");
                                             }
                                             return;
                                         }
@@ -6276,6 +6284,7 @@ impl App {
                                             ModCol::Uploader => plain(ui, theme::p().weak, &text),
                                             ModCol::NexusId => plain(ui, theme::p().weak, &match self.own_page(&name) {
                                                 Some(url) => format!("{url}\nRight-click to open it. Double-click to change it."),
+                                                None if self.homebrew(&name) => "You made this one. Double-click to change it.".into(),
                                                 None if self.may_number(&name) => "Set by you. Double-click to change it.".into(),
                                                 None => "The mod's number on Nexus, from the name of its download.".to_string(),
                                             }),
@@ -6631,6 +6640,27 @@ impl App {
                                 self.mod_jump = true;
                             }
                             let origin = origins_now[i].as_ref();
+                            let key = e.name.to_ascii_lowercase();
+                            // Under the name, where they never push the row off the page.
+                            let mut notes: Vec<(String, Color32, String)> = Vec::new();
+                            if !present.is_empty() && !present.contains(&key) {
+                                notes.push(("missing".into(), theme::p().bad, "No mod that is in the mods folder has this file, and neither has Data.".into()));
+                            }
+                            if e.active {
+                                match checks.get(&key) {
+                                    Some(crate::modlist::MasterCheck::Problems(problems)) => {
+                                        let names: Vec<&str> = problems.iter().map(|p| p.master()).collect();
+                                        let lines: Vec<String> = problems.iter().map(|p| format!("• {}", p.line())).collect();
+                                        notes.push((format!("needs {}", names.join(", ")), theme::p().bad, format!("The game leaves this plugin out, and any plugin that needs it:\n{}", lines.join("\n"))));
+                                    }
+                                    Some(crate::modlist::MasterCheck::CantCheck(why)) => notes.push(("masters not checked".into(), theme::p().weak, (*why).to_string())),
+                                    None => {}
+                                }
+                            }
+                            if let Some((win, lost)) = folders.get(&key).and_then(|have| have.split_last()).filter(|(_, lost)| !lost.is_empty()) {
+                                let skipped: Vec<String> = lost.iter().map(|loser| format!("Skipped: {loser}\n{}", note_files(&self.folder_files, loser, &e.name))).collect();
+                                notes.push((format!("{} copies", lost.len() + 1), theme::p().weak, format!("Used: {win}\n{}\n{}", note_files(&self.folder_files, win, &e.name), skipped.join("\n"))));
+                            }
                             name_rect = {
                                 let grey = !base && !origin.is_some_and(Origin::read);
                                 let text = if grey { RichText::new(&e.name).color(theme::p().weak) } else { RichText::new(&e.name) };
@@ -6641,6 +6671,9 @@ impl App {
                                     if grey {
                                         lab.clone().on_hover_text("Not in a mod that is on, the mods folder, or Data.");
                                     }
+                                    for (words, ink, tip) in &notes {
+                                        ui.add(egui::Label::new(RichText::new(words).small().color(*ink)).truncate()).on_hover_text(tip);
+                                    }
                                     lab.rect
                                 }).inner
                             };
@@ -6649,37 +6682,6 @@ impl App {
                                 let shown = if origin.is_some_and(Origin::read) { RichText::new(text).small() } else { RichText::new(text).small().color(theme::p().weak) };
                                 ui.add(egui::Label::new(shown).truncate()).on_hover_text(origin_tip(origin));
                             });
-                            let key = e.name.to_ascii_lowercase();
-                            if !present.is_empty() && !present.contains(&key) {
-                                ui.label(RichText::new("missing").small().color(theme::p().bad));
-                            }
-                            if let Some(have) = folders.get(&key).filter(|v| v.len() > 1) {
-                                if let Some(win) = have.last() {
-                                    let lost: Vec<&str> = have[..have.len() - 1].iter().map(String::as_str).collect();
-                                    let skipped = if lost.len() == 1 {
-                                        format!("The copy in {} is skipped.", lost[0])
-                                    } else {
-                                        format!("The copies in these mods are skipped: {}.", lost.join(", "))
-                                    };
-                                    ui.label(RichText::new(format!("The copy in {win} is used.")).small().color(theme::p().good)).on_hover_text(note_files(&self.folder_files, win, &e.name));
-                                    ui.label(RichText::new(skipped).small().color(theme::p().bad)).on_hover_text(lost.iter().map(|loser| note_files(&self.folder_files, loser, &e.name)).collect::<Vec<_>>().join("\n"));
-                                }
-                            }
-                            if e.active {
-                                match checks.get(&key) {
-                                    Some(crate::modlist::MasterCheck::Problems(problems)) => {
-                                        let names: Vec<&str> = problems.iter().map(|p| p.master()).collect();
-                                        let lines: Vec<String> = problems.iter().map(|p| format!("• {}", p.line())).collect();
-                                        let tip = format!("The game leaves this plugin out, and any plugin that needs it:\n{}", lines.join("\n"));
-                                        warn_mark(ui, theme::p().bad).on_hover_text(&tip);
-                                        ui.label(RichText::new(format!("needs {}", names.join(", "))).small().color(theme::p().bad)).on_hover_text(tip);
-                                    }
-                                    Some(crate::modlist::MasterCheck::CantCheck(why)) => {
-                                        ui.label(RichText::new("masters not checked").small().color(theme::p().weak)).on_hover_text(*why);
-                                    }
-                                    None => {}
-                                }
-                            }
                         });
                     });
                 });

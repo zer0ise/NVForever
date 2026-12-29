@@ -32,15 +32,23 @@ enum Ask {
     Number,
 }
 
-/// Where a mod is from, as the player gave it: its number on Nexus, or its page on another site.
+/// Where a mod is from, as the player gave it: its number on Nexus, its page on another site, or
+/// the player, who made it.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub(crate) enum Given {
     Number(u32),
     Page(String),
+    Homebrew,
 }
+
+/// The word for a mod the player made, as the list shows it and as it is kept.
+pub(super) const HOMEBREW: &str = "Homebrew";
 
 impl Given {
     pub(super) fn read(text: &str) -> Option<Self> {
+        if text.trim().eq_ignore_ascii_case(HOMEBREW) {
+            return Some(Self::Homebrew);
+        }
         nexus::mod_number(text).map(Self::Number).or_else(|| resources::page_in(text).map(Self::Page))
     }
 
@@ -49,6 +57,7 @@ impl Given {
         match self {
             Self::Number(id) => id.to_string(),
             Self::Page(url) => url.clone(),
+            Self::Homebrew => HOMEBREW.into(),
         }
     }
 }
@@ -143,7 +152,7 @@ impl App {
         let archive = self.mod_sources.get(name).and_then(|s| source_file(s)).map(|f| f.rsplit_once('.').map_or(f, |(stem, _)| stem));
         archive.and_then(nexus::named).or_else(|| nexus::named(name)).or_else(|| match self.nexus.given.get(name)? {
             Given::Number(id) => Some(Named::by_number(*id, name)),
-            Given::Page(_) => None,
+            Given::Page(_) | Given::Homebrew => None,
         })
     }
 
@@ -153,6 +162,10 @@ impl App {
             Given::Page(url) if self.nexus_of(name).is_none() => Some(url),
             _ => None,
         }
+    }
+
+    pub(super) fn homebrew(&self, name: &str) -> bool {
+        self.nexus.given.get(name) == Some(&Given::Homebrew)
     }
 
     /// Whether the player may give this mod its number or page: only when no name says it.
@@ -266,7 +279,7 @@ impl App {
         };
         if self.may_number(name) {
             let text = if self.nexus.given.contains_key(name) { "Change Nexus ID or page…" } else { "Set Nexus ID or page…" };
-            item(ui, text, "Which mod on Nexus this is, or its page on another site. Or double-click its Nexus ID.", NexusAct::Number(name.into()));
+            item(ui, text, "Which mod on Nexus this is, its page on another site, or that you made it. Or double-click its Nexus ID.", NexusAct::Number(name.into()));
         }
         if let Some(url) = self.own_page(name) {
             item(ui, &format!("Open on {}", resources::site_of(url)), &format!("Opens the mod's page in your browser.\n{url}"), NexusAct::Open(name.into()));
@@ -342,6 +355,14 @@ impl App {
     fn to_name(&self, name: &str) -> Vec<String> {
         let picked = self.mod_selected.contains(name);
         self.mod_rows.iter().filter(|r| !r.separator && if picked { self.mod_selected.contains(&r.name) } else { r.name == name }).filter(|r| self.nexus_of(&r.name).is_some()).map(|r| r.name.clone()).collect()
+    }
+
+    /// The mods the Homebrew button is about: `name`, and the ones picked with it that have no
+    /// number or page.
+    fn to_homebrew(&self, name: &str) -> Vec<String> {
+        let picked = self.mod_selected.contains(name);
+        let more = self.mod_rows.iter().filter(|r| picked && !r.separator && r.name != name && self.mod_selected.contains(&r.name));
+        std::iter::once(name.to_string()).chain(more.filter(|r| self.nexus_of(&r.name).is_none() && !self.nexus.given.contains_key(&r.name)).map(|r| r.name.clone())).collect()
     }
 
     /// How many of the mods picked with `name` have no number, so no name can be fetched.
@@ -491,7 +512,9 @@ impl App {
         let had = self.nexus.given.contains_key(&name);
         let running = self.running();
         // A page elsewhere has no name to fetch.
-        let page = matches!(Given::read(&self.nexus.number), Some(Given::Page(_)));
+        let page = matches!(Given::read(&self.nexus.number), Some(Given::Page(_) | Given::Homebrew));
+        let own = self.to_homebrew(&name);
+        let mut homebrew = false;
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-nexus-number", "Nexus ID or page", 500.0, |ui| {
             ui.add(egui::Label::new(small(&name)).truncate());
@@ -500,13 +523,29 @@ impl App {
             if had {
                 ui.label(small("Leave it empty to take it away."));
             }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(small("Or, if you made it yourself:"));
+                let text = if own.len() > 1 { format!("Homebrew: all {} picked", own.len()) } else { "Homebrew mod".into() };
+                homebrew = ui.add(theme::button(theme::Kind::Regular, text)).on_hover_text("Your own mod, with no page to open. The Nexus ID column says Homebrew.").clicked();
+            });
             ui.add_space(4.0);
             ui.add_enabled(!running && !page, egui::Checkbox::new(&mut self.nexus.number_names, "Fetch its name too")).on_disabled_hover_text(if page { "Only Nexus can be asked for a name." } else { "The game is running: mods can be renamed after it closes." });
             self.box_error_line(ui);
             answer = super::ask_boxes::buttons(ui, "Save", "Cancel");
             answer.0 |= enter;
         });
-        if answer.0 {
+        if homebrew {
+            match own.iter().try_for_each(|n| self.keep_given(n, Some(Given::Homebrew))) {
+                Ok(()) => {
+                    self.box_error = None;
+                    self.nexus.ask = None;
+                    self.refresh_news();
+                    self.message = Some((format!("Marked {} as Homebrew.", if own.len() > 1 { many(own.len(), "mod") } else { name }), false));
+                }
+                Err(e) => self.box_error = Some(e),
+            }
+        } else if answer.0 {
             match self.give_number(&name) {
                 Ok(given) => {
                     self.box_error = None;
@@ -515,6 +554,7 @@ impl App {
                     self.message = Some((match self.nexus.given.get(&name) {
                         Some(Given::Number(_)) => "Nexus ID saved.".into(),
                         Some(Given::Page(url)) => format!("Page saved. Right-click the mod, Open on {}.", resources::site_of(url)),
+                        Some(Given::Homebrew) => format!("Marked {name} as Homebrew."),
                         None => "Taken away.".into(),
                     }, false));
                     if given && self.nexus.number_names && !running && !page {
@@ -532,6 +572,11 @@ impl App {
     fn give_number(&mut self, name: &str) -> Result<bool, String> {
         let typed = self.nexus.number.trim();
         let given = if typed.is_empty() && self.nexus.given.contains_key(name) { None } else { Some(Given::read(typed).ok_or("That isn't a number or a page's address.")?) };
+        let kept = given.is_some();
+        self.keep_given(name, given).map(|()| kept)
+    }
+
+    fn keep_given(&mut self, name: &str, given: Option<Given>) -> Result<(), String> {
         let Some(home) = &self.home else { return Err("There is no home folder to keep it in.".into()) };
         let path = home.root.join("mod-meta").join(name).join(scan::NEXUS_NUMBER);
         guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
@@ -540,12 +585,11 @@ impl App {
             None => std::fs::remove_file(&path),
         };
         done.map_err(|e| format!("{}: {e}", path.display()))?;
-        let kept = given.is_some();
         match given {
             Some(g) => self.nexus.given.insert(name.to_string(), g),
             None => self.nexus.given.remove(name),
         };
-        Ok(kept)
+        Ok(())
     }
 
     /// An update the player skipped stays skipped under the mod's new name.
@@ -994,6 +1038,7 @@ mod tests {
             ("https://www.nexusmods.com/fallout3/mods/5", page("https://www.nexusmods.com/fallout3/mods/5")),
             ("github.com/someone/lamps/releases", page("https://github.com/someone/lamps/releases")),
             ("http://www.moddb.com/mods/lamps", page("https://www.moddb.com/mods/lamps")),
+            ("homebrew ", Some(Given::Homebrew)),
             ("B42 Optics", None),
             ("file:///c:/x.exe", None),
             ("", None),

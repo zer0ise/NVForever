@@ -35,6 +35,7 @@ mod home_folder;
 mod intro;
 pub mod launch;
 #[cfg(any(feature = "desktop", feature = "mobile"))]
+mod minidump;
 mod mod_archive;
 mod mod_flags;
 #[cfg(feature = "desktop")]
@@ -47,6 +48,7 @@ mod modlist;
 mod mods_bench;
 #[cfg(any(feature = "mobile", test))]
 pub mod mobile;
+pub mod new_files;
 pub mod news;
 #[cfg(feature = "desktop")]
 mod nexus;

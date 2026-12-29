@@ -57,6 +57,7 @@ impl App {
                 self.save_dated_backup();
             }
             drop_button(ui, "Restore", |ui| self.restore_menu(ui)).on_hover_text("Go back to a backup of the mod list and the load order.");
+            self.shaders_button(ui);
             self.tag_colours_button(ui);
             self.compact_button(ui);
         });
@@ -74,6 +75,9 @@ impl App {
         if item(ui, true, "New separator…", "A named line in the list, over the picked mod, or at the top when none is picked.") {
             let at = self.mod_rows.iter().position(|r| self.mod_selected.contains(&r.name)).unwrap_or(0);
             self.apply_mod_act(ModAct::Separator(at, true));
+        }
+        if item(ui, !running && self.game().is_some(), "Find new files…", "Looks for files that a tool or a mod's own installer left in the game's Data folder, and makes a mod from them.") {
+            self.find_new_files();
         }
         ui.separator();
         let fold = (self.mod_rows.iter().any(|r| r.separator && !r.collapsed), self.mod_rows.iter().any(|r| r.separator && r.collapsed));

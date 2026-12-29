@@ -65,6 +65,8 @@ impl App {
             self.nexus_box(ctx);
         } else if self.flag_box.is_some() {
             self.flag_box(ctx);
+        } else if self.upkeep.asks() {
+            self.upkeep_box(ctx);
         } else {
             self.box_error = None;
         }
