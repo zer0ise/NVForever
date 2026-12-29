@@ -18,6 +18,7 @@ use crate::update::{self, Msg, Phase};
 
 mod ask_boxes;
 mod columns;
+mod compact;
 mod log_tab;
 mod mods_warning;
 mod parts;
@@ -563,8 +564,10 @@ pub struct App {
     profile_rect: egui::Rect,
     /// An open FOMOD. Nothing else is added until it is finished.
     wizard: Option<crate::fomod::Wizard>,
-    /// Bottom bar height. Saved when the user lets go of the grip.
+    /// Bottom bar height, of the view in use. Saved when the user lets go of the grip.
     bar_h: f32,
+    /// The compact view is on (`[Launcher] Compact`).
+    compact: bool,
     /// The displays, for the Resolution and Monitor lists (asked once at start).
     monitors: Vec<crate::display::Monitor>,
     /// This PC's graphics cards, for the GPU row (asked once at start, src/gpu.rs, #6636).
@@ -1240,6 +1243,7 @@ impl App {
             profile_rect: egui::Rect::NOTHING,
             wizard: None,
             bar_h: 56.0,
+            compact: false,
             monitors: crate::display::monitors(),
             gpus: crate::gpu::adapters(),
             under_wine: crate::wine::under_wine(),
@@ -1355,7 +1359,7 @@ impl App {
         app.columns = columns::Columns::read(ini_get(&app.ini_text, LAUNCHER, "ModColumns").as_deref());
         app.plugin_origin_w = ini_get(&app.ini_text, LAUNCHER, "PluginOriginWidth").and_then(|w| w.trim().parse::<f32>().ok()).filter(|w| w.is_finite());
         app.mods_split = split_from_ini(ini_get(&app.ini_text, LAUNCHER, "ModsSplit").as_deref());
-        app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).filter(|h| h.is_finite()).unwrap_or(56.0).clamp(48.0, 160.0);
+        app.read_view();
         if app.page == Page::Mods {
             app.enter_mods();
         }
@@ -2589,7 +2593,10 @@ impl App {
     }
 
     fn nav(&mut self, root: &mut egui::Ui) {
-        egui::Panel::left("nav").exact_size(210.0).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(12))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+        let compact = self.compact;
+        let (wide, margin) = if compact { (compact::NAV_COMPACT_W, 6) } else { (compact::NAV_W, 12) };
+        let nav_button = if compact { compact::nav_icon } else { nav_button };
+        egui::Panel::left("nav").exact_size(wide).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::same(margin))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
             egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
             for (page, name) in nav_pages() {
@@ -2629,25 +2636,24 @@ impl App {
     }
 
     fn bottom_bar(&mut self, root: &mut egui::Ui, ctx: &egui::Context, running: bool) {
-        let pad_y: i8 = 4;
-        let h = self.bar_h.clamp(48.0, 160.0);
+        let pad_y: i8 = if self.compact { 3 } else { 4 };
+        let h = self.bar_h;
         egui::Panel::bottom("bottom").exact_size(h).resizable(false).frame(Frame::new().fill(theme::clear(theme::p().panel)).inner_margin(Margin::symmetric(12, pad_y)).stroke(Stroke::new(1.0, theme::p().line))).show(root, |ui| theme::backed(ui, theme::p().panel, |ui| {
+            if self.compact {
+                ui.spacing_mut().item_spacing.y = 2.0;
+            }
             // The top edge resizes the bar. There is no drawn grip; the buttons fill the rest.
             let (grip, grip_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::drag());
             if grip_resp.hovered() || grip_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             }
             let _ = grip;
-            if grip_resp.dragged() {
-                self.bar_h = (self.bar_h - grip_resp.drag_delta().y).clamp(48.0, 160.0);
+            self.drag_bar(&grip_resp);
+            let bar_h = ui.available_height().clamp(20.0, 148.0);
+            if bar_h < compact::ONE_LINE {
+                ui.spacing_mut().interact_size.y = bar_h;
+                ui.spacing_mut().button_padding.y = 1.0;
             }
-            if grip_resp.double_clicked() {
-                self.bar_h = 56.0;
-                self.set_launcher_key("BottomBar", "56");
-            } else if grip_resp.drag_stopped() {
-                self.set_launcher_key("BottomBar", &format!("{:.0}", self.bar_h));
-            }
-            let bar_h = ui.available_height().clamp(36.0, 148.0);
             let status = self.message.clone();
             ui.horizontal(|ui| {
                 ui.label(RichText::new(shown_version(version())).size((bar_h * 0.42).clamp(10.0, 22.0)).strong().color(theme::p().weak));
@@ -2809,6 +2815,23 @@ pub(crate) fn shared_paths_text(clashes: &HashMap<String, Vec<Clash>>, name: &st
     lines.sort();
     lines.dedup();
     lines.join("\n")
+}
+
+/// Room after a list's last row, so it can be scrolled clear of the edge and a row can be
+/// dropped below it.
+fn end_room(ui: &mut egui::Ui) -> egui::Rect {
+    ui.allocate_space(Vec2::new(ui.available_width().max(1.0), 44.0)).1
+}
+
+/// Says in the middle of that room that the list ends, over any column lines.
+fn end_of_list(ui: &egui::Ui, room: egui::Rect) {
+    let seen = room.intersect(ui.clip_rect());
+    if !seen.is_positive() {
+        return;
+    }
+    ui.painter().rect_filled(room, 0.0, theme::p().bg);
+    // The middle of what shows: the table can be wider than the page.
+    ui.painter().text(egui::pos2(seen.center().x, room.center().y), egui::Align2::CENTER_CENTER, "End of List", egui::TextStyle::Small.resolve(ui.style()), theme::p().weak);
 }
 
 /// Takes the room of a list row that is off screen, `height` tall as it was when last drawn,
@@ -3349,16 +3372,17 @@ fn fold_mark(ui: &mut egui::Ui, folded: bool) -> egui::Response {
 /// A fixed-width cell with its one line of small text in the middle.
 fn mid_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     let line = ui.fonts_mut(|f| f.row_height(&egui::TextStyle::Small.resolve(ui.style())));
-    ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::top_down(Align::Center), |ui| {
+    let tall = compact::cell_h(ui);
+    ui.allocate_ui_with_layout(Vec2::new(width, tall), Layout::top_down(Align::Center), |ui| {
         ui.set_width(width);
-        ui.add_space(((18.0 - line) / 2.0).max(0.0));
+        ui.add_space(((tall - line) / 2.0).max(0.0));
         add(ui);
     });
 }
 
 /// One fixed-width cell of the mod table.
 fn mod_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::left_to_right(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(Vec2::new(width, compact::cell_h(ui)), Layout::left_to_right(Align::Center), |ui| {
         ui.set_width(width);
         add(ui)
     })
@@ -3370,7 +3394,13 @@ fn mod_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) ->
 // pictures reach it too (#7134).
 fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: f32) -> egui::Response {
     let height = height.clamp(12.0, 180.0);
-    let size = Vec2::new(if primary { height * 4.8 } else { height * 3.3 }, height);
+    let one_line = height < compact::ONE_LINE;
+    let size = match (one_line, primary) {
+        (true, true) => Vec2::new(260.0, height),
+        (true, false) => Vec2::new(116.0, height),
+        (false, true) => Vec2::new(height * 4.8, height),
+        (false, false) => Vec2::new(height * 3.3, height),
+    };
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let fill = match (primary, resp.hovered() && enabled) {
@@ -3398,6 +3428,17 @@ fn big_button(ui: &mut egui::Ui, title: &str, sub: &str, primary: bool, height: 
     ));
     let text_x = left + icon * 2.1 + (height * 0.06).clamp(3.0, 8.0);
     let max_w = (rect.right() - pad_x - text_x).max(8.0);
+    if one_line {
+        // The title, then the small line in what room is left; all of it is in the tooltip.
+        let (words, font) = fit_button_line(p, title, crate::fonts::title((height * 0.6).clamp(11.0, 16.0)), ink, max_w);
+        let drawn = p.text(egui::pos2(text_x, rect.center().y), egui::Align2::LEFT_CENTER, words, font, ink);
+        let room = rect.right() - pad_x - drawn.right() - 10.0;
+        if primary && room > 40.0 {
+            let line = p.layout(sub.to_string(), egui::FontId::proportional(11.0), if pictured { ink } else { crate::readable::sub_line(ink, fill) }, f32::INFINITY);
+            p.with_clip_rect(egui::Rect::from_x_y_ranges(drawn.right() + 10.0..=rect.right() - pad_x, rect.y_range()).intersect(p.clip_rect())).galley(egui::pos2(drawn.right() + 10.0, rect.center().y - line.size().y / 2.0), line, ink);
+        }
+        return resp.on_hover_text(format!("{title}: {sub}"));
+    }
     let title_px = (height * 0.32).clamp(10.0, 30.0);
     let sub_px = (height * 0.18).clamp(8.0, 18.0);
     let (title_draw, title_font) = fit_button_line(p, title, crate::fonts::title(title_px), ink, max_w);
@@ -5856,6 +5897,9 @@ impl App {
         ui.set_width(wide.max(ui.available_width()));
         let edges = self.mod_header(ui, name_w);
         egui::ScrollArea::vertical().id_salt("mod-folders").auto_shrink([false, false]).content_margin(Margin::ZERO).show(ui, |ui| {
+            if self.compact {
+                compact::thin_rows(ui);
+            }
             let shown_cols = self.columns.shown();
             let colours_on = self.tag_colours_on();
             let n = self.mod_rows.len();
@@ -5896,11 +5940,11 @@ impl App {
                 let tag_line = tags.join(", ");
                 let tag_words = crate::mod_types::words(tags.into_iter(), egui::TextStyle::Small.resolve(ui.style()), colours_on.then_some(&self.tag_colours), &theme::p());
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
+                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, if self.compact { 1 } else { 2 })).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
                         ui.horizontal(|ui| {
-                            let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, 18.0), Sense::hover());
+                            let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, compact::cell_h(ui)), Sense::hover());
                             let c = if dragged { theme::p().gold } else { theme::p().weak };
                             for k in [-4.0, 0.0, 4.0] {
                                 let y = grip.center().y + k;
@@ -6024,6 +6068,7 @@ impl App {
                 self.mod_row_h[usize::from(separator)] = resp.rect.height();
                 rects.push(resp.rect);
             }
+            let end = end_room(ui);
             if drag_lost(ui.ctx()) {
                 self.mod_drag = None;
             }
@@ -6068,6 +6113,7 @@ impl App {
                 }
             }
             columns::column_lines(ui, &edges);
+            end_of_list(ui, end);
             if let Some(act) = menu {
                 self.apply_mod_act(act);
             }
@@ -6200,10 +6246,15 @@ impl App {
         let fixed = is_base.iter().take_while(|b| **b).count();
         let mut moved: Option<(usize, usize)> = None;
         let mut menu: Option<PluginAct> = None;
+        let thin = self.compact;
+        let view_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(120.0);
         egui::ScrollArea::both().id_salt("plugin-rows").auto_shrink([false, false]).show(ui, |ui| {
+            if thin {
+                compact::thin_rows(ui);
+            }
             let mut rects = Vec::with_capacity(n);
             // Another width wraps the names at other places.
-            let width = ui.available_width();
+            let width = view_w;
             if (self.plugin_row_w - width).abs() > 0.5 {
                 self.plugin_row_w = width;
                 self.plugin_row_h.clear();
@@ -6241,10 +6292,12 @@ impl App {
                 let mut name_rect = egui::Rect::NOTHING;
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-row", i)).sense(sense), |ui| {
                     let hot = !base && (dragged || ui.response().hovered());
-                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                    Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(10, if thin { 1 } else { 4 })).show(ui, |ui| {
+                        // The page's width, not the list's: a row with a long warning makes the
+                        // list wider, and must not push the other rows' Origin off the page.
+                        ui.set_width(view_w - 20.0);
                         ui.horizontal(|ui| {
-                            let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, 18.0), Sense::hover());
+                            let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, compact::cell_h(ui)), Sense::hover());
                             // No grip while sorted: that list cannot be dragged. The space stays, so the columns line up.
                             if !base && !sorted {
                                 let c = if hot { theme::p().gold } else { theme::p().weak };
@@ -6271,7 +6324,7 @@ impl App {
                                 let grey = !base && !origin.is_some_and(Origin::read);
                                 let text = if grey { RichText::new(&e.name).color(theme::p().weak) } else { RichText::new(&e.name) };
                                 let rest = (ui.available_width() - origin_w - ui.spacing().item_spacing.x).max(48.0);
-                                ui.allocate_ui_with_layout(Vec2::new(rest, 18.0), Layout::top_down(Align::Min), |ui| {
+                                ui.allocate_ui_with_layout(Vec2::new(rest, compact::cell_h(ui)), Layout::top_down(Align::Min), |ui| {
                                     ui.set_width(rest);
                                     let lab = ui.add(egui::Label::new(text).wrap());
                                     if grey {
@@ -6364,6 +6417,8 @@ impl App {
                 self.plugin_row_h.insert(i, resp.rect.height());
                 rects.push(resp.rect);
             }
+            let end = end_room(ui);
+            end_of_list(ui, end);
             if let Some(act) = menu.take() {
                 match act {
                     PluginAct::Show(index) => {

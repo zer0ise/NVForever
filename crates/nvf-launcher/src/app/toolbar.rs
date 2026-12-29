@@ -58,6 +58,7 @@ impl App {
             }
             drop_button(ui, "Restore", |ui| self.restore_menu(ui)).on_hover_text("Go back to a backup of the mod list and the load order.");
             self.tag_colours_button(ui);
+            self.compact_button(ui);
         });
     }
 

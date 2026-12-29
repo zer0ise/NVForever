@@ -167,7 +167,9 @@ pub(super) fn nexus_name(folder: &str) -> Option<(u32, String)> {
     if !stamped && at + 1 >= end {
         return None;
     }
-    Some((number(parts[at])?, parts[at + 1..end].join(".")))
+    // The version ends where the parts stop beginning with a figure.
+    let version: Vec<&str> = parts[at + 1..end].iter().map(|p| p.trim()).take_while(|p| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, 'v' | 'V'))).collect();
+    Some((number(parts[at])?, version.join(".")))
 }
 
 impl App {
