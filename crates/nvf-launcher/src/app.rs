@@ -4975,8 +4975,12 @@ impl App {
 
     /// Overwrite, under the last mod: what is in it, and a click opens its tab.
     fn overwrite_row(&mut self, ui: &mut egui::Ui) {
-        let Some(dir) = self.overwrite_dir() else { return };
-        let count = self.overwrite_list.get_or_insert_with(|| overwrite_files(&dir)).len();
+        // Where it is takes a look at the disk: not in every frame.
+        if self.overwrite_list.is_none() {
+            let Some(dir) = self.overwrite_dir() else { return };
+            self.overwrite_list = Some(overwrite_files(&dir));
+        }
+        let count = self.overwrite_list.as_ref().map_or(0, Vec::len);
         let said = match count {
             0 => "empty".to_string(),
             1 => "1 file".to_string(),
