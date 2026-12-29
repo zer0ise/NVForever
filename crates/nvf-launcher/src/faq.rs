@@ -1,5 +1,6 @@
-//! The Mods page's FAQ tab (#6707): each topic folds out under its heading, as the built-in
-//! plugins do in the Resources tab. Only words: what the launcher does, how to do it, and why.
+//! The Mods page's FAQ tab (#6707), which is its help too: an entry for every tab, button and
+//! menu, with a search. Each topic folds out under its heading, as the built-in plugins do in the
+//! Resources tab. Only words: what the launcher does, how to do it, and why.
 
 use crate::builtin::title;
 use crate::theme;
@@ -9,6 +10,69 @@ use eframe::egui::{self, RichText};
 type Topic = (&'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 const TOPICS: &[Topic] = &[
+    (
+        "New to this? Start here",
+        "From nothing to a modded game, one step at a time.",
+        &[
+            ("1. Get a mod.", "Most are on Nexus Mods. The button is in the Resources tab. Start with one or two, not fifty."),
+            ("2. Install it.", "Drop the file you downloaded on the mod list. Don't unpack it first. If the mod has choices, a window asks you."),
+            ("3. Look for red.", "In the Plugins tab, a red line under a plugin says what it needs. Install that too, or turn the plugin off."),
+            ("4. Press Sort.", "It puts your mods in a sensible order and shows what it would change first. You can say no to any of it."),
+            ("5. Press Play.", "Your lists are saved and the game starts with them. Play a little before you add more, so you know which mod did what."),
+            ("Can I break my game?", "No. The original game's folder is only read. Turn a mod off and it's gone. Saves are the one thing to be careful with: back one up before a big change."),
+            ("What if it goes wrong?", "Restore, over the mod list, goes back to a list you backed up. Sort makes a backup by itself every time."),
+        ],
+    ),
+    (
+        "What every tab does",
+        "The tabs on the right, from Plugins to Log.",
+        &[
+            ("Plugins", "Your load order: every plugin, in the order the game reads them. Tick one to turn it on, drag it to move it, right-click it for more. Origin says which mod it's from. Anything wrong with a plugin stands under its name."),
+            ("Conflicts", "Which mods have the same file, and whose is used. Right-click one for Resolve, which compares the two side by side, or Acknowledge, which hides it."),
+            ("Overwrite", "Loose files that belong to no mod. It's usually empty."),
+            ("Downloads", "What came from Nexus, and a copy of every archive you installed, so you can install it again. It also has the buttons that connect the launcher to Nexus."),
+            ("Saves", "Your saves. The one you pick is the one Continue loads. Right-click one to back it up, restore it, clean it or delete it."),
+            ("Tools", "Programs of your own, such as an archive tool. Add a tool picks one, and Run starts it. They see the original game's Data folder, not the mods in your list."),
+            ("Profile", "Lists with a name, one for each playthrough. Add, load, duplicate, rename or delete them here."),
+            ("FAQ", "This page. Type in the box at the top to find something."),
+            ("Resources", "Links to useful pages, with room for your own, and the plugins NVForever has built in, with what each one does."),
+            ("Log", "What was done, how long it took and what went wrong. Print saves it as a text file, for when you ask someone for help."),
+        ],
+    ),
+    (
+        "What every button does",
+        "The lines over and under the mod list.",
+        &[
+            ("Save", "Saves the open profile's mod list and load order. Without a profile it saves the launcher's own."),
+            ("Apply", "Saves both lists for the game to use. Play does this by itself."),
+            ("Refresh", "Looks at the mods folder again. Use it after you put something there by hand."),
+            ("Tools", "Everything you do to the list: install, make an empty mod or a separator, fold the groups, turn every mod on or off, look for updates, open Top Model, and save the list as a spreadsheet."),
+            ("Folders", "Opens one of the folders: mods, downloads, saves, screenshots, logs, settings, the game's and NVForever's own."),
+            ("Sort", "Puts mods and plugins in order by what they are. It has a topic of its own below."),
+            ("Back up and Restore", "Back up keeps a dated copy of the mod list and the load order. Restore goes back to one, and sets how many are kept. The mods' files aren't copied."),
+            ("Clear shader cache", "Throws away the shaders the game keeps, so it makes them again. See When something goes wrong."),
+            ("Colour tags", "Shows each kind of tag in a colour. Right-click a tag in the Tags box to change its colour."),
+            ("Compact", "Thin rows, icons at the left and a slim Play bar, to fit more on the screen."),
+            ("The search box and the list beside it", "The box finds mods by name, tag and note. The list shows only some mods: those with conflicts, with an update, with a function issue, or with a certain tag."),
+            ("Install mod", "Picks an archive to install. Dropping it on the list does the same."),
+            ("Find new files", "Looks in the original game's Data folder for files that a tool or a mod's own installer left there, and makes a mod from them. The launcher remembers what was there before, so only new ones are shown."),
+            ("New empty mod", "In the Tools menu. A folder with a name, for files you put in by hand. It starts off."),
+            ("Export list", "In the Tools menu. Every mod with its version, tags, conflicts and notes, as a spreadsheet."),
+        ],
+    ),
+    (
+        "What right-clicking does",
+        "The menus on mods, separators and plugins.",
+        &[
+            ("On a mod", "Turn the picked mods on or off, rename, delete, open its folder, move it to the top or the bottom, lock it, add a note or tags, show only its plugins or conflicts, and everything about its page on Nexus."),
+            ("On a separator", "Fold it, rename it, give it a colour, or remove it. The mods under it stay."),
+            ("On a plugin", "Turn the picked plugins on or off, lock its number, anchor it to the bottom, or open the folder it's in."),
+            ("On a column's heading", "Choose the columns, fit them to what's in them, or put the first ones back."),
+            ("On a conflict", "Resolve it, acknowledge it, or copy the paths of its files."),
+            ("On a save", "Back it up, restore it, clean it or delete it."),
+            ("On one of your own links", "Change it or remove it."),
+        ],
+    ),
     (
         "The mod list",
         "Moving, picking, grouping and finding mods.",
@@ -21,7 +85,7 @@ const TOPICS: &[Topic] = &[
             ("How do I group mods?", "Tools, New separator. Drag a separator and its whole group goes with it. Double-click it to rename it, click its arrow to fold it, and right-click it for a colour."),
             ("How do I keep a mod where it is?", "Right-click, Lock position. It keeps its place when you move others, and can't be dragged until you unlock it. A padlock marks it."),
             ("How do I find a mod?", "Ctrl+F goes to the search box. It looks at names, tags and notes. The list beside it shows only some mods, such as those with conflicts, function issues or a certain tag."),
-            ("Where do the tags come from?", "The launcher works them out from the mod's files. Right-click, Tags to use your own instead."),
+            ("Where do the tags come from?", "The launcher works them out from the mod's files, and from its plugins for weather, lighting and patches. Right-click, Tags to use your own instead."),
             ("Which mod is a plugin from?", "Click the plugin. Its mod is marked in the list. The other way round: right-click the mod, Show only its plugins."),
             ("What is Overwrite, at the bottom of the list?", "A holding place for loose files that belong to no mod, such as what a tool made. The game doesn't read it and doesn't write to it, so it's usually empty. Make a mod from it turns what's there into a mod in your list."),
         ],
@@ -34,7 +98,7 @@ const TOPICS: &[Topic] = &[
             ("How do I move a column?", "Drag its heading."),
             ("How do I resize a column?", "Drag its edge. Double-click the edge for the standard width. Fit all columns, in the right-click menu, makes each as wide as its longest entry."),
             ("How do I resize several together?", "Ctrl+click or Shift+click their headings, then drag an edge beside one of them. They all change by the same amount. A plain click lets them go."),
-            ("How do I sort the list?", "Click a heading. Click again to reverse it, and a third time to go back. Sorting only changes what you see, never the order the game uses, so mods can't be dragged while it's on."),
+            ("How do I see the list by name, or by another column?", "Click a heading. Click again to reverse it, and a third time to go back. Sorting only changes what you see, never the order the game uses, so mods can't be dragged while it's on. To change the real order, use Sort."),
             ("How do I fit more on the screen?", "Turn on Compact. Rows get thinner, the menu on the left becomes icons and the Play bar gets slim. You can drag the Play bar's height in both views."),
         ],
     ),
@@ -65,6 +129,7 @@ const TOPICS: &[Topic] = &[
             ("Does a new name break anything?", "No. The mod keeps its place in the list, note, tags, version and update checks. Close the game first: mods can't be renamed while it runs."),
             ("Why is there a file's name after the mod's?", "You have more than one file from that page, or it's an extra from it. The file's name tells them apart."),
             ("What is the + in the Nexus ID column?", "That mod has no Nexus ID. Double-click the +, or right-click, Set Nexus ID or page. Type the number or paste the address of its page on Nexus. Its name and author can be fetched then, and Open on Nexus works."),
+            ("What if I made the mod myself?", "Press Homebrew mod in the same box, and the column says Homebrew. With several of yours picked, it marks them all."),
             ("What if a mod isn't on Nexus?", "Paste the address of its page in the same box, whatever site it's on. The column shows the site, and right-clicking the mod opens the page."),
             ("Can I change a Nexus ID?", "One you set, yes: double-click it. Leave the box empty to take it away. One from a download's name can't be changed."),
             ("Why does a mod I gave an ID show no updates?", "The ID says which mod it is, not which file or version you have. Install it from its Nexus download and updates show. Mods from other sites aren't checked."),
@@ -85,6 +150,20 @@ const TOPICS: &[Topic] = &[
             ("Why does it need a key?", "Nexus only hands downloads to a program that has a key from your account. It stays on this PC and only ever goes to Nexus. Disconnect deletes it here."),
             ("Why does a page open instead of a download?", "Only Nexus Premium accounts can download straight from the launcher. Without it, press Slow Download on the page and the file comes here."),
             ("Why is a mod's Update empty?", "The launcher can't tell which file it is. That's so for mods you made, ones from other sites, and ones you set the Nexus ID of yourself."),
+        ],
+    ),
+    (
+        "When something goes wrong",
+        "Crashes, stutter, and things that look wrong.",
+        &[
+            ("The game crashes.", "Turn off the last mod you added and try again. If that was it, look at its page for something it needs. The Log tab has what went wrong."),
+            ("It crashed in the graphics driver.", "The launcher tells you when that happens, and offers to clear the shader cache. If it keeps happening, update the driver."),
+            ("What is the shader cache?", "Small programs for your graphics card. The game makes them once and keeps them, so it runs smoothly from then on. Now and then a kept one is bad."),
+            ("What happens when I clear it?", "The next start is slower, and it may stutter for the first few minutes while they're made again. Saves, mods and settings aren't touched. Your graphics driver has a cache of its own, which stays."),
+            ("It stutters after an update.", "That's normal for the first minutes: the shaders are being made again."),
+            ("A mod does nothing.", "See that it's on, that its plugin is on, and that nothing is red. The Functions column says when NVForever can't do something it needs yet."),
+            ("Something looks wrong or is the wrong colour.", "Open Top Model, search for it, and see which mod's copy is used. Try another."),
+            ("A big red exclamation mark, or something invisible.", "A model or texture is missing. A mod needs another one, or it isn't installed whole. Install it again."),
         ],
     ),
     (
@@ -148,7 +227,24 @@ const TOPICS: &[Topic] = &[
             ("How do I keep a plugin at the bottom?", "Right-click, Anchor to bottom. The last one you anchor goes lowest, and you can drag anchored plugins to change their order. New plugins go above them. Plugins that need it come along, marked with a fainter anchor."),
             ("What does the bottom mean for an ESM?", "The end of the ESM list. ESPs still come after it."),
             ("Why did my locked plugin move?", "It needs a plugin that sits lower, or there aren't enough plugins above it. Its padlock turns red, and hovering it tells you which."),
-            ("Why no LOOT?", "Its rules for New Vegas are old, and it moves things without knowing what you wanted. Use the reasons above instead."),
+            ("Can the launcher do this for me?", "Yes. Sort follows the same reasons, and shows you each one."),
+        ],
+    ),
+    (
+        "Sort",
+        "How it decides, what it leaves alone, and how to change its rules.",
+        &[
+            ("What does it do?", "It puts the mod list and the load order in order by what each mod is. Before anything moves you see which winners would change, and why. Untick one to leave it as it is."),
+            ("How does it know what a mod is?", "By its tags. The launcher works those out from the mod's files and plugins: texture, model, script, weather, lighting, patch. Right-click a mod, Tags, if it got one wrong. Yours always count over the launcher's."),
+            ("What decides who wins?", "What a mod is for. A patch beats what it patches, weather beats textures. Whether it holds textures or models doesn't, because either can be right."),
+            ("Which rule never bends?", "A plugin goes below every plugin it needs. The game leaves it out otherwise."),
+            ("Why are some lines not ticked?", "A small mod loses to a much bigger one there. A mod for one gun is often meant to win over a pack for all of them, but only you know. Tick it if so."),
+            ("Does it mess up my separators?", "No. Every mod stays under its own. If you have none, Group by kind makes one for each kind."),
+            ("What about locked and anchored plugins?", "They stay where you hold them. If a lock can't keep its number, the box says why."),
+            ("Can I change the rules?", "Yes. Rules, in the Sort box. Move a kind up or down, take one out, or add a tag of your own. Defaults puts ours back."),
+            ("Can I go back?", "Yes. It makes a backup first, every time. Restore has it."),
+            ("Is it always right?", "No. It's a tool, not a bible. It knows kinds of mods, not single ones. If a mod's page says where it goes, do that."),
+            ("Why not LOOT?", "Its rules for New Vegas are old, and it moves things without saying what you lose by it."),
         ],
     ),
     (
@@ -161,8 +257,15 @@ const TOPICS: &[Topic] = &[
             ("Can I hide a conflict I'm happy with?", "Yes. Right-click it and choose Acknowledge. It comes back by itself if its mods or files change. Show acknowledged, at the top, lists the hidden ones so you can bring one back."),
             ("Why are some conflicts not listed?", "Readmes, pictures and hidden files are left out, because the game never reads them. Files inside a mod's .bsa archive aren't compared yet."),
             ("What is an animation clash?", "Two animation mods replace the same move for the same people, but from different folders. No file is shared, so other managers show nothing. The priority inside their kNVSE files decides, not your mod order."),
-            ("What is Top Model?", "A tool that shows two mods' models or textures side by side, so you can pick the one that looks better. It hides the other copy and can bring it back."),
-            ("How do I open it?", "Add Top Model in the Tools tab. The button on the Meshes and Textures groups then opens it. The other groups have nothing to look at."),
+            ("What is Top Model?", "It shows two mods' models or textures side by side, so you can pick the one that looks better."),
+            ("How do I open it?", "The button in the Conflicts tab, or Tools, Top Model. Right-click a conflict and choose Resolve to see only that one."),
+            ("How do I pick one?", "Keep this one, or Enter, leaves the winner and goes to the next. Use this one makes the game use the other. The arrow keys go up and down the list."),
+            ("What happens to the other copy?", "It gets .hidden after its name, and the game passes over it. Nothing is deleted. Undo and Undo all bring it back, also weeks later."),
+            ("Can one mod win everything?", "Yes. Pick it in the list of mods at the top. Its button makes it win all, and the ones beside it let another mod win over it."),
+            ("What does Everything show?", "Every model and texture there is, by folder or by search: your mods', also those that are off, and the game's own. You can put the game's own back in use as well."),
+            ("Can I turn a model round?", "Yes. Turn them in 3D opens both in windows of their own. Drag to turn, and use the wheel to come closer."),
+            ("Why does a model's picture take a few seconds?", "It's drawn the way the game draws it, with the textures you use now. It's kept, so next time it's there at once."),
+            ("Why is a picture empty?", "The model may be glass, an effect or something else you can't see by itself."),
             ("Why did my conflict count go down after using it?", "A copy Top Model hides is no longer in the running, so it stops counting."),
         ],
     ),
@@ -171,16 +274,56 @@ const TOPICS: &[Topic] = &[
 /// The widest an answer runs, so a line is easy to follow on a wide page.
 const WIDEST: f32 = 720.0;
 
-/// The tab. A topic keeps itself open or closed while the launcher runs.
+/// Whether every word typed is in the question, its answer or its topic.
+fn found(words: &[String], topic: &str, question: &str, answer: &str) -> bool {
+    let text = format!("{topic} {question} {answer}").to_lowercase();
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+fn entry(ui: &mut egui::Ui, question: &str, answer: &str) {
+    ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
+    ui.add(egui::Label::new(RichText::new(answer).color(theme::p().text)).wrap());
+    ui.add_space(8.0);
+}
+
+/// The tab. A topic keeps itself open or closed while the launcher runs. With something typed,
+/// only what has those words is shown, open.
 pub(crate) fn show(ui: &mut egui::Ui) {
+    let id = egui::Id::unique("faq-find");
+    let mut find = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    if ui.add(egui::TextEdit::singleline(&mut find).hint_text("Find help: a button, a word, a question").desired_width(f32::INFINITY)).changed() {
+        ui.data_mut(|d| d.insert_temp(id, find.clone()));
+    }
+    ui.add_space(4.0);
+    let words: Vec<String> = find.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if !words.is_empty() {
+        egui::ScrollArea::vertical().id_salt("faq-found").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(WIDEST));
+            let mut none = true;
+            for &(name, _, questions) in TOPICS {
+                let hits: Vec<_> = questions.iter().filter(|(q, a)| found(&words, name, q, a)).collect();
+                if hits.is_empty() {
+                    continue;
+                }
+                none = false;
+                ui.label(title(name));
+                ui.add_space(4.0);
+                for (question, answer) in hits {
+                    entry(ui, question, answer);
+                }
+            }
+            if none {
+                ui.label(RichText::new("Nothing has all of those words. Try fewer.").color(theme::p().weak));
+            }
+        });
+        return;
+    }
     egui::ScrollArea::vertical().id_salt("faq-tab").auto_shrink([false, false]).show(ui, |ui| {
         for &(name, summary, questions) in TOPICS {
             let head = egui::CollapsingHeader::new(title(name)).id_salt(("faq", name)).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(WIDEST));
                 for &(question, answer) in questions {
-                    ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
-                    ui.add(egui::Label::new(RichText::new(answer).color(theme::p().text)).wrap());
-                    ui.add_space(8.0);
+                    entry(ui, question, answer);
                 }
             });
             if head.body_response.is_none() {
@@ -194,6 +337,22 @@ pub(crate) fn show(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every tab of the Mods page has its entry, by its own name.
+    #[test]
+    fn every_tab_is_explained() {
+        let (_, _, tabs) = TOPICS.iter().find(|t| t.0 == "What every tab does").unwrap();
+        for tab in crate::app::mod_tab_names() {
+            assert!(tabs.iter().any(|(q, _)| *q == tab), "{tab} has no entry");
+        }
+    }
+
+    #[test]
+    fn the_search_goes_by_all_the_words() {
+        let words = |s: &str| -> Vec<String> { s.split(' ').map(str::to_string).collect() };
+        assert!(found(&words("shader clear"), "T", "Clear shader cache", "It goes."));
+        assert!(!found(&words("shader moon"), "T", "Clear shader cache", "It goes."));
+    }
 
     #[test]
     fn every_topic_has_a_name_of_its_own_and_answers() {
