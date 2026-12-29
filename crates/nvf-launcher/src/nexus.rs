@@ -109,6 +109,26 @@ pub(crate) fn named(stem: &str) -> Option<Named> {
     Some(Named { mod_id, version, short: short_name(stem).to_string(), when, mark })
 }
 
+impl Named {
+    /// A mod the player gave the number of: which file it is, nobody has said.
+    pub fn by_number(mod_id: u32, folder: &str) -> Self {
+        Self { mod_id, version: String::new(), short: folder.to_string(), when: None, mark: None }
+    }
+}
+
+/// A mod's number as the player gives it: the number, or the address of its New Vegas page.
+pub(crate) fn mod_number(typed: &str) -> Option<u32> {
+    let typed = typed.trim();
+    let number = |s: &str| s.parse::<u32>().ok().filter(|n| (1..10_000_000).contains(n));
+    if typed.bytes().all(|b| b.is_ascii_digit()) {
+        return number(typed);
+    }
+    let path = typed.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let parts: Vec<&str> = path.trim_start_matches("https://").trim_start_matches("http://").split('/').collect();
+    let at = parts.iter().position(|p| *p == "mods").filter(|&at| at > 1 && parts[at - 1] == GAME)?;
+    number(parts.get(at + 1).filter(|_| matches!(parts[0], "nexusmods.com" | "www.nexusmods.com"))?)
+}
+
 /// `2026-06-15T20-38Z` in seconds since 1970.
 fn minute(word: &str) -> Option<i64> {
     let (day, time) = word.trim_end_matches('Z').split_once('T')?;
@@ -718,6 +738,21 @@ mod tests {
         page.name = "...".into();
         assert_eq!(page.title(&main, true), None);
         assert!(folder_words(&"word ".repeat(80)).len() <= 100);
+    }
+
+    #[test]
+    fn a_number_is_read_from_what_the_player_gives() {
+        for good in ["81641", " 81641 ", "https://www.nexusmods.com/newvegas/mods/81641", "nexusmods.com/newvegas/mods/81641?tab=files", "https://www.nexusmods.com/games/newvegas/mods/81641#x"] {
+            assert_eq!(mod_number(good), Some(81641), "{good}");
+        }
+        for bad in ["", "0", "99999999999", "B42 Optics", "https://evil.net/newvegas/mods/81641", "https://www.nexusmods.com/newvegas/mods/", "https://www.nexusmods.com/newvegas", "https://www.nexusmods.com/mods/5", "https://www.nexusmods.com/fallout3/mods/81641"] {
+            assert_eq!(mod_number(bad), None, "{bad}");
+        }
+        // Only the number is known, so nothing is said of updates, but it gets the page's name.
+        let page = Page { name: "Iron Lamps".into(), files: vec![file(1, 1, "Main file", "1.0", 1_700_000_000, "MAIN")], ..Default::default() };
+        let have = Named::by_number(5, "lamps");
+        assert_eq!((page.news(&have), page.title(&have, true).as_deref()), (None, Some("Iron Lamps")));
+        assert_eq!(page.title(&have, false).as_deref(), Some("Iron Lamps - lamps"));
     }
 
     #[test]

@@ -29,6 +29,28 @@ enum Ask {
     Key,
     Links,
     Names,
+    Number,
+}
+
+/// Where a mod is from, as the player gave it: its number on Nexus, or its page on another site.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub(crate) enum Given {
+    Number(u32),
+    Page(String),
+}
+
+impl Given {
+    pub(super) fn read(text: &str) -> Option<Self> {
+        nexus::mod_number(text).map(Self::Number).or_else(|| resources::page_in(text).map(Self::Page))
+    }
+
+    /// As it is kept, and typed.
+    fn text(&self) -> String {
+        match self {
+            Self::Number(id) => id.to_string(),
+            Self::Page(url) => url.clone(),
+        }
+    }
 }
 
 /// What the row menu asked for.
@@ -37,6 +59,7 @@ pub(super) enum NexusAct {
     Get(String),
     Skip(String),
     Name(String),
+    Number(String),
 }
 
 #[derive(Default)]
@@ -55,6 +78,12 @@ pub(super) struct Nexus {
     /// Mods whose names are being asked for, and the names found: each mod's now and its new one.
     naming: Option<(Receiver<Looked>, Vec<String>)>,
     names: Vec<(String, String)>,
+    /// Numbers and pages the player gave, by mod. Read with the mods.
+    pub(super) given: HashMap<String, Given>,
+    /// The mod a number is being asked for, what is typed, and whether its name is fetched then.
+    number_for: String,
+    number: String,
+    number_names: bool,
     /// Whether a key is kept, and what opens Nexus's links now: read when Downloads opens.
     connected: Option<bool>,
     opens: Option<String>,
@@ -112,7 +141,23 @@ impl App {
     /// Which file on Nexus a mod is: by the archive it was installed from, else its folder's name.
     pub(super) fn nexus_of(&self, name: &str) -> Option<Named> {
         let archive = self.mod_sources.get(name).and_then(|s| source_file(s)).map(|f| f.rsplit_once('.').map_or(f, |(stem, _)| stem));
-        archive.and_then(nexus::named).or_else(|| nexus::named(name))
+        archive.and_then(nexus::named).or_else(|| nexus::named(name)).or_else(|| match self.nexus.given.get(name)? {
+            Given::Number(id) => Some(Named::by_number(*id, name)),
+            Given::Page(_) => None,
+        })
+    }
+
+    /// The page the player gave a mod that isn't on Nexus.
+    pub(super) fn own_page(&self, name: &str) -> Option<&str> {
+        match self.nexus.given.get(name)? {
+            Given::Page(url) if self.nexus_of(name).is_none() => Some(url),
+            _ => None,
+        }
+    }
+
+    /// Whether the player may give this mod its number or page: only when no name says it.
+    pub(super) fn may_number(&self, name: &str) -> bool {
+        self.nexus.given.contains_key(name) || self.nexus_of(name).is_none()
     }
 
     /// Its page on Nexus, as last seen.
@@ -212,9 +257,6 @@ impl App {
     // ---- The row menu ----
 
     pub(super) fn nexus_menu(&self, ui: &mut egui::Ui, name: &str, act: &mut Option<NexusAct>) {
-        if self.nexus_of(name).is_none() {
-            return;
-        }
         ui.separator();
         let mut item = |ui: &mut egui::Ui, text: &str, tip: &str, what: NexusAct| {
             if ui.add(theme::button(theme::Kind::Regular, text)).on_hover_text(tip).clicked() {
@@ -222,6 +264,16 @@ impl App {
                 ui.close();
             }
         };
+        if self.may_number(name) {
+            let text = if self.nexus.given.contains_key(name) { "Change Nexus ID or page…" } else { "Set Nexus ID or page…" };
+            item(ui, text, "Which mod on Nexus this is, or its page on another site. Or double-click its Nexus ID.", NexusAct::Number(name.into()));
+        }
+        if let Some(url) = self.own_page(name) {
+            item(ui, &format!("Open on {}", resources::site_of(url)), &format!("Opens the mod's page in your browser.\n{url}"), NexusAct::Open(name.into()));
+        }
+        if self.nexus_of(name).is_none() {
+            return;
+        }
         if let Some(News::Update(f)) = self.nexus.news.get(name) {
             let skipped = self.nexus.skipped(name, f.file_id);
             if !skipped {
@@ -240,7 +292,15 @@ impl App {
             NexusAct::Open(name) => {
                 if let Some(have) = self.nexus_of(&name) {
                     launch::open_url(&nexus::mod_page(have.mod_id));
+                } else if let Some(url) = self.own_page(&name) {
+                    launch::open_url(url);
                 }
+            }
+            NexusAct::Number(name) => {
+                self.nexus.number = self.nexus.given.get(&name).map(Given::text).unwrap_or_default();
+                self.nexus.number_names = !self.running();
+                self.nexus.number_for = name;
+                self.nexus.ask = Some(Ask::Number);
             }
             NexusAct::Name(name) => self.fetch_names(self.to_name(&name), ctx),
             NexusAct::Get(name) => {
@@ -411,6 +471,68 @@ impl App {
             self.nexus.ask = None;
             self.nexus.names.clear();
         }
+    }
+
+    fn number_box(&mut self, ctx: &egui::Context) {
+        let name = self.nexus.number_for.clone();
+        let had = self.nexus.given.contains_key(&name);
+        let running = self.running();
+        // A page elsewhere has no name to fetch.
+        let page = matches!(Given::read(&self.nexus.number), Some(Given::Page(_)));
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-nexus-number", "Nexus ID or page", 500.0, |ui| {
+            ui.add(egui::Label::new(small(&name)).truncate());
+            ui.add_space(4.0);
+            let enter = super::ask_boxes::text_line(ui, "box-nexus-number-text", &mut self.nexus.number, "Its number on Nexus, or the address of its page on any site", f32::INFINITY);
+            if had {
+                ui.label(small("Leave it empty to take it away."));
+            }
+            ui.add_space(4.0);
+            ui.add_enabled(!running && !page, egui::Checkbox::new(&mut self.nexus.number_names, "Fetch its name too")).on_disabled_hover_text(if page { "Only Nexus can be asked for a name." } else { "The game is running: mods can be renamed after it closes." });
+            self.box_error_line(ui);
+            answer = super::ask_boxes::buttons(ui, "Save", "Cancel");
+            answer.0 |= enter;
+        });
+        if answer.0 {
+            match self.give_number(&name) {
+                Ok(given) => {
+                    self.box_error = None;
+                    self.nexus.ask = None;
+                    self.refresh_news();
+                    self.message = Some((match self.nexus.given.get(&name) {
+                        Some(Given::Number(_)) => "Nexus ID saved.".into(),
+                        Some(Given::Page(url)) => format!("Page saved. Right-click the mod, Open on {}.", resources::site_of(url)),
+                        None => "Taken away.".into(),
+                    }, false));
+                    if given && self.nexus.number_names && !running && !page {
+                        self.fetch_names(vec![name], ctx);
+                    }
+                }
+                Err(e) => self.box_error = Some(e),
+            }
+        } else if answer.1 || escape {
+            self.nexus.ask = None;
+        }
+    }
+
+    /// Keeps the typed number or address for mod `name`, or forgets it when nothing is typed (`false`).
+    fn give_number(&mut self, name: &str) -> Result<bool, String> {
+        let typed = self.nexus.number.trim();
+        let given = if typed.is_empty() && self.nexus.given.contains_key(name) { None } else { Some(Given::read(typed).ok_or("That isn't a number or a page's address.")?) };
+        let Some(home) = &self.home else { return Err("There is no home folder to keep it in.".into()) };
+        let path = home.root.join("mod-meta").join(name).join(scan::NEXUS_NUMBER);
+        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
+        let done = match &given {
+            Some(g) => std::fs::create_dir_all(path.parent().unwrap_or(&home.root)).and_then(|()| std::fs::write(&path, format!("{}\n", g.text()))),
+            None => std::fs::remove_file(&path),
+        };
+        done.map_err(|e| format!("{}: {e}", path.display()))?;
+        let kept = given.is_some();
+        match given {
+            Some(g) => self.nexus.given.insert(name.to_string(), g),
+            None => self.nexus.given.remove(name),
+        };
+        Ok(kept)
     }
 
     /// An update the player skipped stays skipped under the mod's new name.
@@ -707,6 +829,7 @@ impl App {
             Some(Ask::Key) => self.key_box(ctx),
             Some(Ask::Links) => self.links_box(ctx),
             Some(Ask::Names) => self.names_box(ctx),
+            Some(Ask::Number) => self.number_box(ctx),
             None => {}
         }
     }
@@ -848,6 +971,26 @@ fn many(n: usize, what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_of_any_site_is_kept_and_a_nexus_one_is_its_number() {
+        let page = |s: &str| Some(Given::Page(s.into()));
+        for (typed, given) in [
+            ("81641", Some(Given::Number(81641))),
+            ("https://www.nexusmods.com/newvegas/mods/81641?tab=files", Some(Given::Number(81641))),
+            ("https://www.nexusmods.com/fallout3/mods/5", page("https://www.nexusmods.com/fallout3/mods/5")),
+            ("github.com/someone/lamps/releases", page("https://github.com/someone/lamps/releases")),
+            ("http://www.moddb.com/mods/lamps", page("https://www.moddb.com/mods/lamps")),
+            ("B42 Optics", None),
+            ("file:///c:/x.exe", None),
+            ("", None),
+        ] {
+            assert_eq!(Given::read(typed), given, "{typed}");
+            // It comes back from its file as it went in.
+            assert_eq!(given.as_ref().and_then(|g| Given::read(&format!("{}\n", g.text()))), given, "{typed}");
+        }
+        assert_eq!(resources::site_of("https://www.moddb.com/mods/lamps"), "moddb.com");
+    }
 
     #[test]
     fn a_program_is_named_as_the_player_knows_it() {

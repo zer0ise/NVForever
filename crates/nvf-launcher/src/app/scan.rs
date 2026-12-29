@@ -21,6 +21,8 @@ pub(crate) struct Folder {
     pub types: Vec<&'static str>,
     pub note: String,
     pub source: Option<String>,
+    /// Its number on Nexus or its page elsewhere, when the player gave it.
+    pub nexus: Option<super::nexus_ui::Given>,
     /// The plugins in the folder, as the game's lookup lists them.
     pub plugins: Vec<String>,
 }
@@ -91,14 +93,14 @@ pub(crate) fn scan(home: &EngineHome, game: Option<&GameInstall>, names: &[Strin
     let reads = read_folders(home, &mods, &all);
     for (name, read) in all.into_iter().zip(reads) {
         let key = name.to_ascii_lowercase();
-        let Some(Read { files, kind, types, note, source, listed, stamps }) = read else {
+        let Some(Read { files, kind, types, note, source, nexus, listed, stamps }) = read else {
             let kept: Vec<String> = recorded.get(&key).into_iter().flatten().cloned().collect();
             add(&|h| (&key, &kept).hash(h));
             out.gone.insert(key, kept);
             continue;
         };
-        add(&|h| (&name, &files, kind, &types, &note, &source, &listed, &stamps).hash(h));
-        out.folders.insert(name, Folder { files, kind, types, note, source, plugins: listed });
+        add(&|h| (&name, &files, kind, &types, &note, &source, &nexus, &listed, &stamps).hash(h));
+        out.folders.insert(name, Folder { files, kind, types, note, source, nexus, plugins: listed });
     }
     let mut loose: Vec<&String> = out.loose.iter().collect();
     loose.sort();
@@ -114,6 +116,10 @@ pub(crate) fn scan(home: &EngineHome, game: Option<&GameInstall>, names: &[Strin
     out
 }
 
+/// In `mod-meta/<mod>`: what the player gave a mod whose name has no Nexus number, its number or
+/// its page's address.
+pub(super) const NEXUS_NUMBER: &str = "nexus.txt";
+
 /// What reading one mod folder gives, before it is put in a [`Scan`].
 #[derive(Debug, PartialEq)]
 struct Read {
@@ -122,6 +128,7 @@ struct Read {
     types: Vec<&'static str>,
     note: String,
     source: Option<String>,
+    nexus: Option<super::nexus_ui::Given>,
     /// The plugins' names, sorted, and each one's size and time, in the same order.
     listed: Vec<String>,
     stamps: Vec<(u64, Option<std::time::SystemTime>)>,
@@ -136,6 +143,7 @@ fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str, files: Opt
     let kind = if folder.is_symlink() { "linked" } else { crate::modlist::folder_type(&files, &top_level_names(&folder)) };
     let note = std::fs::read_to_string(home.root.join("mod-meta").join(name).join("note.txt")).unwrap_or_default();
     let source = source_line(home, name);
+    let nexus = std::fs::read_to_string(home.root.join("mod-meta").join(name).join(NEXUS_NUMBER)).ok().and_then(|t| super::nexus_ui::Given::read(&t));
     let found = plugins::plugins_in_tree(&folder);
     // Name and stamp together, sorted by name: the order the folder was read in must
     // not change the print. A plugin replaced in place keeps its name: its size and
@@ -144,7 +152,7 @@ fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str, files: Opt
     stamped.sort();
     let (listed, stamps) = stamped.into_iter().unzip();
     let types = crate::mod_types::mod_types(&folder, &files);
-    Some(Read { files, kind, types, note, source, listed, stamps })
+    Some(Read { files, kind, types, note, source, nexus, listed, stamps })
 }
 
 /// How many threads read the mods folder. It waits on the disk more than it works, but Windows
@@ -289,6 +297,7 @@ impl App {
         self.content_types.clear();
         self.mod_notes.clear();
         self.mod_sources.clear();
+        self.nexus.given.clear();
         self.row_plugins.clear();
         self.loose_plugins.clear();
         self.mod_missing.clear();
@@ -328,6 +337,9 @@ impl App {
             self.folder_types.insert(row.name.clone(), f.kind);
             self.content_types.insert(row.name.clone(), f.types);
             self.mod_notes.insert(row.name.clone(), f.note);
+            if let Some(id) = f.nexus {
+                self.nexus.given.insert(row.name.clone(), id);
+            }
             if let Some(source) = f.source {
                 self.mod_sources.insert(row.name.clone(), source);
             }

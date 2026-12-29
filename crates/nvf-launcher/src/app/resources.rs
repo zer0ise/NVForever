@@ -57,6 +57,17 @@ fn link_in(text: &str) -> Option<Link> {
     Some(Link { name: tidy(&name), url })
 }
 
+/// The address of a page in `text`, always `https://`.
+pub(super) fn page_in(text: &str) -> Option<String> {
+    link_in(text).map(|l| l.url).filter(|u| launch::is_web_url(u))
+}
+
+/// The site an address is on, as people say it.
+pub(super) fn site_of(url: &str) -> &str {
+    let host = url.split_once("://").map_or(url, |(_, a)| a).split(['/', '?', '#']).next().unwrap_or_default();
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
 /// A name for an address that came without one.
 fn name_of(host: &str, url: &str) -> String {
     let site = host.strip_prefix("www.").unwrap_or(host);

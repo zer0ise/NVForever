@@ -6223,6 +6223,9 @@ impl App {
                                     let text = self.mod_col_text(col, i);
                                     mid_cell(ui, self.columns.width(col), |ui| {
                                         if text.is_empty() {
+                                            if col == ModCol::NexusId {
+                                                ui.label(RichText::new("+").small().color(theme::p().weak)).on_hover_text("Double-click to set its Nexus ID, or its page on another site.");
+                                            }
                                             return;
                                         }
                                         let words = RichText::new(&text).small();
@@ -6258,7 +6261,11 @@ impl App {
                                             }
                                             ModCol::Author => plain(ui, theme::p().weak, &text),
                                             ModCol::Uploader => plain(ui, theme::p().weak, &text),
-                                            ModCol::NexusId => plain(ui, theme::p().weak, "The mod's number on Nexus, from the name of its download."),
+                                            ModCol::NexusId => plain(ui, theme::p().weak, &match self.own_page(&name) {
+                                                Some(url) => format!("{url}\nRight-click to open it. Double-click to change it."),
+                                                None if self.may_number(&name) => "Set by you. Double-click to change it.".into(),
+                                                None => "The mod's number on Nexus, from the name of its download.".to_string(),
+                                            }),
                                             ModCol::Installed => plain(ui, theme::p().weak, source.as_deref().unwrap_or("")),
                                             ModCol::Notes => plain(ui, theme::p().weak, self.mod_notes.get(&name).map_or("", |n| n.trim())),
                                         }
@@ -6297,6 +6304,7 @@ impl App {
                     match at {
                         None => menu = Some(ModAct::Rename(i)),
                         Some(at) if shown_cols.get(at) == Some(&ModCol::Notes) => menu = Some(ModAct::Note(i)),
+                        Some(at) if shown_cols.get(at) == Some(&ModCol::NexusId) && self.may_number(&name) => nexus_act = Some(nexus_ui::NexusAct::Number(name.clone())),
                         _ => {}
                     }
                 }
