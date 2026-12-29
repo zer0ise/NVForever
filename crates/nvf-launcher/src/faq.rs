@@ -59,6 +59,7 @@ const TOPICS: &[Topic] = &[
         "Updates and downloads from Nexus",
         "Finding newer versions, and Mod Manager Download.",
         &[
+            ("Where do I get mods?", "Nexus Mods. The button is in the Resources tab. You can add your own links there too, to a mod, its author, a video or anything else: paste one and it becomes a button. Right-click it to change or remove it."),
             ("How do I check for updates?", "Tools, Check for updates. It asks Nexus about every mod that came from there, in a few seconds. You don't need an account for it."),
             ("What do the words in the Update column mean?", "Newest: you have the latest version of that file. Update: there is a newer one. Old file: it's no longer offered, and nothing on the page is clearly its next version. Skipped: you chose to ignore that update."),
             ("How do I see only the mods with an update?", "Pick Updates in the list beside the search box."),

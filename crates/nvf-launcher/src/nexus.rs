@@ -16,6 +16,8 @@ pub(crate) const GAME: &str = "newvegas";
 const GAME_ID: u32 = 130;
 const ANYONE: &str = "https://api.nexusmods.com/v2/graphql";
 const KEYED: &str = "https://api.nexusmods.com/v1";
+/// New Vegas's mods.
+pub(crate) const MODS_PAGE: &str = "https://www.nexusmods.com/newvegas";
 /// The page a player's own key is on.
 pub(crate) const KEY_PAGE: &str = "https://www.nexusmods.com/settings/api-keys";
 /// How many mods one question asks about.

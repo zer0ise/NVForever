@@ -27,6 +27,7 @@ mod mods_warning;
 mod nexus_ui;
 mod parts;
 mod presets;
+mod resources;
 pub(crate) mod pictures;
 pub(crate) mod scan;
 mod themes;
@@ -497,6 +498,8 @@ pub struct App {
     nexus: nexus_ui::Nexus,
     /// The Settings page's question about a preset (src/app/presets.rs).
     preset_ask: Option<presets::PresetAsk>,
+    /// The player's own links (src/app/resources.rs).
+    resources: resources::Resources,
     /// Archive copies into Downloads still running off the UI thread (`keep_download`).
     keep_jobs: Vec<KeepJob>,
     /// The window was closed while a Downloads copy ran: asking whether to quit anyway.
@@ -1263,6 +1266,7 @@ impl App {
             library_remove: None,
             nexus: nexus_ui::Nexus::default(),
             preset_ask: None,
+            resources: resources::Resources::default(),
             keep_jobs: Vec::new(),
             keep_quit_ask: false,
             keep_quit_ok: false,
@@ -5083,13 +5087,16 @@ impl App {
             ui.label(crate::builtin::title("Links"));
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                for (name, page, tip) in [("Report a bug", "/issues/new/choose", "Opens the bug forms on NVForever's GitHub page. You need a GitHub account."), ("Readme", "/blob/main/README.md", "Opens NVForever's readme on GitHub."), ("Discord", DISCORD, "Opens an invite to NVForever's Discord: chat, questions and playtesting.")] {
+                for (name, page, tip) in [("Report a bug", "/issues/new/choose", "Opens the bug forms on NVForever's GitHub page. You need a GitHub account."), ("Readme", "/blob/main/README.md", "Opens NVForever's readme on GitHub."), ("Discord", DISCORD, "Opens an invite to NVForever's Discord: chat, questions and playtesting."), ("Nexus Mods", crate::nexus::MODS_PAGE, "Opens the New Vegas mods on Nexus.")] {
                     let url = if page.starts_with('/') { format!("{REPO}{page}") } else { page.to_string() };
                     if ui.add(theme::button(theme::Kind::Regular, name)).on_hover_text(format!("{tip}\n{url}")).clicked() {
                         launch::open_url(&url);
                     }
                 }
+                self.own_links(ui);
             });
+            ui.add_space(4.0);
+            self.link_field(ui);
             ui.add_space(8.0);
             ui.separator();
             if crate::builtin::show(ui, open) {
@@ -6061,7 +6068,19 @@ impl App {
         // inside it the width follows the last frame's content, so it drifts row to row.
         let name_w = self.mod_name_width(ui.available_width() - ui.spacing().scroll.allocated_width());
         if self.mod_rows.is_empty() {
-            ui.label(RichText::new("No mods in the mods folder.").small().color(theme::p().weak));
+            // In the middle of the empty table, which keeps its size.
+            let room = ui.available_size();
+            ui.allocate_ui_with_layout(room, Layout::top_down(Align::Center), |ui| {
+                ui.set_min_size(room);
+                ui.add_space((room.y / 2.0 - 50.0).max(8.0));
+                ui.label(RichText::new("Looking for mods?").font(crate::fonts::title(17.0)).color(theme::p().accent_text));
+                ui.add_space(6.0);
+                if ui.add(gold_button("Nexus Mods", true)).on_hover_text(crate::nexus::MODS_PAGE).clicked() {
+                    launch::open_url(crate::nexus::MODS_PAGE);
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("Drop what you download here to install it.").small().color(theme::p().weak));
+            });
             return;
         }
         // Sideways only when the columns are wider than the page: the heading goes along.
