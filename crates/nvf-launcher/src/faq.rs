@@ -44,6 +44,8 @@ const TOPICS: &[Topic] = &[
         &[
             ("How do I install a mod?", "Drop its archive or folder on the list, or use Tools, Install mod."),
             ("Why is my new mod off?", "A folder you copy into the mods folder yourself starts off, so nothing changes until you turn it on. One installed by the launcher starts on."),
+            ("Do I need archive invalidation?", "No. It's always on, so there's nothing to install or tick."),
+            ("What is archive invalidation?", "The original game keeps its textures and models in big archives, and could ignore a mod's loose files because it trusted the archive. Archive invalidation told it to use the mod's file instead. In NVForever a loose file always wins over an archive."),
             ("How do I install a mod again?", "The Downloads tab keeps the archives you installed. Use the same name to replace the mod."),
             ("Can I undo a bad change?", "Yes, if you pressed Back up first. Restore goes back to that mod list and load order. The mods' own files aren't part of a backup."),
             ("Can I back up a save?", "Yes. Right-click it in the Saves tab. Restore backup puts that copy back, and the save it replaces goes to the Recycle Bin."),
@@ -78,7 +80,10 @@ const TOPICS: &[Topic] = &[
             ("How many plugins can I have?", "255, with the base game and the DLCs counted. Any past that are left out. Only plugins that are on count, and mods without a plugin don't count at all."),
             ("Why 255?", "The game gives everything an ID, and the part that says which plugin it came from only has room for 255."),
             ("Will the limit go up?", "It's planned. NVForever's design makes room for up to 65,534 plugins, without changes to the plugins themselves. The work is on hold until the script extender functions are finished, and there is no date. Look for issue 1758 on NVForever's GitHub page."),
-            ("How do I stay under it?", "Turn off plugins you don't use, and pick versions of mods marked ESPless when there is one. They do the same job without a plugin."),
+            ("How do I stay under it?", "Base Object Swapper is the best way for now. Many mods have a version or an add-on for it, often marked BOS or ESPless, that does the same job without a plugin. Turn off plugins you don't use as well."),
+            ("What does Base Object Swapper do?", "It swaps objects in the world for others while the game loads them, going by a small text file instead of a plugin. NVForever has it built in, so you only need the mods made for it."),
+            ("Which plugins can it replace?", "Ones that only swap or move objects already in the world, such as doors, crates, cars and clutter. It can't replace a plugin that adds quests, people or new items. Turn a plugin off only when the add-on's page says you can."),
+            ("Can I turn a plugin off in the middle of a playthrough?", "Best not, unless its page says it's safe. Your save may still count on what it added. Back up the save first, in the Saves tab."),
         ],
     ),
     (
