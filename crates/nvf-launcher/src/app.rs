@@ -2726,6 +2726,21 @@ pub(crate) fn shared_paths_text(clashes: &HashMap<String, Vec<Clash>>, name: &st
     lines.join("\n")
 }
 
+/// The move cursor over a list row's grip alone: the rest of the row can be dragged too, but a
+/// hand over every row reads as a drag that never ended.
+fn grip_cursor(row: &egui::Response) {
+    let grip = row.rect.left() + MOD_COL_MARGIN + MOD_COL_GRIP + MOD_COL_GAP;
+    if row.hover_pos().is_some_and(|p| p.x <= grip) {
+        row.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+}
+
+/// The button is up and the pointer is outside the window, so no row will see the drop: a
+/// drag still on is over, and its row stays where it was.
+fn drag_lost(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.pointer.any_down() && i.pointer.latest_pos().is_none())
+}
+
 pub(crate) fn mod_file_keys(folder: &Path) -> Vec<String> {
     let root = if folder.join("Data").is_dir() { folder.join("Data") } else { folder.to_path_buf() };
     let mut out = Vec::new();
@@ -6028,8 +6043,11 @@ impl App {
                     ui.scroll_to_rect(resp.rect, Some(Align::Center));
                     self.mod_jump = false;
                 }
-                let _ = resp.clone().on_hover_cursor(egui::CursorIcon::Grab);
+                grip_cursor(&resp);
                 rects.push(resp.rect);
+            }
+            if drag_lost(ui.ctx()) {
+                self.mod_drag = None;
             }
             if mod_find.is_empty() && self.mods_unfiltered() { if let Some(from) = self.mod_drag {
                 let ctx = ui.ctx().clone();
@@ -6328,7 +6346,7 @@ impl App {
                         toggled = true;
                     }
                     if !sorted {
-                        let _ = resp.clone().on_hover_cursor(egui::CursorIcon::Grab);
+                        grip_cursor(&resp);
                     }
                 }
                 rects.push(resp.rect);
@@ -6377,6 +6395,9 @@ impl App {
                 }
                 let rows: Vec<(String, bool)> = self.mod_rows.iter().map(|r| (r.name.clone(), r.on)).collect();
                 self.clashes = clash_notes(&rows, &self.folder_files);
+            }
+            if drag_lost(ui.ctx()) {
+                self.mods_drag = None;
             }
             if !find.is_empty() || only_folder.is_some() || sorted {
                 return;
@@ -11785,6 +11806,22 @@ mod tests {
         // A rename of a mod with no tags writes nothing.
         rekey_tags(&mut tags, "Plain", "Plain2");
         assert_eq!(tags.len(), 1);
+    }
+
+    #[test]
+    fn a_drag_let_go_outside_the_window_is_over() {
+        let ctx = egui::Context::default();
+        let run = |events: Vec<egui::Event>| {
+            let mut lost = false;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| lost = drag_lost(ui.ctx()));
+            out.textures_delta.clear();
+            lost
+        };
+        let button = |pressed| egui::Event::PointerButton { pos: egui::pos2(5.0, 5.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        assert!(!run(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0)), button(true)]));
+        // Out of the window with the button still down: the drag goes on.
+        assert!(!run(vec![egui::Event::PointerGone]));
+        assert!(run(vec![button(false), egui::Event::PointerGone]));
     }
 
     #[test]
