@@ -61,6 +61,8 @@ mod plugin_pins;
 mod reports;
 #[cfg(feature = "desktop")]
 pub mod skin_geometry;
+#[cfg(feature = "desktop")]
+mod settings_presets;
 pub mod start;
 #[cfg(feature = "desktop")]
 mod system_dialog;

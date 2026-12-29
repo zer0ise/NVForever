@@ -25,6 +25,7 @@ mod log_tab;
 mod mods_warning;
 mod nexus_ui;
 mod parts;
+mod presets;
 pub(crate) mod pictures;
 pub(crate) mod scan;
 mod themes;
@@ -491,6 +492,8 @@ pub struct App {
     library_remove: Option<String>,
     /// Updates and downloads from Nexus (src/app/nexus_ui.rs).
     nexus: nexus_ui::Nexus,
+    /// The Settings page's question about a preset (src/app/presets.rs).
+    preset_ask: Option<presets::PresetAsk>,
     /// Archive copies into Downloads still running off the UI thread (`keep_download`).
     keep_jobs: Vec<KeepJob>,
     /// The window was closed while a Downloads copy ran: asking whether to quit anyway.
@@ -1253,6 +1256,7 @@ impl App {
             downloads_list: None,
             library_remove: None,
             nexus: nexus_ui::Nexus::default(),
+            preset_ask: None,
             keep_jobs: Vec::new(),
             keep_quit_ask: false,
             keep_quit_ok: false,
@@ -3785,11 +3789,13 @@ impl App {
                 if ui.add_enabled(dirty, theme::button(theme::Kind::Regular, "Undo changes")).clicked() {
                     self.edits.clear();
                 }
+                self.presets_button(ui);
                 if dirty {
                     ui.label(RichText::new(format!("{} changed", self.edits.len())).small().color(theme::p().accent_text));
                 }
             });
         });
+        self.preset_box(ui.ctx());
         ui.label(
             RichText::new("The game's own settings page, kept in NVForever.ini. A row marked \"default\" has not been set: the game uses its own default for it.")
                 .small()
