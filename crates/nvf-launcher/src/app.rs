@@ -8083,6 +8083,7 @@ impl App {
                     let _ = std::fs::write(dir.join("source.txt"), format!("{from}.\n"));
                 }
                 self.skipped_follows(&from, &to);
+                let _ = crate::top_model::mod_renamed(&home.root, &from, &to);
                 let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.forget_mod_plugins(&from);
                 self.mod_rows[index].name = to.clone();

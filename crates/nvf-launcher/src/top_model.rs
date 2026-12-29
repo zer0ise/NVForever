@@ -1,6 +1,6 @@
 //! Top Model: every copy of a model or texture, which one the game uses, and making it use
-//! another. A copy that beats the chosen one is renamed to `<name>.hidden`, which the game and the
-//! launcher pass over; nothing is deleted or changed inside, and each change can be undone.
+//! another. The other mods' copies are renamed to `<name>.hidden`, which the game and the launcher
+//! pass over, so the chosen one wins whatever the mod order is later; nothing is deleted or changed inside, and each change can be undone.
 //!
 //! What wins: the loose file of the lowest mod that is on; without one, an archive's.
 
@@ -106,11 +106,18 @@ fn real(root: &Path, key: &str) -> PathBuf {
     if cfg!(windows) || straight.exists() { straight } else { as_written(root, key) }
 }
 
+/// The names in folders, by their lower case: for many files of the same folders.
+type Names = HashMap<PathBuf, HashMap<String, std::ffi::OsString>>;
+
 /// `key` below `root` in the letters the disk has: a rename must not change them.
 fn as_written(root: &Path, key: &str) -> PathBuf {
+    as_known(root, key, &mut Names::new())
+}
+
+fn as_known(root: &Path, key: &str, names: &mut Names) -> PathBuf {
     key.split('/').fold(root.to_path_buf(), |dir, part| {
-        let found = std::fs::read_dir(&dir).into_iter().flatten().flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part));
-        found.map_or_else(|| dir.join(part), |e| e.path())
+        let there = names.entry(dir.clone()).or_insert_with(|| std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().to_ascii_lowercase(), e.file_name())).collect());
+        there.get(&part.to_ascii_lowercase()).map_or_else(|| dir.join(part), |name| dir.join(name))
     })
 }
 
@@ -292,7 +299,8 @@ impl Index {
         of.get(key).is_some_and(|m| m.contains(&i))
     }
 
-    /// The renames that make the game use `copy` for `key`, and its mod's maps with it.
+    /// The renames that make the game use `copy` for `key`, and its mod's maps with it, whatever
+    /// the mod order is. None when nothing is in its way.
     pub fn choose(&self, key: &str, copy: &Copy) -> Result<Vec<Rename>, String> {
         if copy.owner.is_some_and(|i| !self.on(i)) {
             return Err("Its mod is off. Turn the mod on first.".into());
@@ -303,13 +311,9 @@ impl Index {
                 return Err("Another archive's copy comes before it, and files in archives can't be hidden.".into());
             }
         }
-        // A loose copy loses to those of the mods below its own; an archive's to every loose one.
-        let over = |k: &str| -> Vec<usize> {
-            match copy.at {
-                At::Packed(_) => self.using(k),
-                _ => self.using(k).into_iter().filter(|&i| Some(i) > copy.owner).collect(),
-            }
-        };
+        // Any loose copy beats an archive's, its own mod's too.
+        let own = copy.owner.filter(|_| !matches!(copy.at, At::Packed(_)));
+        let over = |k: &str| -> Vec<usize> { self.using(k).into_iter().filter(|&i| Some(i) != own).collect() };
         let beaten = over(key);
         let mut out = Vec::new();
         let mut add = |i: usize, key: &str, hide: bool| out.push(Rename { owner: self.mods[i].0.clone(), key: key.to_string(), hide });
@@ -344,18 +348,37 @@ impl Index {
         (out.into_iter().collect(), n)
     }
 
+    /// Each mod with hidden models and textures, and how many: whatever hid them. One that has the
+    /// same file in use as well keeps that one.
+    pub fn hidden_by_mod(&self) -> BTreeMap<usize, usize> {
+        let mut out = BTreeMap::new();
+        for (key, mods) in &self.hidden {
+            for &i in mods.iter().filter(|&&i| !self.has(&self.loose, key, i)) {
+                *out.entry(i).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    /// The renames that bring back all that is hidden, of one mod or of every one.
+    pub fn bring_back(&self, only: Option<usize>) -> Vec<Rename> {
+        let all = self.hidden.iter().flat_map(|(key, mods)| mods.iter().map(move |&i| (key, i)));
+        all.filter(|(key, i)| only.is_none_or(|o| o == *i) && !self.has(&self.loose, key, *i)).map(|(key, i)| Rename { owner: self.mods[i].0.clone(), key: key.clone(), hide: false }).collect()
+    }
+
     /// Does the renames: all of them, or none.
     pub fn apply(&mut self, renames: &[Rename]) -> Result<(), String> {
         let mut ways = Vec::new();
+        let mut names = Names::new();
         for r in renames {
             let i = self.mods.iter().position(|(n, _)| *n == r.owner).ok_or_else(|| format!("{} is not in the list any more.", r.owner))?;
             let root = mod_content_root(&self.root.join(&r.owner));
             let (from, to) = if r.hide {
-                let plain = as_written(&root, &r.key);
+                let plain = as_known(&root, &r.key, &mut names);
                 let hidden = with_hidden(&plain);
                 (plain, hidden)
             } else {
-                let hidden = as_written(&root, &format!("{}{HIDDEN}", r.key));
+                let hidden = as_known(&root, &format!("{}{HIDDEN}", r.key), &mut names);
                 let plain = without_hidden(&hidden);
                 (hidden, plain)
             };
@@ -410,11 +433,30 @@ pub fn undo_of(change: &Change) -> Vec<Rename> {
     change.files.iter().rev().map(|r| Rename { hide: !r.hide, ..r.clone() }).collect()
 }
 
-pub fn read_log(home: &Path) -> Vec<Change> {
+/// What was done, and what was undone and can be done again: the last of each is the next.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Log {
+    pub done: Vec<Change>,
+    #[serde(default)]
+    pub undone: Vec<Change>,
+}
+
+pub fn read_log(home: &Path) -> Log {
     std::fs::read(home.join(LOG)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-pub fn write_log(home: &Path, log: &[Change]) -> Result<(), String> {
+/// A mod got another name: its changes can still be undone.
+pub fn mod_renamed(home: &Path, from: &str, to: &str) -> Result<(), String> {
+    let mut log = read_log(home);
+    let mut any = false;
+    for r in log.done.iter_mut().chain(&mut log.undone).flat_map(|c| &mut c.files).filter(|r| r.owner == from) {
+        r.owner = to.to_string();
+        any = true;
+    }
+    if any { write_log(home, &log) } else { Ok(()) }
+}
+
+pub fn write_log(home: &Path, log: &Log) -> Result<(), String> {
     let path = home.join(LOG);
     let text = serde_json::to_vec_pretty(log).map_err(|e| e.to_string())?;
     // Whole or not at all: it is what an undo goes by.
@@ -506,12 +548,16 @@ mod tests {
         assert_eq!(who(&index, "meshes/x.nif"), ["A"]);
         assert!(s.0.join("C/meshes/x.nif.hidden").is_file() && !s.0.join("C/meshes/x.nif").exists());
         assert!(index.fights().is_empty());
-        // A hidden one can be chosen as well: it comes back, under the ones that still beat it.
+        assert!(s.0.join("B/meshes/x.nif.hidden").is_file());
+        // The winner has nothing in its way now.
+        assert!(index.choose("meshes/x.nif", &of(&index, "meshes/x.nif", "A")).unwrap().is_empty());
+        // A hidden one can be chosen as well: it comes back, and the one in use goes.
         let plan = index.choose("meshes/x.nif", &of(&index, "meshes/x.nif", "B")).unwrap();
-        assert_eq!(plan, [Rename { owner: "B".into(), key: "meshes/x.nif".into(), hide: false }]);
+        let rename = |owner: &str, hide: bool| Rename { owner: owner.into(), key: "meshes/x.nif".into(), hide };
+        assert_eq!(plan, [rename("A", true), rename("B", false)]);
         let change = Change { when: String::new(), what: String::new(), files: plan };
         index.apply(&change.files).unwrap();
-        assert_eq!(who(&index, "meshes/x.nif"), ["B", "A"]);
+        assert_eq!(who(&index, "meshes/x.nif"), ["B"]);
         index.apply(&undo_of(&change)).unwrap();
         assert_eq!(who(&index, "meshes/x.nif"), ["A"]);
     }
@@ -536,6 +582,18 @@ mod tests {
         let (renames, n) = index.wins_all(&fights, 0, Some(2));
         assert_eq!((n, renames.len(), renames[0].owner.as_str()), (1, 1, "C"));
         assert_eq!(index.wins_all(&fights, 1, None).1, 0);
+    }
+
+    #[test]
+    fn all_that_is_hidden_can_be_brought_back() {
+        let (_s, mut index) = made("back", &[("A", true, &[("meshes/1.nif.hidden", "a"), ("meshes/2.nif.hidden", "a"), ("meshes/2.nif", "new")]), ("B", true, &[("meshes/1.nif.hidden", "b")])]);
+        // The one A has in use as well stays hidden.
+        assert_eq!(index.hidden_by_mod(), BTreeMap::from([(0, 1), (1, 1)]));
+        assert_eq!(index.bring_back(Some(1)).len(), 1);
+        let all = index.bring_back(None);
+        index.apply(&all).unwrap();
+        assert_eq!(who(&index, "meshes/1.nif"), ["B", "A"]);
+        assert!(index.hidden_by_mod().is_empty());
     }
 
     #[test]
@@ -572,9 +630,12 @@ mod tests {
     #[test]
     fn the_log_and_the_kept_ones_read_back() {
         let (s, _) = made("log", &[("A", true, &[("meshes/1.nif", "a")])]);
-        let log = vec![Change { when: "now".into(), what: "A wins".into(), files: vec![Rename { owner: "A".into(), key: "k".into(), hide: true }] }];
+        let change = |owner: &str| Change { when: "now".into(), what: "A wins".into(), files: vec![Rename { owner: owner.into(), key: "k".into(), hide: true }] };
+        let log = Log { done: vec![change("A")], undone: vec![change("B"), change("A")] };
         write_log(&s.0, &log).unwrap();
         assert_eq!(read_log(&s.0), log);
+        mod_renamed(&s.0, "A", "A better name").unwrap();
+        assert_eq!(read_log(&s.0), Log { done: vec![change("A better name")], undone: vec![change("B"), change("A better name")] });
         let kept = HashSet::from([1, u64::MAX]);
         write_kept(&s.0, &kept).unwrap();
         assert_eq!(read_kept(&s.0), kept);
