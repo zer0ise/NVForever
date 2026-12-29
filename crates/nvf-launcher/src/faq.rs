@@ -52,6 +52,7 @@ const TOPICS: &[Topic] = &[
             ("The Downloads folder is huge. Can I empty it?", "Yes. Delete all, in the Downloads tab. Your mods stay, but you'd have to download an archive again to reinstall it."),
             ("What is a profile?", "A mod list and a load order with a name. Keep one for each playthrough and switch at the top of the page. All profiles share the same mods folder."),
             ("Can I keep or share my game settings?", "Yes. On the Settings page, Presets saves them all under a name, and shows what a preset would change before you use one. Open the folder has the files to send to someone else."),
+            ("Can I get back something I deleted?", "Yes, if you chose Move to Recycle Bin: restore it from there. Delete for good skips the bin and frees the space at once, so it can't be brought back."),
             ("What does the star after Mods mean?", "Something isn't saved yet."),
         ],
     ),

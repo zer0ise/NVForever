@@ -2,6 +2,7 @@
 //! separator's colour, which folder of an archive to install, files another mod already has, and
 //! how far an install is. The page behind waits, so nothing moves under the question.
 
+use super::deleting::delete_buttons;
 use super::*;
 
 /// A box over the page with `title` as its heading. True when Escape was pressed.
@@ -205,23 +206,30 @@ impl App {
         let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
         let gone = self.mod_missing.contains(&name.to_ascii_lowercase());
         let separator = self.mod_rows[index].separator;
-        let (title, what, yes) = if many {
-            (format!("Remove {} mods?", self.mod_selected.len()), format!("Their folders go to {BIN}."), "Remove")
+        // Whether there are files to go, and so a choice of how.
+        let files = many || !(separator || gone);
+        let (title, what) = if many {
+            (format!("Delete {} mods?", self.mod_selected.len()), "Their folders go, with everything in them.".to_string())
         } else if separator {
-            ("Remove this separator?".to_string(), format!("{name}. The mods under it stay."), "Remove")
+            ("Remove this separator?".to_string(), format!("{name}. The mods under it stay."))
         } else if gone {
-            ("Remove from the list?".to_string(), format!("{name}. Its folder is already gone."), "Remove")
+            ("Remove from the list?".to_string(), format!("{name}. Its folder is already gone."))
         } else {
-            ("Remove this mod?".to_string(), format!("{name}. Its folder goes to {BIN}."), "Remove")
+            ("Delete this mod?".to_string(), format!("{name}. Its folder goes, with everything in it."))
         };
-        let mut answer = (false, false);
+        let mut answer = (None, false);
         let escape = ask_box(ctx, "box-remove", &title, 420.0, |ui| {
             ui.add(egui::Label::new(what).wrap());
             self.box_error_line(ui);
-            answer = buttons(ui, yes, "Cancel");
+            answer = if files {
+                delete_buttons(ui)
+            } else {
+                let (yes, no) = buttons(ui, "Remove", "Cancel");
+                (yes.then_some(How::Bin), no)
+            };
         });
-        if answer.0 {
-            self.box_act(|app| if many { app.remove_selected_mods() } else { app.recycle_mod_at(index) });
+        if let Some(how) = answer.0 {
+            self.box_act(|app| if many { app.remove_selected_mods(how) } else { app.recycle_mod_at(index, how) });
         } else if answer.1 || escape {
             self.mod_recycle = None;
         }
@@ -230,15 +238,15 @@ impl App {
     /// The Profile tab's Delete.
     fn profile_box(&mut self, ctx: &egui::Context) {
         let name = self.profile_pick.clone().unwrap_or_default();
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-profile", "Delete this profile?", 420.0, |ui| {
-            ui.add(egui::Label::new(format!("{name}. Its mod list and load order are deleted for good. The mods stay.")).wrap());
+        let mut answer = (None, false);
+        let escape = ask_box(ctx, "box-profile", "Delete this profile?", 460.0, |ui| {
+            ui.add(egui::Label::new(format!("{name}. Its mod list and load order go. The mods stay.")).wrap());
             self.box_error_line(ui);
-            answer = buttons(ui, "Delete", "Cancel");
+            answer = delete_buttons(ui);
         });
-        if answer.0 {
+        if let Some(how) = answer.0 {
             // What went wrong keeps the box open.
-            let done = self.box_act(Self::delete_picked_profile);
+            let done = self.box_act(|app| app.delete_picked_profile(how));
             self.profile_delete_ask = !done;
         } else if answer.1 || escape {
             self.profile_delete_ask = false;
@@ -249,14 +257,14 @@ impl App {
     fn download_box(&mut self, ctx: &egui::Context) {
         let Some(name) = self.library_remove.clone() else { return };
         let Some(dir) = self.home.as_ref().map(|h| h.root.join(DOWNLOADS)) else { return };
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-download", "Remove this archive?", 420.0, |ui| {
-            ui.add(egui::Label::new(format!("{name}. It is deleted for good. Mods made from it stay.")).wrap());
+        let mut answer = (None, false);
+        let escape = ask_box(ctx, "box-download", "Delete this archive?", 460.0, |ui| {
+            ui.add(egui::Label::new(format!("{name}. Mods made from it stay.")).wrap());
             self.box_error_line(ui);
-            answer = buttons(ui, "Remove", "Cancel");
+            answer = delete_buttons(ui);
         });
-        if answer.0 {
-            if self.box_act(|app| app.remove_download(&dir, &name)) {
+        if let Some(how) = answer.0 {
+            if self.box_act(|app| app.remove_download(&dir, &name, how)) {
                 self.library_remove = None;
             }
         } else if answer.1 || escape {
@@ -269,15 +277,15 @@ impl App {
         let files = self.downloads_list.clone().unwrap_or_default();
         let size: u64 = files.iter().map(|(_, size)| size).sum();
         let title = if files.len() == 1 { "Delete the archive?".to_string() } else { format!("Delete all {} archives?", files.len()) };
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-downloads", &title, 420.0, |ui| {
-            ui.add(egui::Label::new(format!("Frees {}. They are deleted for good. Mods made from them stay.", byte_size(size))).wrap());
-            answer = buttons(ui, "Delete all", "Cancel");
+        let mut answer = (None, false);
+        let escape = ask_box(ctx, "box-downloads", &title, 460.0, |ui| {
+            ui.add(egui::Label::new(format!("{} in all. Mods made from them stay. In {BIN} they keep taking up space until you empty it.", byte_size(size))).wrap());
+            answer = delete_buttons(ui);
         });
-        if answer.0 {
-            self.remove_downloads();
+        if let Some(how) = answer.0 {
+            self.remove_downloads(how);
         }
-        if answer.0 || answer.1 || escape {
+        if answer.0.is_some() || answer.1 || escape {
             self.downloads_ask = false;
         }
     }
@@ -289,16 +297,21 @@ impl App {
         let (title, what, yes) = if restore {
             ("Restore this save's backup?", format!("{name}. Your backup takes its place, and the save as it is now goes to {BIN}."), "Restore")
         } else {
-            ("Delete this save?", format!("{name}. It goes to {BIN}, with its backups."), "Delete")
+            ("Delete this save?", format!("{name}. Its backups go with it."), "")
         };
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-save", title, 420.0, |ui| {
+        let mut answer = (None, false);
+        let escape = ask_box(ctx, "box-save", title, 460.0, |ui| {
             ui.add(egui::Label::new(what).wrap());
             self.box_error_line(ui);
-            answer = buttons(ui, yes, "Cancel");
+            answer = if restore {
+                let (yes, no) = buttons(ui, yes, "Cancel");
+                (yes.then_some(How::Bin), no)
+            } else {
+                delete_buttons(ui)
+            };
         });
-        if answer.0 {
-            if self.box_act(|app| if restore { app.restore_save(&path) } else { app.delete_save(&path) }) {
+        if let Some(how) = answer.0 {
+            if self.box_act(|app| if restore { app.restore_save(&path) } else { app.delete_save(&path, how) }) {
                 self.save_ask = None;
             }
         } else if answer.1 || escape {

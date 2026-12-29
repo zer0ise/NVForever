@@ -3,6 +3,7 @@
 
 use crate::modlist::LogKind;
 use columns::ModCol;
+use deleting::How;
 use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
 use crate::channel::{self as chan, shown_version, Channel};
@@ -22,6 +23,7 @@ mod cleaner;
 mod columns;
 mod compact;
 mod conflicts;
+mod deleting;
 mod log_tab;
 mod mods_warning;
 mod nexus_ui;
@@ -5642,7 +5644,7 @@ impl App {
                     if ui.add_enabled(!self.running(), theme::button(theme::Kind::Regular, "Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").clicked() {
                         act = Some(name.clone());
                     }
-                    if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Remove…")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
+                    if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Delete…")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
                         self.library_remove = Some(name.clone());
                     }
                 });
@@ -5655,14 +5657,14 @@ impl App {
     }
 
     /// Deletes every kept archive, after its box asked. One still being copied in is left.
-    fn remove_downloads(&mut self) {
+    fn remove_downloads(&mut self, how: How) {
         let Some(home) = self.home.clone() else { return };
         let dir = home.root.join(DOWNLOADS);
         let (mut gone, mut size, mut left) = (0, 0, Vec::new());
         for (name, bytes) in download_files(&dir) {
             let path = dir.join(&name);
             let busy = self.keep_jobs.iter().any(|job| job.dest == path);
-            if busy || guard_write(&path, self.game().as_ref()).is_err() || std::fs::remove_file(&path).is_err() {
+            if busy || guard_write(&path, self.game().as_ref()).is_err() || deleting::take_away(&[path], how).is_err() {
                 left.push(name);
             } else {
                 gone += 1;
@@ -5670,12 +5672,13 @@ impl App {
             }
         }
         self.downloads_list = None;
-        self.log_mod(&format!("deleted {gone} archives from downloads ({})", byte_size(size)));
-        self.message = Some(if left.is_empty() { (format!("Deleted {gone} archives, {}. The mods stay.", byte_size(size)), false) } else { (format!("Deleted {gone} archives. Still there: {}.", left.join(", ")), true) });
+        let said = how.said(&format!("{gone} archives, {},", byte_size(size))).replace(",.", ".");
+        self.log_mod(&said);
+        self.message = Some(if left.is_empty() { (format!("{said} The mods stay."), false) } else { (format!("{said} Still there: {}.", left.join(", ")), true) });
     }
 
     /// Deletes one kept archive, after its box asked. Mods made from it are not touched.
-    fn remove_download(&mut self, dir: &Path, name: &str) {
+    fn remove_download(&mut self, dir: &Path, name: &str, how: How) {
         let path = dir.join(name);
         if self.keep_jobs.iter().any(|job| job.dest == path) {
             self.message = Some((format!("{name} is still being copied into Downloads; remove it when the copy ends."), true));
@@ -5685,13 +5688,14 @@ impl App {
             self.message = Some((format!("{}: the launcher does not delete there.", path.display()), true));
             return;
         }
-        match std::fs::remove_file(&path) {
+        match deleting::take_away(std::slice::from_ref(&path), how) {
             Ok(()) => {
                 self.library_remove = None;
                 self.downloads_list = None;
-                self.message = Some((format!("Removed {name} from Downloads. Mods made from it stay."), false));
+                self.log_mod(&how.said(name));
+                self.message = Some((format!("{} Mods made from it stay.", how.said(name)), false));
             }
-            Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
+            Err(e) => self.message = Some((e, true)),
         }
     }
 
@@ -7772,7 +7776,7 @@ impl App {
             *act = Some(ModAct::Rename(index));
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Remove mod…")).clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Delete mod…")).clicked() {
             *act = Some(ModAct::Recycle(index));
             ui.close();
         }
@@ -8093,7 +8097,7 @@ impl App {
         }
     }
 
-    fn recycle_mod_at(&mut self, index: usize) {
+    fn recycle_mod_at(&mut self, index: usize, how: How) {
         let Some(row) = self.mod_rows.get(index) else { return };
         if row.separator {
             let name = row.name.clone();
@@ -8134,8 +8138,9 @@ impl App {
         }
         // The system's bin first, where the player can restore it; the launcher's own recycle
         // folder when the bin refuses (no Trash on that drive, a policy), never a deletion.
-        let moved = match Self::trash_mod(&home.mods(), &name) {
-            Ok(()) => Ok(format!("Moved {name} to {BIN}.")),
+        let moved = match Self::trash_mod(&home.mods(), &name, how) {
+            Ok(()) => Ok(how.said(&name)),
+            Err(e) if how == How::ForGood => Err(e),
             Err(bin) => Self::move_mod_aside(&home.mods(), &recycle, &name).map(|dest| format!("Could not move {name} to {BIN} ({bin}). Moved it to {} instead.", dest.display())),
         };
         match moved {
@@ -8152,7 +8157,7 @@ impl App {
                 self.forget_mod_plugins(&name);
                 self.refresh_plugin_notes();
                 self.mod_selected.remove(&name);
-                self.log_mod(&format!("removed {name}"));
+                self.log_mod(&said);
                 self.message = Some((said, false));
             }
             Err(e) => self.message = Some((e, true)),
@@ -8333,7 +8338,7 @@ impl App {
         }
     }
 
-    fn delete_picked_profile(&mut self) {
+    fn delete_picked_profile(&mut self, how: How) {
         let Some(dir) = self.picked_profile_dir() else {
             self.profile_delete_ask = false;
             self.message = Some(("Choose a profile.".into(), true));
@@ -8345,12 +8350,12 @@ impl App {
             self.message = Some(("That profile is only read. It was not deleted.".into(), true));
             return;
         }
-        match Self::remove_profile_dir(&dir) {
+        match Self::remove_profile_dir(&dir, how) {
             Ok(()) => {
                 let parent = home.root.join("profiles");
                self.profile_choices = Self::profile_folders(&parent);
                 self.profile_pick = None;
-                self.message = Some(("Deleted that profile. Mod folders were left.".into(), false));
+                self.message = Some((format!("{} Mod folders were left.", how.said("that profile")), false));
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -9002,11 +9007,11 @@ impl App {
         self.recompute_clashes();
     }
 
-    fn remove_selected_mods(&mut self) {
+    fn remove_selected_mods(&mut self, how: How) {
         let names = self.mod_selected.selected.clone();
         let indexes: Vec<usize> = self.mod_rows.iter().enumerate().filter(|(_, r)| names.contains(&r.name)).map(|(i, _)| i).collect();
         for index in indexes.into_iter().rev() {
-            self.recycle_mod_at(index);
+            self.recycle_mod_at(index, how);
         }
         self.mod_selected.clear();
         self.mod_recycle = None;
@@ -9419,14 +9424,14 @@ impl App {
         self.find_newest_save();
     }
 
-    /// Moves a save to the system's bin, with the backups beside it.
-    fn delete_save(&mut self, path: &Path) {
+    /// Takes a save away, with the backups beside it.
+    fn delete_save(&mut self, path: &Path, how: How) {
         let done = guard_write(path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| {
             let game_own = path.with_extension("nvfsave.bak");
             let all: Vec<PathBuf> = [path.to_path_buf(), game_own, save_backup(path)].into_iter().filter(|p| p.is_file()).collect();
-            trash::delete_all(&all).map_err(|e| format!("Could not move it to {BIN}: {e}"))
+            deleting::take_away(&all, how)
         });
-        self.after_save_act(path, done, "in the bin");
+        self.after_save_act(path, done, if how == How::Bin { "in the bin" } else { "deleted for good" });
     }
 
     /// Puts a save's backup back. The save it replaces goes to the system's bin.
@@ -9742,12 +9747,12 @@ impl App {
     }
 
     /// Removes a profile folder. A link is not followed.
-    fn remove_profile_dir(dir: &Path) -> Result<(), String> {
+    fn remove_profile_dir(dir: &Path, how: How) -> Result<(), String> {
         let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if meta.file_type().is_symlink() {
             return Err("That profile is a link. It was not deleted.".into());
         }
-        std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+        deleting::take_away(&[dir.to_path_buf()], how)
     }
 
     /// Renames a mod folder inside `mods`. A link outside that folder is left alone.
@@ -9766,13 +9771,13 @@ impl App {
         std::fs::rename(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))
     }
 
-    /// Moves a mod folder to the system's bin ([`BIN`]): the Recycle Bin on Windows, the
-    /// freedesktop Trash on Linux, where the player can restore it.
-    fn trash_mod(mods: &Path, name: &str) -> Result<(), String> {
+    /// Takes a mod folder away: to the system's bin ([`BIN`]), where the player can restore it, or
+    /// for good.
+    fn trash_mod(mods: &Path, name: &str, how: How) -> Result<(), String> {
         let name = Self::one_name(name)?;
         let src = mods.join(&name);
         Self::mod_dir_is_inside(&src, mods)?;
-        trash::delete(&src).map_err(|e| e.to_string())
+        deleting::take_away(&[src], how)
     }
 
     /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
@@ -11939,8 +11944,8 @@ mod tests {
         assert!(!super::App::profile_is_under(&profiles, &profiles));
         assert!(super::App::one_name("a/b").is_err());
         let mods = root.join("mods");
-        assert!(super::App::trash_mod(&mods, "a/b").is_err());
-        assert!(super::App::trash_mod(&mods, "..").is_err());
+        assert!(super::App::trash_mod(&mods, "a/b", super::How::Bin).is_err());
+        assert!(super::App::trash_mod(&mods, "..", super::How::Bin).is_err());
         let recycle = root.join("recycle");
         std::fs::create_dir_all(mods.join("Bag")).unwrap();
         std::fs::write(mods.join("Bag").join("a.txt"), "x").unwrap();
@@ -11958,12 +11963,12 @@ mod tests {
             assert!(super::App::move_mod_aside(&mods, &recycle, "Linked").is_err());
             assert!(mods.join("Linked").exists());
             // Refused before the bin is asked (the tests never write to the system's bin).
-            assert!(super::App::trash_mod(&mods, "Linked").is_err());
+            assert!(super::App::trash_mod(&mods, "Linked", super::How::Bin).is_err());
             assert!(mods.join("Linked").exists());
             std::os::unix::fs::symlink(&saved, profiles.join("LinkedProfile")).unwrap();
-            assert!(super::App::remove_profile_dir(&profiles.join("LinkedProfile")).is_err());
+            assert!(super::App::remove_profile_dir(&profiles.join("LinkedProfile"), super::How::ForGood).is_err());
         }
-        super::App::remove_profile_dir(&copy).unwrap();
+        super::App::remove_profile_dir(&copy, super::How::ForGood).unwrap();
         assert!(!copy.exists());
         assert!(saved.join("notes.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);

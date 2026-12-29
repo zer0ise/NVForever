@@ -3,6 +3,7 @@
 //! is kept as a preset too.
 
 use super::ask_boxes::{ask_box, buttons, small, text_line};
+use super::deleting::{delete_buttons, take_away};
 use super::*;
 use crate::settings_presets as presets;
 
@@ -259,17 +260,17 @@ impl App {
     }
 
     fn delete_preset_box(&mut self, ctx: &egui::Context, name: &str, path: &Path) {
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-preset-delete", "Delete this preset?", 420.0, |ui| {
-            ui.add(egui::Label::new(format!("{name}. It goes to {BIN}. Your settings stay as they are.")).wrap());
+        let mut answer = (None, false);
+        let escape = ask_box(ctx, "box-preset-delete", "Delete this preset?", 460.0, |ui| {
+            ui.add(egui::Label::new(format!("{name}. Your settings stay as they are.")).wrap());
             self.box_error_line(ui);
-            answer = buttons(ui, "Delete", "Cancel");
+            answer = delete_buttons(ui);
         });
-        if answer.0 {
-            match guard_write(path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| trash::delete(path).map_err(|e| e.to_string())) {
+        if let Some(how) = answer.0 {
+            match guard_write(path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| take_away(&[path.to_path_buf()], how)) {
                 Ok(()) => {
                     self.preset_ask = None;
-                    self.message = Some((format!("Deleted the preset {name}."), false));
+                    self.message = Some((how.said(&format!("the preset {name}")), false));
                 }
                 Err(e) => self.box_error = Some(e),
             }
