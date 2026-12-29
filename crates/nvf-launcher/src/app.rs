@@ -827,6 +827,8 @@ const TOOLS: &str = "tools.txt";
 const TOOL_ACKS: &str = "tools-ack.txt";
 /// The Downloads tab's archives, in the launcher home: a copy of each installed archive.
 const DOWNLOADS: &str = "downloads";
+/// The project's Discord, by the invite in README.md.
+const DISCORD: &str = "https://discord.gg/AGVJQRSUrH";
 /// The side file of the home list's locked mods, beside `mod-order.txt`.
 const HOME_LOCKS: &str = "mod-locks.txt";
 
@@ -5081,8 +5083,8 @@ impl App {
             ui.label(crate::builtin::title("Links"));
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
-                for (name, page, tip) in [("Report a bug", "/issues/new/choose", "Opens the bug forms on NVForever's GitHub page. You need a GitHub account."), ("Readme", "/blob/main/README.md", "Opens NVForever's readme on GitHub.")] {
-                    let url = format!("{REPO}{page}");
+                for (name, page, tip) in [("Report a bug", "/issues/new/choose", "Opens the bug forms on NVForever's GitHub page. You need a GitHub account."), ("Readme", "/blob/main/README.md", "Opens NVForever's readme on GitHub."), ("Discord", DISCORD, "Opens an invite to NVForever's Discord: chat, questions and playtesting.")] {
+                    let url = if page.starts_with('/') { format!("{REPO}{page}") } else { page.to_string() };
                     if ui.add(theme::button(theme::Kind::Regular, name)).on_hover_text(format!("{tip}\n{url}")).clicked() {
                         launch::open_url(&url);
                     }
@@ -11157,6 +11159,12 @@ mod tests {
 
     /// A list row off screen counts as one widget, as a drawn one does: the rows after it keep
     /// their ids while the list scrolls, so a drag or an open menu is not lost.
+    /// The Resources tab opens the invite the readme gives.
+    #[test]
+    fn the_discord_invite_is_the_readmes() {
+        assert!(include_str!("../../../README.md").contains(super::DISCORD));
+    }
+
     #[test]
     fn a_row_off_screen_leaves_the_ids_of_the_next_rows_alone() {
         let id_after = |skip: bool| {
