@@ -144,6 +144,8 @@ enum Sure {
     Wins { who: String, files: Vec<Rename>, fights: usize },
     UndoAll,
     RedoAll,
+    /// The only copy the game has of this file.
+    Hide { key: String, copy: Copy },
     /// What is hidden, by mod: which to bring back.
     Hidden,
 }
@@ -654,6 +656,18 @@ impl App {
                                 *act = Some(Act::Use(*copy));
                             }
                         }
+                        // One in an archive can't be hidden by itself.
+                        if let (Some(i), At::Loose | At::Hidden) = (copy.owner, copy.at) {
+                            let hide = copy.at == At::Loose;
+                            let (text, tip) = if hide { ("Hide", "The game passes over this copy. It isn't deleted, and you can bring it back here, or with Undo.") } else { ("Bring back", "The game sees this copy again. Your mod order decides whether it wins.") };
+                            if ui.add_enabled(!running, theme::button(theme::Kind::Regular, text)).on_hover_text(tip).on_disabled_hover_text("The game is running. Close it first.").clicked() {
+                                if hide && c.index().put_away(&key, i, true).1 {
+                                    c.sure = Some(Sure::Hide { key: key.clone(), copy: *copy });
+                                } else {
+                                    *act = Some(Act::Away(*copy, hide));
+                                }
+                            }
+                        }
                         ui.add(egui::Label::new(small(words)).truncate());
                     });
                 });
@@ -684,6 +698,7 @@ impl App {
             Sure::Wins { who, files, fights } => (format!("{who} wins all {fights}?"), format!("The game uses its copies from now on. {} of other mods are hidden, not deleted, and Undo brings them back.", many(files.iter().filter(|f| f.hide).count(), "file")), "Do it"),
             Sure::UndoAll => ("Undo everything?".to_string(), format!("Takes back {}, {} in all. Redo all does it again.", many(c.log.done.len(), "change"), files(&c.log.done)), "Undo all"),
             Sure::RedoAll => ("Redo everything?".to_string(), format!("Does {} again, {} in all.", many(c.log.undone.len(), "change"), files(&c.log.undone)), "Redo all"),
+            Sure::Hide { key, .. } => ("Hide the only one?".to_string(), format!("Nothing else has {}. The game will show nothing there, or a red mark, until you bring it back.", split(key).1), "Hide it"),
             Sure::Hidden => return,
         };
         let mut answer = (false, false);
@@ -695,6 +710,7 @@ impl App {
             *act = Some(match sure {
                 Sure::Wins { who, files, .. } => Act::Many(format!("{who} wins all"), files),
                 Sure::RedoAll => Act::RedoAll,
+                Sure::Hide { copy, .. } => Act::Away(copy, true),
                 Sure::UndoAll | Sure::Hidden => Act::UndoAll,
             });
         }
@@ -763,6 +779,14 @@ impl App {
                 let n = files.len();
                 let what = who.map_or("Brought back every hidden file".to_string(), |i| format!("Brought back what {} had hidden", columns::short_name(&c.index().mods[i].0)));
                 self.compare_change(c, &home, &what, files).map(|_| format!("{what}: {}.", many(n, "file")))
+            }
+            Act::Away(copy, hide) => {
+                let (Some(key), Some(i)) = (c.at.clone(), copy.owner) else { return };
+                let files = c.index().put_away(&key, i, hide).0;
+                let n = files.len();
+                let (who, file) = (columns::short_name(&c.index().mods[i].0).to_string(), split(&key).1);
+                let what = if hide { format!("{who}'s {file} is hidden") } else { format!("{who}'s {file} is back") };
+                self.compare_change(c, &home, &what, files).map(|_| if n > 1 { format!("{what}, with {}.", many(n - 1, "map")) } else { format!("{what}.") })
             }
             Act::Undo => self.compare_steps(c, &home, true, 1),
             Act::Redo => self.compare_steps(c, &home, false, 1),
@@ -903,6 +927,8 @@ enum Act {
     Keep,
     Use(Copy),
     Many(String, Vec<Rename>),
+    /// Hides this copy (true), or brings it back.
+    Away(Copy, bool),
     /// Brings back what one mod has hidden, or every one.
     Back(Option<usize>),
     Undo,

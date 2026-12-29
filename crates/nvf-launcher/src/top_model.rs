@@ -335,6 +335,16 @@ impl Index {
         Ok(out)
     }
 
+    /// The renames that hide one mod's copy of `key`, or bring it back, with its maps. A map that
+    /// nothing else has stays. The second is true when the game is left without `key`.
+    pub fn put_away(&self, key: &str, i: usize, hide: bool) -> (Vec<Rename>, bool) {
+        let from = if hide { &self.loose } else { &self.hidden };
+        let other = if hide { &self.hidden } else { &self.loose };
+        let keys = self.group(key).into_iter().filter(|k| self.has(from, k, i) && !self.has(other, k, i));
+        let files = keys.filter(|k| k == key || !hide || self.supplied(k, &[i])).map(|k| Rename { owner: self.mods[i].0.clone(), key: k, hide }).collect();
+        (files, hide && !self.using(key).is_empty() && !self.supplied(key, &[i]))
+    }
+
     /// The renames that make mod `winner` win every one of `fights` it is in, or only those that
     /// mod `against` wins now; and how many fights that is.
     pub fn wins_all(&self, fights: &[Fight], winner: usize, against: Option<usize>) -> (Vec<Rename>, usize) {
@@ -582,6 +592,22 @@ mod tests {
         let (renames, n) = index.wins_all(&fights, 0, Some(2));
         assert_eq!((n, renames.len(), renames[0].owner.as_str()), (1, 1, "C"));
         assert_eq!(index.wins_all(&fights, 1, None).1, 0);
+    }
+
+    #[test]
+    fn one_copy_can_be_hidden_and_brought_back() {
+        let a: &[(&str, &str)] = &[("textures/w.dds", "a"), ("textures/w_n.dds", "an")];
+        let b: &[(&str, &str)] = &[("textures/w.dds", "b"), ("textures/w_n.dds", "bn"), ("textures/w_g.dds", "bg")];
+        let (_s, mut index) = made("away", &[("A", true, a), ("B", true, b)]);
+        let (files, gone) = index.put_away("textures/w.dds", 1, true);
+        assert_eq!((files.len(), gone), (2, false));
+        index.apply(&files).unwrap();
+        assert_eq!(who(&index, "textures/w.dds"), ["A"]);
+        // The last one there is: the game would have none.
+        assert!(index.put_away("textures/w.dds", 0, true).1);
+        let (files, gone) = index.put_away("textures/w.dds", 1, false);
+        index.apply(&files).unwrap();
+        assert_eq!((who(&index, "textures/w.dds").len(), gone), (2, false));
     }
 
     #[test]

@@ -260,6 +260,7 @@ const TOPICS: &[Topic] = &[
             ("What is Top Model?", "It shows two mods' models or textures side by side, so you can pick the one that looks better."),
             ("How do I open it?", "The button in the Conflicts tab, or Tools, Top Model. Right-click a conflict and choose Resolve to see only that one."),
             ("How do I pick one?", "Make it win, under either picture, makes that copy win for good, whatever your mod order is. Keep this one, or Enter, leaves things as they are and goes to the next. The arrow keys go up and down the list."),
+            ("Can I hide just one thing?", "Yes. Find it under Conflicts or Everything, and press Hide under its picture. The next mod's copy is used then, or the game's own. If there is no other, you're asked first. Bring back is in the same place."),
             ("What happens to the other copy?", "It gets .hidden after its name, and the game passes over it. Nothing is deleted. Undo and Undo all bring it back, also weeks later, and Redo hides it again."),
             ("Why is Undo grey when files are hidden?", "Undo knows what was done here. For anything hidden another way, press Hidden files: it lists every hidden model and texture by mod, and brings back one mod's or all of them."),
             ("Can one mod win everything?", "Yes. Pick it in the list of mods at the top. Its button makes it win all, and the ones beside it let another mod win over it."),
