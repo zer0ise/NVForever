@@ -184,31 +184,51 @@ impl App {
                 mod_cell(ui, name_w, |ui| title(ui, "Mod", "Search matches a mod's name, type, tags and note."));
                 for &col in &shown {
                     edges.push(ui.cursor().left() - MOD_COL_GAP / 2.0);
-                    mod_cell(ui, self.columns.width(col), |ui| title(ui, col.title(), col.about().4));
+                    mid_cell(ui, self.columns.width(col), |ui| title(ui, col.title(), col.about().4));
                 }
             });
         });
         let rect = head.response.rect;
         let resp = ui.interact(rect, ui.scope_id().with("mod-heading"), Sense::click());
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.mod_columns_menu(ui));
+        // Down to where the rows' own lines begin.
+        let tall = egui::Rangef::new(rect.top(), rect.bottom() + ui.spacing().item_spacing.y);
         for (at, &x) in edges.iter().enumerate() {
+            ui.painter().vline(x, tall, faint());
             let grab = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, rect.y_range());
             let edge = ui.interact(grab, ui.scope_id().with(("mod-edge", at)), Sense::click_and_drag()).on_hover_text_at_pointer("Drag to resize. Double-click to fit.");
             if edge.hovered() || edge.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, theme::p().gold));
             }
-            if edge.dragged() {
-                self.columns.drag(at, edge.drag_delta().x, name_w);
+            if edge.drag_started() {
+                self.col_drag = ui.input(|i| i.pointer.press_origin()).map(|p| (at, p.x, name_w, self.columns.clone()));
             }
             if edge.double_clicked() {
                 // The column the edge ends; the name has what is left, so its edge fits the next.
                 self.fit_mod_col(ui, shown[at.saturating_sub(1)]);
             }
-            self.save_columns |= edge.drag_stopped();
         }
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::p().line));
         edges
+    }
+
+    /// Follows an edge being dragged. Before the table is laid out, so its heading and its rows
+    /// have the same widths in every frame; from where the drag began and in whole points, so
+    /// the edge stays under the pointer and the text does not shiver.
+    pub(super) fn drag_mod_edge(&mut self, ui: &egui::Ui) {
+        let Some((at, from, name, start)) = &self.col_drag else { return };
+        match ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos())) {
+            (true, Some(p)) => {
+                let mut now = start.clone();
+                now.drag(*at, (p.x - from).round(), *name);
+                self.columns = now;
+            }
+            _ => {
+                self.col_drag = None;
+                self.save_columns = true;
+            }
+        }
     }
 
     /// The heading's right-click menu.
@@ -244,11 +264,15 @@ impl App {
     }
 }
 
+fn faint() -> Stroke {
+    Stroke::new(1.0, theme::p().line.gamma_multiply(0.6))
+}
+
 /// Faint lines down a table at its columns' edges.
 pub(super) fn column_lines(ui: &egui::Ui, edges: &[f32]) {
     let clip = ui.clip_rect();
     for &x in edges {
-        ui.painter().vline(x, clip.y_range(), Stroke::new(1.0, theme::p().line.gamma_multiply(0.6)));
+        ui.painter().vline(x, clip.y_range(), faint());
     }
 }
 

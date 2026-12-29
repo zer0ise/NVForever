@@ -377,7 +377,7 @@ impl App {
             || self.separator_at.is_some()
             || self.separator_edit.is_some()
             || self.profile_delete_ask
-            || self.apply_ask
+            || self.list_ask.is_some()
             || self.home_job.is_some()
     }
 

@@ -48,6 +48,8 @@ impl App {
             self.note_box(ctx);
         } else if self.sep_colour_for.is_some() {
             self.colour_box(ctx);
+        } else if self.list_ask.is_some() {
+            self.list_box(ctx);
         } else {
             self.box_error = None;
         }
@@ -208,6 +210,42 @@ impl App {
             self.box_act(|app| if many { app.remove_selected_mods() } else { app.recycle_mod_at(index) });
         } else if answer.1 || escape {
             self.mod_recycle = None;
+        }
+    }
+
+    /// The toolbar's questions.
+    fn list_box(&mut self, ctx: &egui::Context) {
+        use super::toolbar::ListAsk;
+        let Some(ask) = self.list_ask.clone() else { return };
+        let n = self.mod_rows.iter().filter(|r| !r.separator).count();
+        let (title, what, yes) = match &ask {
+            ListAsk::All(true) => (format!("Turn on all {}?", mods(n)), "Their plugins go on with them, as you last had them.".to_string(), "Turn on"),
+            ListAsk::All(false) => (format!("Turn off all {}?", mods(n)), "Their plugins go off with them. The order is kept.".to_string(), "Turn off"),
+            ListAsk::NewMod => ("New empty mod".to_string(), "A folder in the mods folder. It starts off, at the bottom of the list.".to_string(), "Make"),
+            ListAsk::Restore(label) => (format!("Restore the backup of {label}?"), format!("Its mod list and load order come onto the page as a profile named backup {label}. Changes on the page that you have not saved are lost. The mods' files are not touched."), "Restore"),
+        };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-list", &title, 440.0, |ui| {
+            ui.add(egui::Label::new(what).wrap());
+            if ask == ListAsk::NewMod {
+                ui.add_space(6.0);
+                answer.0 = text_line(ui, "box-list-text", &mut self.list_ask_text, "Its name", f32::INFINITY);
+            }
+            self.box_error_line(ui);
+            let pressed = buttons(ui, yes, "Cancel");
+            answer = (answer.0 | pressed.0, pressed.1);
+        });
+        if answer.0 {
+            let done = self.box_act(|app| match &ask {
+                ListAsk::All(on) => app.set_all_mods(*on),
+                ListAsk::NewMod => app.make_empty_mod(),
+                ListAsk::Restore(label) => app.restore_backup(label),
+            });
+            if done {
+                self.list_ask = None;
+            }
+        } else if answer.1 || escape {
+            self.list_ask = None;
         }
     }
 

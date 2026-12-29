@@ -24,6 +24,7 @@ mod parts;
 pub(crate) mod pictures;
 pub(crate) mod scan;
 mod themes;
+mod toolbar;
 pub use parts::default_icon;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -371,6 +372,14 @@ pub struct App {
     /// The mod table's columns, and whether they changed since they were kept.
     columns: columns::Columns,
     save_columns: bool,
+    /// An edge being dragged: which, the pointer's and the name's place when it began, and the
+    /// columns then.
+    col_drag: Option<(usize, f32, f32, columns::Columns)>,
+    /// The same for the plugin list's edge: the pointer's place and Origin's width then.
+    origin_drag: Option<(f32, f32)>,
+    /// The toolbar's open question, and the text typed in it.
+    list_ask: Option<toolbar::ListAsk>,
+    list_ask_text: String,
     /// The width the player gave the plugin list's Origin column.
     plugin_origin_w: Option<f32>,
     /// Loose-file clashes. A lower ticked mod wins.
@@ -453,8 +462,6 @@ pub struct App {
     /// Quit anyway was chosen while an install ran: when, so the window closes once the install
     /// has stopped (an unpack waits at most `QUIT_UNPACK_WAIT`, a copy until its undo is done).
     install_quitting: Option<std::time::Instant>,
-    /// Apply is asking before it writes the lists.
-    apply_ask: bool,
     /// The name typed for a profile. It is saved under the launcher's profiles folder, next to mods.
     profile_name: String,
     /// Profile name, then the folder that holds its mod list and load order.
@@ -1135,6 +1142,10 @@ impl App {
             not_mods_logged: HashSet::new(),
             columns: columns::Columns::default(),
             save_columns: false,
+            col_drag: None,
+            origin_drag: None,
+            list_ask: None,
+            list_ask_text: String::new(),
             plugin_origin_w: None,
             clashes: HashMap::new(),
             plugin_find: String::new(),
@@ -1174,7 +1185,6 @@ impl App {
             keep_note: None,
             install_job: None,
             install_quitting: None,
-            apply_ask: false,
             profile_name: String::new(),
             profile_choices: Vec::new(),
             profile_pick: None,
@@ -3333,6 +3343,16 @@ fn fold_mark(ui: &mut egui::Ui, folded: bool) -> egui::Response {
     resp
 }
 
+/// A fixed-width cell with its one line of small text in the middle.
+fn mid_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let line = ui.fonts_mut(|f| f.row_height(&egui::TextStyle::Small.resolve(ui.style())));
+    ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::top_down(Align::Center), |ui| {
+        ui.set_width(width);
+        ui.add_space(((18.0 - line) / 2.0).max(0.0));
+        add(ui);
+    });
+}
+
 /// One fixed-width cell of the mod table.
 fn mod_cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(Vec2::new(width, 18.0), Layout::left_to_right(Align::Center), |ui| {
@@ -3687,22 +3707,15 @@ impl App {
         });
     }
 
-    fn backup_max_picker(&mut self, ui: &mut egui::Ui) {
-        let files = self.home.as_ref().map(plugin_backups).unwrap_or_default();
-        egui::ComboBox::from_id_salt("plugin-backup-max").selected_text(self.backup_max.to_string()).show_ui(ui, |ui| {
-            for n in BACKUP_MAX {
-                if ui.add(theme::selectable(theme::Kind::Regular,self.backup_max == *n, n.to_string())).clicked() && self.backup_max != *n {
-                    let extra = files.len().saturating_sub(*n as usize);
-                    if *n < self.backup_max && extra > 0 {
-                        self.backup_cut = Some(*n);
-                    } else {
-                        self.set_backup_max(*n);
-                    }
-                }
-            }
-        });
+    /// Keeps at most `n` backups; asks first when that removes some.
+    fn choose_backup_max(&mut self, n: u32) {
+        let extra = self.home.as_ref().map(plugin_backups).unwrap_or_default().len().saturating_sub(n as usize);
+        if n < self.backup_max && extra > 0 {
+            self.backup_cut = Some(n);
+        } else if n != self.backup_max {
+            self.set_backup_max(n);
+        }
     }
-
 
     /// The NVForever.ini card's `[Launcher] Exe` box.
     fn exe_row(&mut self, ui: &mut egui::Ui) {
@@ -4758,19 +4771,11 @@ impl App {
                         self.right_tab = TAB_LIBRARY;
                     }
                 }
-                if self.apply_ask {
-                    if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
-                        self.apply_ask = false;
-                    }
-                    if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Apply")).on_hover_text("Nothing is linked into Data.").clicked() {
-                        self.apply_ask = false;
-                        match self.apply_mods() {
-                            Ok(()) => self.message = Some(("Mod list and load order saved. Nothing was copied into Data.".into(), false)),
-                            Err(e) => self.message = Some((e, true)),
-                        }
-                    }
-                } else if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Apply")).on_hover_text("Saves the mod list and the load order. Does not copy or link files into Data.").clicked() {
-                    self.apply_ask = true;
+                if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Apply")).on_hover_text("Saves the mod list and the load order. Does not copy or link files into Data.").clicked() {
+                    self.message = Some(match self.apply_mods() {
+                        Ok(()) => ("Mod list and load order saved. Nothing was copied into Data.".into(), false),
+                        Err(e) => (e, true),
+                    });
                 }
                 if ui.add_enabled(unsaved, gold_button("Save", unsaved)).on_hover_text("Writes the open profile's mod list and load order. With no profile open, writes the launcher's own lists. Nothing is copied into Data.").clicked() {
                     self.save_open_profile();
@@ -5758,18 +5763,22 @@ impl App {
         }
     }
 
+    fn pick_mod_to_install(&mut self) {
+        if cfg!(windows) {
+            if let Some(path) = pick_file("Install a mod") {
+                self.begin_install(path);
+            }
+        } else {
+            self.ask_path(PathBox::new("Install a mod", PathKind::FileOrFolder, PathFor::InstallMod));
+        }
+    }
+
     fn mods_buttons(&mut self, ui: &mut egui::Ui, h: f32) {
         let running = self.running();
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), Layout::left_to_right(Align::Center), |ui| {
             let hover = if cfg!(windows) { "Pick an archive to install. Dropping a file or a folder on the list works too." } else { "Pick an archive to install in a file dialog, or type its path when the system has none. Dropping a file or a folder on the list works too." };
             if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Install mod…")).on_hover_text(hover).clicked() {
-                if cfg!(windows) {
-                    if let Some(path) = pick_file("Install a mod") {
-                        self.begin_install(path);
-                    }
-                } else {
-                    self.ask_path(PathBox::new("Install a mod", PathKind::FileOrFolder, PathFor::InstallMod));
-                }
+                self.pick_mod_to_install();
             }
             ui.add_enabled(false, theme::button(theme::Kind::Regular, "Add staged mod…")).on_disabled_hover_text("Adds a folder where it is, without copying it. Not built yet.");
             ui.add_enabled(false, theme::button(theme::Kind::Regular, "Catch new files")).on_disabled_hover_text("Turns files a tool left in Data into a mod. Not built yet.");
@@ -5778,18 +5787,11 @@ impl App {
 
     /// The room the name column gets in a table `width` points wide.
     fn mod_name_width(&self, width: f32) -> f32 {
-        (width - MOD_COL_MARGIN * 2.0 - MOD_COL_GRIP - MOD_COL_BOX - 2.0 * MOD_COL_GAP - self.columns.taken()).max(columns::NAME_NARROWEST)
+        (width - MOD_COL_MARGIN * 2.0 - MOD_COL_GRIP - MOD_COL_BOX - 2.0 * MOD_COL_GAP - self.columns.taken()).max(columns::NAME_NARROWEST).floor()
     }
 
     fn mod_column(&mut self, ui: &mut egui::Ui) {
-        let mods_on = self.mod_rows.iter().filter(|r| r.on).count();
-        let mods_all = self.mod_rows.len();
-        ui.horizontal(|ui| {
-            ui.set_min_height(ui.spacing().interact_size.y.max(26.0));
-            ui.label(RichText::new("Mod list").small().color(theme::p().accent_text)).on_hover_text("Right-click a mod. Double-click a separator to rename it.");
-            ui.label(RichText::new(format!("{mods_on} on / {mods_all}")).small().color(theme::p().weak)).on_hover_text("Enabled mods, and every mod in the list.");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.tag_colours_button(ui));
-        });
+        self.list_toolbar(ui);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 140.0).max(80.0);
             let find = ui.add(egui::TextEdit::singleline(&mut self.mod_find).hint_text("Find a mod").desired_width(width));
@@ -5836,6 +5838,7 @@ impl App {
 
     /// The table: its heading, which stays while the rows scroll, and the rows.
     fn mod_table(&mut self, ui: &mut egui::Ui, mod_find: &str, marked: Option<String>) {
+        self.drag_mod_edge(ui);
         // One name width for the header and every row, from the room outside the scroll area:
         // inside it the width follows the last frame's content, so it drifts row to row.
         let name_w = self.mod_name_width(ui.available_width() - ui.spacing().scroll.allocated_width());
@@ -5938,7 +5941,7 @@ impl App {
                                 });
                                 for &col in &shown_cols {
                                     let text = self.mod_col_text(col, i);
-                                    mod_cell(ui, self.columns.width(col), |ui| {
+                                    mid_cell(ui, self.columns.width(col), |ui| {
                                         if text.is_empty() {
                                             return;
                                         }
@@ -6068,7 +6071,6 @@ impl App {
     }
 
     fn plugin_column(&mut self, ui: &mut egui::Ui) {
-        self.backup_row(ui);
         self.ensure_master_checks();
         let folders = self.plugin_folders.clone();
         let checks = self.master_checks.clone();
@@ -6113,6 +6115,14 @@ impl App {
         let sorted = self.plugin_sort != PluginSort::Load;
         let view = plugin_view_order(&origins_now, self.plugin_sort);
         let room = ui.available_width();
+        if let Some((from, width)) = self.origin_drag {
+            match ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos())) {
+                (true, Some(p)) => self.plugin_origin_w = Some((width + from - p.x).round().clamp(48.0, (room * 0.6).max(48.0))),
+                _ => self.origin_drag = None,
+            }
+            // The names wrap at another place.
+            self.plugin_row_h.clear();
+        }
         let origin_w = self.plugin_origin_w.unwrap_or((room * 0.28).clamp(64.0, 200.0)).clamp(48.0, (room * 0.6).max(48.0));
         let mut open_at: Option<Origin> = None;
         let Some(list) = &mut self.mods else {
@@ -6125,8 +6135,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Plugin").small().color(theme::p().weak));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.allocate_ui_with_layout(Vec2::new(origin_w, 18.0), Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_width(origin_w);
+                    mid_cell(ui, origin_w, |ui| {
                         let text = match self.plugin_sort {
                             PluginSort::Load => "Origin",
                             PluginSort::OriginUp => "Origin A–Z",
@@ -6152,10 +6161,8 @@ impl App {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         ui.painter().vline(x, head.y_range(), if held { Stroke::new(2.0, theme::p().gold) } else { Stroke::new(1.0, theme::p().line) });
-        if edge.dragged() {
-            self.plugin_origin_w = Some(origin_w - edge.drag_delta().x);
-            // The names wrap at another place.
-            self.plugin_row_h.clear();
+        if edge.drag_started() {
+            self.origin_drag = ui.input(|i| i.pointer.press_origin()).map(|p| (p.x, origin_w));
         }
         if edge.double_clicked() {
             self.plugin_origin_w = Some((room * 0.28).clamp(64.0, 200.0));
@@ -6268,8 +6275,7 @@ impl App {
                                     lab.rect
                                 }).inner
                             };
-                            ui.allocate_ui_with_layout(Vec2::new(origin_w, 18.0), Layout::left_to_right(Align::Center), |ui| {
-                                ui.set_width(origin_w);
+                            mid_cell(ui, origin_w, |ui| {
                                 let text = origin.map_or_else(|| "—".to_string(), Origin::label);
                                 let shown = if origin.is_some_and(Origin::read) { RichText::new(text).small() } else { RichText::new(text).small().color(theme::p().weak) };
                                 ui.add(egui::Label::new(shown).truncate()).on_hover_text(origin_tip(origin));
@@ -7270,9 +7276,16 @@ impl App {
     }
 
     fn set_mod_on(&mut self, index: usize, on: bool) {
-        let Some(row) = self.mod_rows.get(index) else { return };
+        if self.tick_mod(index, on) {
+            self.recompute_clashes();
+        }
+    }
+
+    /// [`Self::set_mod_on`] with the clashes left to the caller. True when it changed something.
+    fn tick_mod(&mut self, index: usize, on: bool) -> bool {
+        let Some(row) = self.mod_rows.get(index) else { return false };
         if row.separator || row.on == on {
-            return;
+            return false;
         }
         let folder = row.name.clone();
         self.mod_rows[index].on = on;
@@ -7322,7 +7335,7 @@ impl App {
             self.plugin_ticks.insert(folder.clone(), HashSet::new());
         }
         self.mods_dirty = true;
-        self.recompute_clashes();
+        true
     }
 
     fn shared_paths(&self, name: &str) -> String {
@@ -8604,8 +8617,9 @@ impl App {
     fn set_selected_mods(&mut self, on: bool) {
         let indexes: Vec<usize> = self.mod_rows.iter().enumerate().filter(|(_, r)| !r.separator && self.mod_selected.contains(&r.name)).map(|(i, _)| i).collect();
         for index in indexes {
-            self.set_mod_on(index, on);
+            self.tick_mod(index, on);
         }
+        self.recompute_clashes();
     }
 
     fn remove_selected_mods(&mut self) {
@@ -9379,31 +9393,6 @@ impl App {
             }
         }
         (active, order)
-    }
-
-    fn backup_row(&mut self, ui: &mut egui::Ui) {
-        let Some(home) = self.home.clone() else { return };
-        let files = plugin_backups(&home);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Backups").small().color(theme::p().weak)).on_hover_text("The most load-order copies to keep. Not how many exist now.");
-            self.backup_max_picker(ui);
-            let shown = self.backup_pick.clone().unwrap_or_else(|| if files.is_empty() { "no backups".into() } else { "choose a backup".into() });
-            egui::ComboBox::from_id_salt("plugin-backup-which").selected_text(shown).show_ui(ui, |ui| {
-                for path in &files {
-                    let label = backup_label(path);
-                    if ui.add(theme::selectable(theme::Kind::Regular,self.backup_pick.as_deref() == Some(label.as_str()), &label)).clicked() {
-                        self.backup_pick = Some(label);
-                    }
-                }
-            });
-            if ui.add_enabled(self.backup_pick.is_some(), theme::button(theme::Kind::Regular, "Load backup")).on_hover_text("Writes a profile from this backup. Nothing is linked into Data.").clicked() {
-                self.load_dated_backup();
-            }
-            let can_backup = self.mods.is_some() || !self.mod_rows.is_empty();
-            if ui.add_enabled(can_backup, theme::button(theme::Kind::Regular, "Save backup")).on_hover_text("Keeps a dated copy of the mod list and the load order.").clicked() {
-                self.save_dated_backup();
-            }
-        });
     }
 
     fn set_backup_max(&mut self, n: u32) {
