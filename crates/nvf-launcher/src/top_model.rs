@@ -103,9 +103,11 @@ pub fn base(key: &str) -> String {
 /// `key` below `root`, whatever case the disk has it in.
 fn real(root: &Path, key: &str) -> PathBuf {
     let straight = root.join(key);
-    if cfg!(windows) || straight.exists() {
-        return straight;
-    }
+    if cfg!(windows) || straight.exists() { straight } else { as_written(root, key) }
+}
+
+/// `key` below `root` in the letters the disk has: a rename must not change them.
+fn as_written(root: &Path, key: &str) -> PathBuf {
     key.split('/').fold(root.to_path_buf(), |dir, part| {
         let found = std::fs::read_dir(&dir).into_iter().flatten().flatten().find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part));
         found.map_or_else(|| dir.join(part), |e| e.path())
@@ -347,11 +349,16 @@ impl Index {
         let mut ways = Vec::new();
         for r in renames {
             let i = self.mods.iter().position(|(n, _)| *n == r.owner).ok_or_else(|| format!("{} is not in the list any more.", r.owner))?;
-            let (plain, hidden) = (self.path(i, &r.key), self.path(i, &format!("{}{HIDDEN}", r.key)));
-            // Beside the plain name in its own case, when the disk has it that way.
-            let hidden = if r.hide { with_hidden(&plain) } else { hidden };
-            let plain = if r.hide { plain } else { without_hidden(&hidden) };
-            let (from, to) = if r.hide { (plain, hidden) } else { (hidden, plain) };
+            let root = mod_content_root(&self.root.join(&r.owner));
+            let (from, to) = if r.hide {
+                let plain = as_written(&root, &r.key);
+                let hidden = with_hidden(&plain);
+                (plain, hidden)
+            } else {
+                let hidden = as_written(&root, &format!("{}{HIDDEN}", r.key));
+                let plain = without_hidden(&hidden);
+                (hidden, plain)
+            };
             if !from.is_file() {
                 return Err(format!("{} is not there any more. Nothing was changed.", from.display()));
             }
@@ -538,6 +545,20 @@ mod tests {
         let hide = |key: &str| Rename { owner: "A".into(), key: key.into(), hide: true };
         assert!(index.apply(&[hide("meshes/1.nif"), hide("meshes/2.nif")]).is_err());
         assert!(s.0.join("A/meshes/1.nif").is_file());
+    }
+
+    #[test]
+    fn a_rename_keeps_the_letters_of_the_name() {
+        let (s, mut index) = made("letters", &[("A", true, &[("meshes/1.nif", "a")])]);
+        std::fs::create_dir_all(s.0.join("A/meshes/Guns")).unwrap();
+        std::fs::write(s.0.join("A/meshes/Guns/LensN.NIF"), "a").unwrap();
+        index.loose.insert("meshes/guns/lensn.nif".into(), vec![0]);
+        let hide = Rename { owner: "A".into(), key: "meshes/guns/lensn.nif".into(), hide: true };
+        let names = || std::fs::read_dir(s.0.join("A/meshes/Guns")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect::<Vec<_>>();
+        index.apply(std::slice::from_ref(&hide)).unwrap();
+        assert_eq!(names(), ["LensN.NIF.hidden"]);
+        index.apply(&[Rename { hide: false, ..hide }]).unwrap();
+        assert_eq!(names(), ["LensN.NIF"]);
     }
 
     #[test]
