@@ -18,7 +18,7 @@ const TOPICS: &[Topic] = &[
             ("How do I pick several mods?", "Ctrl+click adds one, Shift+click picks a range. Then right-click to turn them all on or off, or to remove them."),
             ("How do I group mods?", "Tools, New separator. Drag a separator and its whole group goes with it. Double-click it to rename it, click its arrow to fold it, and right-click it for a colour."),
             ("How do I keep a mod where it is?", "Right-click, Lock. A locked mod can't be dragged."),
-            ("How do I find a mod?", "Ctrl+F goes to the search box. It looks at names, types, tags and notes. The list beside it shows only some mods, such as those with conflicts, a flag or a certain tag."),
+            ("How do I find a mod?", "Ctrl+F goes to the search box. It looks at names, tags and notes. The list beside it shows only some mods, such as those with conflicts, a flag or a certain tag."),
             ("Where do the tags come from?", "The launcher works them out from the mod's files. Right-click, Tags to use your own instead."),
             ("Which mod is a plugin from?", "Click the plugin. Its mod is marked in the list. The other way round: right-click the mod, Show only its plugins."),
             ("What is Overwrite, at the bottom of the list?", "A folder for loose files that belong to no mod. The game doesn't load them until you make them into a mod. Click the row to see them."),
@@ -49,7 +49,7 @@ const TOPICS: &[Topic] = &[
         ],
     ),
     (
-        "Flags",
+        "The Functions column",
         "What Does nothing, Partly, Unknown and Built in mean.",
         &[
             ("Why do mods get flagged?", "NVForever doesn't load script extender DLLs. It does the work of the well-known ones itself. A mod that needs another one can look installed and still do nothing, so the launcher says so."),

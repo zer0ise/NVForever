@@ -194,8 +194,8 @@ impl App {
 
     /// The mod list as a spreadsheet's text.
     fn list_csv(&self) -> String {
-        const COLUMNS: [ModCol; 9] = [ModCol::Priority, ModCol::Version, ModCol::NexusId, ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Plugins, ModCol::Installed, ModCol::Notes];
-        let mut out = String::from("On,Mod,Group,Priority,Version,Nexus ID,Type,Tags,Conflicts,Plugins,Installed,Notes\r\n");
+        const COLUMNS: [ModCol; 9] = [ModCol::Priority, ModCol::Version, ModCol::NexusId, ModCol::Tags, ModCol::Conflicts, ModCol::Functions, ModCol::Plugins, ModCol::Installed, ModCol::Notes];
+        let mut out = String::from("On,Mod,Group,Priority,Version,Nexus ID,Tags,Conflicts,Functions,Plugins,Installed,Notes\r\n");
         let mut group = "";
         for (i, row) in self.mod_rows.iter().enumerate() {
             if row.separator {

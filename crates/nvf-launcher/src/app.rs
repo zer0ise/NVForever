@@ -5987,8 +5987,16 @@ impl App {
                                 mod_cell(ui, MOD_COL_BOX, |ui| box_changed |= ui.add(egui::Checkbox::without_text(&mut on)).changed());
                                 mod_cell(ui, name_w, |ui| {
                                     let label = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
-                                    if let Some(from) = &source {
-                                        label.on_hover_text(from.clone());
+                                    // Where its files go, when that is not Data as for nearly every mod.
+                                    let place = match kind {
+                                        "game-root" => "Its files go beside the game's program, not into Data.",
+                                        "data+game-root" => "Some of its files go beside the game's program.",
+                                        "linked" => "A folder the launcher reads where it is, not from the mods folder.",
+                                        _ => "",
+                                    };
+                                    let tip = [source.as_deref().unwrap_or(""), place].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+                                    if !tip.is_empty() {
+                                        label.on_hover_text(tip);
                                     }
                                     if locked {
                                         lock_mark(ui, theme::p().weak).on_hover_text("Locked: a drag leaves this row where it is.");
@@ -6014,16 +6022,6 @@ impl App {
                                             ui.add(egui::Label::new(words.clone().color(colour)).truncate()).on_hover_text(why);
                                         };
                                         match col {
-                                            ModCol::Type => {
-                                                let why = match kind {
-                                                    "data" => "Files the game reads below Data.",
-                                                    "game-root" => "Files that sit beside the game's program (a .dll, an .ini, an .exe).",
-                                                    "data+game-root" => "Both: Data files, and files beside the game's program.",
-                                                    "linked" => "A folder the launcher reads where it is, not from the mods folder.",
-                                                    _ => "",
-                                                };
-                                                plain(ui, if kind == "linked" { theme::p().gold } else { theme::p().weak }, why);
-                                            }
                                             ModCol::Tags => {
                                                 let why = if own_tags { "Your tags." } else { "Worked out from this mod's files. Right-click, Tags… to change them." };
                                                 ui.add(egui::Label::new(tag_words.clone()).truncate()).on_hover_text(format!("{tag_line}\n{why}"));
@@ -6033,7 +6031,7 @@ impl App {
                                                 if loses > 0 { theme::p().loser } else { theme::p().winner },
                                                 &format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."),
                                             ),
-                                            ModCol::Flags => {
+                                            ModCol::Functions => {
                                                 let flag = self.mod_flags.get(&name);
                                                 plain(ui, conflicts::flag_ink(flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
                                             }

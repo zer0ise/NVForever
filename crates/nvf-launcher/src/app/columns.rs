@@ -7,11 +7,10 @@ use super::*;
 /// A column after the name. The name has the room the others leave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModCol {
-    Type,
     Tags,
     Conflicts,
     Priority,
-    Flags,
+    Functions,
     Plugins,
     Version,
     NexusId,
@@ -21,16 +20,15 @@ pub(super) enum ModCol {
 
 impl ModCol {
     /// In the order they stand in the table at first.
-    pub(super) const ALL: [ModCol; 10] = [ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Flags, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
+    pub(super) const ALL: [ModCol; 9] = [ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Functions, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
 
     /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
     fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
         match self {
-            ModCol::Type => ("type", "Type", 64.0, true, "Files the game reads below Data, files beside its program, or both."),
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
             ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
             ModCol::Priority => ("priority", "Priority", 70.0, true, "A higher number sits lower and wins a loose-file conflict."),
-            ModCol::Flags => ("flags", "Flags", 118.0, true, "What of the mod does not work in NVForever, or is not needed. Two numbers: how many of the script extender functions it calls work."),
+            ModCol::Functions => ("flags", "Functions", 118.0, true, "What of the mod does not work in NVForever, or is not needed. Two numbers: how many of the script extender functions it calls work."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
@@ -243,14 +241,13 @@ impl App {
     pub(super) fn mod_col_text(&self, col: ModCol, i: usize) -> String {
         let name = &self.mod_rows[i].name;
         match col {
-            ModCol::Type => self.folder_types.get(name).copied().unwrap_or("").to_string(),
             ModCol::Tags => self.shown_tags(name).join(" · "),
             ModCol::Conflicts => match self.clash_counts.get(name) {
                 Some(&(wins, loses, _, _)) if wins + loses > 0 => format!("wins {wins} · loses {loses}"),
                 _ => String::new(),
             },
             ModCol::Priority => crate::modlist::priority(self.mod_rows.iter().take(i).filter(|r| !r.separator).count()).to_string(),
-            ModCol::Flags => self.mod_flags.get(name).map(|f| f.label()).unwrap_or_default(),
+            ModCol::Functions => self.mod_flags.get(name).map(|f| f.label()).unwrap_or_default(),
             ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
             ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
             ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
@@ -271,7 +268,7 @@ impl App {
                 None => words(name.clone()),
                 Some(ModCol::Priority) => Some((vec![i as u64], String::new())),
                 // The worst first, then the ones that only have a count.
-                Some(ModCol::Flags) => self.mod_flags.get(name).map(|f| (vec![f.word.map_or(9, |w| w as u64)], f.label())),
+                Some(ModCol::Functions) => self.mod_flags.get(name).map(|f| (vec![f.word.map_or(9, |w| w as u64)], f.label())),
                 Some(ModCol::Plugins) => number(self.folder_counts.get(name).copied().unwrap_or(0)),
                 Some(ModCol::NexusId) => nexus_name(name).map(|(id, _)| (vec![u64::from(id)], String::new())),
                 Some(ModCol::Version) => nexus_name(name).filter(|(_, v)| !v.is_empty()).map(|(_, v)| version_key(&v)),
@@ -315,7 +312,7 @@ impl App {
                         ui.painter().add(egui::Shape::convex_polygon(vec![c + Vec2::new(-4.0, 2.0 * d), c + Vec2::new(4.0, 2.0 * d), c + Vec2::new(0.0, -3.0 * d)], ink, Stroke::NONE));
                     }
                 };
-                mod_cell(ui, name_w, |ui| title(ui, None, "Mod", "Search matches a mod's name, type, tags and note."));
+                mod_cell(ui, name_w, |ui| title(ui, None, "Mod", "Search matches a mod's name, tags and note."));
                 for &col in &shown {
                     edges.push(ui.cursor().left() - MOD_COL_GAP / 2.0);
                     if self.col_picked.contains(&col) {
@@ -516,63 +513,63 @@ mod tests {
     fn an_edge_moves_with_the_pointer_and_nothing_else_does() {
         let mut c = Columns::default();
         let (taken, name) = (c.taken(), 300.0);
-        // Between Type and Tags.
+        // Between Tags and Conflicts.
         c.drag(1, 20.0, name);
-        assert_eq!((c.width(ModCol::Type), c.width(ModCol::Tags)), (84.0, 86.0));
+        assert_eq!((c.width(ModCol::Tags), c.width(ModCol::Conflicts)), (126.0, 98.0));
         assert_eq!(c.taken(), taken);
         // Neither column goes below the narrowest.
         c.drag(1, 500.0, name);
-        assert_eq!(c.width(ModCol::Tags), NARROWEST);
+        assert_eq!(c.width(ModCol::Conflicts), NARROWEST);
         c.drag(1, -500.0, name);
-        assert_eq!(c.width(ModCol::Type), NARROWEST);
-        // The name's edge: what Type gives, the name has; and the name keeps its least.
+        assert_eq!(c.width(ModCol::Tags), NARROWEST);
+        // The name's edge: what Tags gives, the name has; and the name keeps its least.
         c.drag(0, -1000.0, name);
-        assert_eq!(c.width(ModCol::Type), NARROWEST + name - NAME_NARROWEST);
+        assert_eq!(c.width(ModCol::Tags), NARROWEST + name - NAME_NARROWEST);
     }
 
     #[test]
     fn picked_columns_change_together_and_the_edge_follows() {
-        use ModCol::{Conflicts, Priority, Tags, Type};
+        use ModCol::{Priority, Functions, Conflicts, Tags};
         // Where the edge before column `at` stands, from the table's left.
         let edge = |c: &Columns, at: usize| -c.shown()[at..].iter().map(|&x| c.width(x) + MOD_COL_GAP).sum::<f32>();
-        let grown = |c: &Columns| [Type, Tags, Conflicts, Priority].map(|x| c.width(x) - Columns::default().width(x));
-        // The edge between Tags and Conflicts, both picked: pulled left, both widen.
+        let grown = |c: &Columns| [Tags, Conflicts, Priority, Functions].map(|x| c.width(x) - Columns::default().width(x));
+        // The edge between Conflicts and Priority, both picked: pulled left, both widen.
         let mut c = Columns::default();
-        c.drag_picked(2, -20.0, 400.0, &[Tags, Conflicts]);
+        c.drag_picked(2, -20.0, 400.0, &[Conflicts, Priority]);
         assert_eq!(grown(&c), [0.0, 20.0, 20.0, 0.0]);
         assert_eq!(edge(&c, 2) - edge(&Columns::default(), 2), -20.0);
-        // Priority is not picked: pulled right, it gives and the picked ones widen.
+        // Functions is not picked: pulled right, it gives and the picked ones widen.
         let mut c = Columns::default();
-        c.drag_picked(3, 15.0, 400.0, &[Tags, Conflicts]);
+        c.drag_picked(3, 15.0, 400.0, &[Conflicts, Priority]);
         assert_eq!(grown(&c), [0.0, 15.0, 15.0, -15.0]);
         assert_eq!(edge(&c, 3) - edge(&Columns::default(), 3), 15.0);
         // They stop together: at the narrowest, and when the name has no more to give.
         let mut c = Columns::default();
-        c.drag_picked(0, 900.0, 400.0, &[Type, Tags]);
-        assert_eq!(grown(&c), [-28.0, -28.0, 0.0, 0.0]);
+        c.drag_picked(0, 900.0, 400.0, &[Tags, Conflicts]);
+        assert_eq!(grown(&c), [-70.0, -70.0, 0.0, 0.0]);
         let mut c = Columns::default();
-        c.drag_picked(0, -900.0, 100.0, &[Type, Tags]);
+        c.drag_picked(0, -900.0, 100.0, &[Tags, Conflicts]);
         assert_eq!(grown(&c), [10.0, 10.0, 0.0, 0.0]);
         // An edge that touches no picked column moves as ever.
         let mut c = Columns::default();
-        c.drag_picked(1, 10.0, 400.0, &[Conflicts, Priority]);
+        c.drag_picked(1, 10.0, 400.0, &[Priority, Functions]);
         assert_eq!(grown(&c), [10.0, -10.0, 0.0, 0.0]);
     }
 
     #[test]
     fn headings_are_picked_as_in_a_file_list() {
-        use ModCol::{Conflicts, Priority, Tags, Type};
+        use ModCol::{Priority, Functions, Conflicts, Tags};
         let shown = Columns::default().shown();
         let mut p = Vec::new();
         pick(&mut p, &shown, Some(1), true, false);
         pick(&mut p, &shown, Some(3), true, false);
-        assert_eq!(p, [Tags, Priority]);
+        assert_eq!(p, [Conflicts, Functions]);
         pick(&mut p, &shown, Some(3), true, false);
-        assert_eq!(p, [Tags]);
+        assert_eq!(p, [Conflicts]);
         pick(&mut p, &shown, Some(3), false, true);
-        assert_eq!(p, [Conflicts, Priority, Tags], "from Tags, which stays the start");
+        assert_eq!(p, [Priority, Functions, Conflicts], "from Conflicts, which stays the start");
         pick(&mut p, &shown, Some(0), false, true);
-        assert!(p.contains(&Type) && p.last() == Some(&Tags));
+        assert!(p.contains(&Tags) && p.last() == Some(&Conflicts));
         pick(&mut p, &shown, Some(2), false, false);
         assert!(p.is_empty());
     }
@@ -594,19 +591,19 @@ mod tests {
 
     #[test]
     fn a_column_is_moved_and_the_order_kept() {
-        use ModCol::{Conflicts, Flags, Priority, Tags, Type};
+        use ModCol::{Conflicts, Functions, Priority, Tags};
         let mut c = Columns::default();
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
+        assert_eq!(c.shown(), [Tags, Conflicts, Priority, Functions]);
         c.move_to(Priority, 0);
-        assert_eq!(c.shown(), [Priority, Type, Tags, Conflicts, Flags]);
+        assert_eq!(c.shown(), [Priority, Tags, Conflicts, Functions]);
         // To the end, and to its own place from either side, which changes nothing.
-        c.move_to(Flags, 0);
-        c.move_to(Flags, 5);
-        c.move_to(Priority, 4);
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
+        c.move_to(Functions, 0);
+        c.move_to(Functions, 4);
+        c.move_to(Priority, 3);
+        assert_eq!(c.shown(), [Tags, Conflicts, Priority, Functions]);
+        c.move_to(Tags, 0);
         c.move_to(Tags, 1);
-        c.move_to(Tags, 2);
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
+        assert_eq!(c.shown(), [Tags, Conflicts, Priority, Functions]);
         // Widths go with their columns, hidden ones keep a place, and the INI has it all.
         c.move_to(Conflicts, 0);
         assert_eq!((c.width(Conflicts), c.order.len()), (118.0, ModCol::ALL.len()));
@@ -629,7 +626,7 @@ mod tests {
     fn columns_are_kept_and_a_broken_line_does_no_harm() {
         let mut c = Columns::default();
         c.on[ModCol::Notes as usize] = true;
-        c.on[ModCol::Type as usize] = false;
+        c.on[ModCol::Priority as usize] = false;
         c.fit(ModCol::Notes, 201.3);
         assert_eq!(Columns::read(Some(&c.text())), c);
         assert_eq!(Columns::read(None), Columns::default());
