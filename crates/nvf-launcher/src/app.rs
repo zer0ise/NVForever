@@ -2,6 +2,7 @@
 //! that starts the game.
 
 use crate::modlist::LogKind;
+use columns::ModCol;
 use crate::catalog::{self, Catalog, Kind, Row};
 use crate::catalog::rule_holds;
 use crate::channel::{self as chan, shown_version, Channel};
@@ -16,6 +17,7 @@ use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
 mod ask_boxes;
+mod columns;
 mod log_tab;
 mod mods_warning;
 mod parts;
@@ -366,8 +368,11 @@ pub struct App {
     /// write the same line into `mods.log` again.
     not_mods_logged: HashSet<String>,
     /// The mod table's optional columns: priority and plugin count. Both start hidden.
-    mod_col_priority: bool,
-    mod_col_plugins: bool,
+    /// The mod table's columns, and whether they changed since they were kept.
+    columns: columns::Columns,
+    save_columns: bool,
+    /// The width the player gave the plugin list's Origin column.
+    plugin_origin_w: Option<f32>,
     /// Loose-file clashes. A lower ticked mod wins.
     clashes: HashMap<String, Vec<Clash>>,
     /// The find box on the load order.
@@ -741,12 +746,7 @@ const OVERWRITE_LINES: usize = 500;
 const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
 /// The mod table's columns, in points. The name column takes the room that is left.
 const MOD_COL_GRIP: f32 = 14.0;
-const MOD_COL_BOX: f32 = 18.0;
-const MOD_COL_TYPE: f32 = 96.0;
-const MOD_COL_TAGS: f32 = 108.0;
-const MOD_COL_CONFLICTS: f32 = 124.0;
-const MOD_COL_PRIORITY: f32 = 48.0;
-const MOD_COL_PLUGINS: f32 = 52.0;
+const MOD_COL_BOX: f32 = 20.0;
 const MOD_COL_GAP: f32 = 6.0;
 /// A row's inner margin at its sides (`Frame::inner_margin`), which the header lines up with.
 const MOD_COL_MARGIN: f32 = 6.0;
@@ -1133,8 +1133,9 @@ impl App {
             mod_notes: HashMap::new(),
             mod_sources: HashMap::new(),
             not_mods_logged: HashSet::new(),
-            mod_col_priority: false,
-            mod_col_plugins: false,
+            columns: columns::Columns::default(),
+            save_columns: false,
+            plugin_origin_w: None,
             clashes: HashMap::new(),
             plugin_find: String::new(),
             mod_find: String::new(),
@@ -1338,6 +1339,8 @@ impl App {
         app.theme_test_open();
         // Before anything reads the mods folder: finish what an install cut off by a crash left.
         app.recover_installs();
+        app.columns = columns::Columns::read(ini_get(&app.ini_text, LAUNCHER, "ModColumns").as_deref());
+        app.plugin_origin_w = ini_get(&app.ini_text, LAUNCHER, "PluginOriginWidth").and_then(|w| w.trim().parse::<f32>().ok()).filter(|w| w.is_finite());
         app.mods_split = split_from_ini(ini_get(&app.ini_text, LAUNCHER, "ModsSplit").as_deref());
         app.bar_h = ini_get(&app.ini_text, LAUNCHER, "BottomBar").and_then(|s| s.parse::<f32>().ok()).filter(|h| h.is_finite()).unwrap_or(56.0).clamp(48.0, 160.0);
         if app.page == Page::Mods {
@@ -2302,6 +2305,7 @@ impl eframe::App for App {
             launch::open_url(&url);
         }
         self.remember_lists();
+        self.keep_columns();
         self.log_frame();
     }
 }
@@ -5772,78 +5776,16 @@ impl App {
         });
     }
 
-    /// The room the mod table's fixed columns take, the name column aside.
-    fn mod_fixed_width(&self) -> f32 {
-        let mut w = MOD_COL_TYPE + MOD_COL_TAGS + MOD_COL_CONFLICTS + 3.0 * MOD_COL_GAP;
-        if self.mod_col_priority {
-            w += MOD_COL_PRIORITY + MOD_COL_GAP;
-        }
-        if self.mod_col_plugins {
-            w += MOD_COL_PLUGINS + MOD_COL_GAP;
-        }
-        w
-    }
-
     /// The room the name column gets in a table `width` points wide.
     fn mod_name_width(&self, width: f32) -> f32 {
-        (width - MOD_COL_MARGIN * 2.0 - MOD_COL_GRIP - MOD_COL_BOX - 2.0 * MOD_COL_GAP - self.mod_fixed_width()).max(80.0)
-    }
-
-    /// The mod table's header: the column names, and the menu for the optional columns.
-    fn mod_header(&mut self, ui: &mut egui::Ui, name_w: f32) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
-            ui.add_space(MOD_COL_MARGIN + MOD_COL_GRIP + MOD_COL_BOX + 2.0 * MOD_COL_GAP);
-            mod_cell(ui, name_w, |ui| {
-                ui.label(RichText::new("Mod").small().color(theme::p().accent_text)).on_hover_text("Search matches a mod's name, type, tags and note.");
-            });
-            mod_cell(ui, MOD_COL_TYPE, |ui| {
-                ui.label(RichText::new("Type").small().color(theme::p().accent_text));
-            });
-            mod_cell(ui, MOD_COL_TAGS, |ui| {
-                ui.label(RichText::new("Tags").small().color(theme::p().accent_text));
-            });
-            // The columns menu sits inside the last fixed cell, so the header is no wider
-            // than a row: a wider header widens the scroll area and every row after it.
-            let last = !self.mod_col_priority && !self.mod_col_plugins;
-            mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
-                ui.label(RichText::new("Conflicts").small().color(theme::p().accent_text));
-                if last {
-                    self.mod_columns_menu(ui);
-                }
-            });
-            if self.mod_col_priority {
-                let last = !self.mod_col_plugins;
-                mod_cell(ui, MOD_COL_PRIORITY, |ui| {
-                    ui.label(RichText::new("Priority").small().color(theme::p().accent_text));
-                    if last {
-                        self.mod_columns_menu(ui);
-                    }
-                });
-            }
-            if self.mod_col_plugins {
-                mod_cell(ui, MOD_COL_PLUGINS, |ui| {
-                    ui.label(RichText::new("Plugins").small().color(theme::p().accent_text));
-                    self.mod_columns_menu(ui);
-                });
-            }
-        });
-        ui.separator();
-    }
-
-    /// The header's menu for the optional columns.
-    fn mod_columns_menu(&mut self, ui: &mut egui::Ui) {
-        theme::menu_button(ui, "…", |ui| {
-            ui.checkbox(&mut self.mod_col_priority, "Priority");
-            ui.checkbox(&mut self.mod_col_plugins, "Plugin count");
-        })
-        .on_hover_text("Columns. Priority and plugin count start hidden.");
+        (width - MOD_COL_MARGIN * 2.0 - MOD_COL_GRIP - MOD_COL_BOX - 2.0 * MOD_COL_GAP - self.columns.taken()).max(columns::NAME_NARROWEST)
     }
 
     fn mod_column(&mut self, ui: &mut egui::Ui) {
         let mods_on = self.mod_rows.iter().filter(|r| r.on).count();
         let mods_all = self.mod_rows.len();
         ui.horizontal(|ui| {
+            ui.set_min_height(ui.spacing().interact_size.y.max(26.0));
             ui.label(RichText::new("Mod list").small().color(theme::p().accent_text)).on_hover_text("Right-click a mod. Double-click a separator to rename it.");
             ui.label(RichText::new(format!("{mods_on} on / {mods_all}")).small().color(theme::p().weak)).on_hover_text("Enabled mods, and every mod in the list.");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.tag_colours_button(ui));
@@ -5888,15 +5830,26 @@ impl App {
                 _ => None,
             }
         });
+        let line = Stroke::new(1.0, theme::p().line);
+        Frame::new().stroke(line).corner_radius(theme::p().radius(4)).inner_margin(Margin::same(2)).show(ui, |ui| self.mod_table(ui, &mod_find, marked));
+    }
+
+    /// The table: its heading, which stays while the rows scroll, and the rows.
+    fn mod_table(&mut self, ui: &mut egui::Ui, mod_find: &str, marked: Option<String>) {
         // One name width for the header and every row, from the room outside the scroll area:
         // inside it the width follows the last frame's content, so it drifts row to row.
         let name_w = self.mod_name_width(ui.available_width() - ui.spacing().scroll.allocated_width());
-        egui::ScrollArea::both().id_salt("mod-folders").auto_shrink([false, false]).show(ui, |ui| {
-            if self.mod_rows.is_empty() {
-                ui.label(RichText::new("No mods in the mods folder.").small().color(theme::p().weak));
-                return;
-            }
-            self.mod_header(ui, name_w);
+        if self.mod_rows.is_empty() {
+            ui.label(RichText::new("No mods in the mods folder.").small().color(theme::p().weak));
+            return;
+        }
+        // Sideways only when the columns are wider than the page: the heading goes along.
+        let wide = name_w + self.columns.taken() + MOD_COL_MARGIN * 2.0 + MOD_COL_GRIP + MOD_COL_BOX + 2.0 * MOD_COL_GAP + ui.spacing().scroll.allocated_width();
+        egui::ScrollArea::horizontal().id_salt("mod-table").auto_shrink([false, false]).content_margin(Margin::ZERO).show(ui, |ui| {
+        ui.set_width(wide.max(ui.available_width()));
+        let edges = self.mod_header(ui, name_w);
+        egui::ScrollArea::vertical().id_salt("mod-folders").auto_shrink([false, false]).content_margin(Margin::ZERO).show(ui, |ui| {
+            let shown_cols = self.columns.shown();
             let colours_on = self.tag_colours_on();
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
@@ -5907,7 +5860,7 @@ impl App {
                 let name = self.mod_rows[i].name.clone();
                 let separator = self.mod_rows[i].separator;
                 let locked = self.mod_rows[i].locked;
-                if !self.mod_row_visible(i, &mod_find) {
+                if !self.mod_row_visible(i, mod_find) {
                     rects.push(egui::Rect::NOTHING);
                     continue;
                 }
@@ -5929,7 +5882,6 @@ impl App {
                 let mut fold_toggle = false;
                 let warning = self.folder_warnings.get(&name).copied().unwrap_or_else(|| crate::modlist::folder_kind(&[]));
                 let kind = self.folder_types.get(&name).copied().unwrap_or("");
-                let count = self.folder_counts.get(&name).copied().unwrap_or(0);
                 let (wins, loses, won_files, lost_files) = self.clash_counts.get(&name).copied().unwrap_or((0, 0, 0, 0));
                 let source = self.mod_sources.get(&name).cloned();
                 let own_tags = self.mod_tags.contains_key(&name.to_ascii_lowercase());
@@ -5956,17 +5908,16 @@ impl App {
                                         fold_toggle = true;
                                     }
                                 });
-                                let label = ui.add(egui::Label::new(RichText::new(format!("— {name}")).color(colour)).truncate());
-                                label.on_hover_text("Separator. Not a mod. Double-click to rename it; drag it to move its group.");
+                                // One text in one size, so the name and the count stand on one line.
+                                let mut line = egui::text::LayoutJob::simple_singleline(format!("— {name}"), egui::TextStyle::Body.resolve(ui.style()), colour);
                                 if group > 0 {
                                     let text = if folded { format!("{group} collapsed") } else { format!("{group} mods") };
-                                    let why = if folded { "The mods under this separator are hidden. Click the arrow to expand it." } else { "The mods under this separator. Click the arrow to collapse it." };
-                                    ui.label(RichText::new(text).small().color(theme::p().weak)).on_hover_text(why);
+                                    line.append(&text, 8.0, egui::TextFormat::simple(egui::TextStyle::Body.resolve(ui.style()), theme::p().weak));
                                 }
+                                let fold = if folded { "The mods under it are hidden: click the arrow to expand it." } else { "Click the arrow to collapse the mods under it." };
+                                ui.add(egui::Label::new(line).truncate()).on_hover_text(format!("Separator. Not a mod. Double-click to rename it; drag it to move its group. {fold}"));
                             } else {
-                                if ui.checkbox(&mut on, "").changed() {
-                                    box_changed = true;
-                                }
+                                mod_cell(ui, MOD_COL_BOX, |ui| box_changed |= ui.add(egui::Checkbox::without_text(&mut on)).changed());
                                 mod_cell(ui, name_w, |ui| {
                                     let label = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
                                     if let Some(from) = &source {
@@ -5985,42 +5936,44 @@ impl App {
                                         ui.label(RichText::new("clicked plugin").small().color(theme::p().accent_text)).on_hover_text("The plugin you clicked is in this mod.");
                                     }
                                 });
-                                mod_cell(ui, MOD_COL_TYPE, |ui| {
-                                    if !kind.is_empty() {
-                                        let why = match kind {
-                                            "data" => "Files the game reads below Data.",
-                                            "game-root" => "Files that sit beside the game's program (a .dll, an .ini, an .exe).",
-                                            "data+game-root" => "Both: Data files, and files beside the game's program.",
-                                            "linked" => "A folder the launcher reads where it is, not from the mods folder.",
-                                            _ => "",
+                                for &col in &shown_cols {
+                                    let text = self.mod_col_text(col, i);
+                                    mod_cell(ui, self.columns.width(col), |ui| {
+                                        if text.is_empty() {
+                                            return;
+                                        }
+                                        let words = RichText::new(&text).small();
+                                        let plain = |ui: &mut egui::Ui, colour: Color32, why: &str| {
+                                            ui.add(egui::Label::new(words.clone().color(colour)).truncate()).on_hover_text(why);
                                         };
-                                        ui.label(RichText::new(kind).small().color(if kind == "linked" { theme::p().gold } else { theme::p().weak })).on_hover_text(why);
-                                    }
-                                });
-                                mod_cell(ui, MOD_COL_TAGS, |ui| {
-                                    if !tag_line.is_empty() {
-                                        let why = if own_tags { "Your tags." } else { "Worked out from this mod's files. Right-click, Tags… to change them." };
-                                        ui.add(egui::Label::new(tag_words).truncate()).on_hover_text(format!("{tag_line}\n{why}"));
-                                    }
-                                });
-                                mod_cell(ui, MOD_COL_CONFLICTS, |ui| {
-                                    if wins + loses > 0 {
-                                        let colour = if loses > 0 { theme::p().loser } else { theme::p().winner };
-                                        ui.add(egui::Label::new(RichText::new(format!("wins {wins} · loses {loses}")).small().color(colour)).truncate())
-                                            .on_hover_text(format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."));
-                                    }
-                                });
-                                if self.mod_col_priority {
-                                    let real_at = self.mod_rows.iter().take(i + 1).filter(|r| !r.separator).count();
-                                    let prio = crate::modlist::priority(real_at.saturating_sub(1));
-                                    mod_cell(ui, MOD_COL_PRIORITY, |ui| {
-                                        ui.label(RichText::new(prio.to_string()).small().monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
-                                    });
-                                }
-                                if self.mod_col_plugins {
-                                    mod_cell(ui, MOD_COL_PLUGINS, |ui| {
-                                        if count > 0 {
-                                            ui.label(RichText::new(count.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins in this folder.");
+                                        match col {
+                                            ModCol::Type => {
+                                                let why = match kind {
+                                                    "data" => "Files the game reads below Data.",
+                                                    "game-root" => "Files that sit beside the game's program (a .dll, an .ini, an .exe).",
+                                                    "data+game-root" => "Both: Data files, and files beside the game's program.",
+                                                    "linked" => "A folder the launcher reads where it is, not from the mods folder.",
+                                                    _ => "",
+                                                };
+                                                plain(ui, if kind == "linked" { theme::p().gold } else { theme::p().weak }, why);
+                                            }
+                                            ModCol::Tags => {
+                                                let why = if own_tags { "Your tags." } else { "Worked out from this mod's files. Right-click, Tags… to change them." };
+                                                ui.add(egui::Label::new(tag_words.clone()).truncate()).on_hover_text(format!("{tag_line}\n{why}"));
+                                            }
+                                            ModCol::Conflicts => plain(
+                                                ui,
+                                                if loses > 0 { theme::p().loser } else { theme::p().winner },
+                                                &format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."),
+                                            ),
+                                            ModCol::Priority => {
+                                                ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
+                                            }
+                                            ModCol::Plugins => plain(ui, theme::p().weak, "Plugins in this folder."),
+                                            ModCol::Version => plain(ui, theme::p().weak, "The version, from the name of the mod's download."),
+                                            ModCol::NexusId => plain(ui, theme::p().weak, "The mod's number on Nexus, from the name of its download."),
+                                            ModCol::Installed => plain(ui, theme::p().weak, source.as_deref().unwrap_or("")),
+                                            ModCol::Notes => plain(ui, theme::p().weak, self.mod_notes.get(&name).map_or("", |n| n.trim())),
                                         }
                                     });
                                 }
@@ -6049,7 +6002,7 @@ impl App {
                 }
                 if resp.clicked() && !separator {
                     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
-                    let visible: Vec<&str> = (0..n).filter(|&j| !self.mod_rows[j].separator && self.mod_row_visible(j, &mod_find)).map(|j| self.mod_rows[j].name.as_str()).collect();
+                    let visible: Vec<&str> = (0..n).filter(|&j| !self.mod_rows[j].separator && self.mod_row_visible(j, mod_find)).map(|j| self.mod_rows[j].name.as_str()).collect();
                     self.mod_selected.click(crate::mod_select::ClickKind::from_modifiers(ctrl, shift), &name, &visible);
                 }
                 if resp.drag_started_by(egui::PointerButton::Primary) && mod_find.is_empty() && self.mods_unfiltered() && !locked {
@@ -6106,9 +6059,11 @@ impl App {
                     self.recompute_clashes();
                 }
             }
+            columns::column_lines(ui, &edges);
             if let Some(act) = menu {
                 self.apply_mod_act(act);
             }
+        });
         });
     }
 
@@ -6157,7 +6112,8 @@ impl App {
             .unwrap_or_default();
         let sorted = self.plugin_sort != PluginSort::Load;
         let view = plugin_view_order(&origins_now, self.plugin_sort);
-        let origin_w = (ui.available_width() * 0.28).clamp(64.0, 200.0);
+        let room = ui.available_width();
+        let origin_w = self.plugin_origin_w.unwrap_or((room * 0.28).clamp(64.0, 200.0)).clamp(48.0, (room * 0.6).max(48.0));
         let mut open_at: Option<Origin> = None;
         let Some(list) = &mut self.mods else {
             ui.label("No plugin list yet: set the game folder first, or start the game once.");
@@ -6165,7 +6121,7 @@ impl App {
         };
         ui.add(egui::TextEdit::singleline(&mut self.plugin_find).hint_text("Find a plugin").desired_width(ui.available_width()));
         // The column headings, inset as the rows are. Origin sorts: A to Z, Z to A, load order.
-        Frame::new().inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| {
+        let head = Frame::new().inner_margin(Margin::symmetric(10, 0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Plugin").small().color(theme::p().weak));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -6188,6 +6144,27 @@ impl App {
                 });
             });
         });
+        let head = head.response.rect;
+        let x = head.right() - 10.0 - origin_w - ui.spacing().item_spacing.x / 2.0;
+        let edge = ui.interact(egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, head.y_range()), ui.scope_id().with("plugin-edge"), Sense::click_and_drag()).on_hover_text_at_pointer("Drag to resize. Double-click to put it back.");
+        let held = edge.hovered() || edge.dragged();
+        if held {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        ui.painter().vline(x, head.y_range(), if held { Stroke::new(2.0, theme::p().gold) } else { Stroke::new(1.0, theme::p().line) });
+        if edge.dragged() {
+            self.plugin_origin_w = Some(origin_w - edge.drag_delta().x);
+            // The names wrap at another place.
+            self.plugin_row_h.clear();
+        }
+        if edge.double_clicked() {
+            self.plugin_origin_w = Some((room * 0.28).clamp(64.0, 200.0));
+            self.plugin_row_h.clear();
+        }
+        self.save_columns |= edge.drag_stopped() || edge.double_clicked();
+        let line = Stroke::new(1.0, theme::p().line);
+        ui.painter().hline(head.x_range(), head.bottom() + 1.0, line);
+        ui.painter().rect_stroke(egui::Rect::from_min_max(head.left_top() - Vec2::new(0.0, 2.0), egui::pos2(head.right(), ui.max_rect().bottom().min(ui.clip_rect().bottom()))), theme::p().radius(4), line, egui::StrokeKind::Inside);
         let find = self.plugin_find.trim().to_ascii_lowercase();
         let present = self.mods_present.clone();
         let is_esm: Vec<bool> = list.entries.iter().map(|e| e.name.to_ascii_lowercase().ends_with(".esm")).collect();

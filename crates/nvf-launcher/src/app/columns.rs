@@ -1,0 +1,302 @@
+//! The mod table's columns: which are shown, how wide each is, and the heading that changes both
+//! (drag an edge, double-click one to fit, right-click to choose). Kept in `[Launcher] ModColumns`.
+
+use super::*;
+
+/// A column after the name. The name has the room the others leave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModCol {
+    Type,
+    Tags,
+    Conflicts,
+    Priority,
+    Plugins,
+    Version,
+    NexusId,
+    Installed,
+    Notes,
+}
+
+impl ModCol {
+    /// In the order they stand in the table.
+    pub(super) const ALL: [ModCol; 9] = [ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
+
+    /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
+    fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
+        match self {
+            ModCol::Type => ("type", "Type", 96.0, true, "Files the game reads below Data, files beside its program, or both."),
+            ModCol::Tags => ("tags", "Tags", 108.0, true, "What the mod's files are, or your own tags."),
+            ModCol::Conflicts => ("conflicts", "Conflicts", 124.0, true, "Mods it shares files with: how many it wins over and loses to."),
+            ModCol::Priority => ("priority", "Priority", 52.0, true, "A higher number sits lower and wins a loose-file conflict."),
+            ModCol::Plugins => ("plugins", "Plugins", 52.0, false, "How many plugins the mod has."),
+            ModCol::Version => ("version", "Version", 64.0, false, "From the name of the mod's download."),
+            ModCol::NexusId => ("nexus", "Nexus ID", 64.0, false, "The mod's number on Nexus, from the name of its download."),
+            ModCol::Installed => ("installed", "Installed", 84.0, false, "When it was installed here."),
+            ModCol::Notes => ("notes", "Notes", 140.0, false, "The first line of your note."),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        self.about().1
+    }
+}
+
+const NARROWEST: f32 = 36.0;
+const WIDEST: f32 = 600.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Columns {
+    width: [f32; ModCol::ALL.len()],
+    on: [bool; ModCol::ALL.len()],
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self { width: ModCol::ALL.map(|c| c.about().2), on: ModCol::ALL.map(|c| c.about().3) }
+    }
+}
+
+impl Columns {
+    /// From `ModColumns`: `type:96,tags:108,-plugins:52`, a hidden column with a minus. What it
+    /// does not name, or what is not a number, stays as at first.
+    pub(super) fn read(text: Option<&str>) -> Self {
+        let mut out = Self::default();
+        for part in text.unwrap_or("").split(',') {
+            let (name, width) = part.trim().split_once(':').unwrap_or((part.trim(), ""));
+            let on = !name.starts_with('-');
+            let Some(i) = ModCol::ALL.iter().position(|c| c.about().0 == name.trim_start_matches('-')) else { continue };
+            out.on[i] = on;
+            if let Some(w) = width.parse::<f32>().ok().filter(|w| w.is_finite()) {
+                out.width[i] = w.clamp(NARROWEST, WIDEST);
+            }
+        }
+        out
+    }
+
+    pub(super) fn text(&self) -> String {
+        ModCol::ALL.iter().enumerate().map(|(i, c)| format!("{}{}:{:.0}", if self.on[i] { "" } else { "-" }, c.about().0, self.width[i])).collect::<Vec<_>>().join(",")
+    }
+
+    pub(super) fn shown(&self) -> Vec<ModCol> {
+        ModCol::ALL.into_iter().filter(|c| self.on[*c as usize]).collect()
+    }
+
+    pub(super) fn width(&self, col: ModCol) -> f32 {
+        self.width[col as usize]
+    }
+
+    /// The room the shown columns take, each with the gap before it.
+    pub(super) fn taken(&self) -> f32 {
+        self.shown().into_iter().map(|c| self.width(c) + MOD_COL_GAP).sum()
+    }
+
+    /// Drags the edge before shown column `at` by `dx`: the column on its left gets what the one
+    /// on its right gives, so the edge stays under the pointer and nothing else moves. Left of
+    /// the first is the name, which has `name` points and keeps `NAME_NARROWEST`.
+    fn drag(&mut self, at: usize, dx: f32, name: f32) {
+        let shown = self.shown();
+        let Some(&right) = shown.get(at) else { return };
+        let left = at.checked_sub(1).map(|i| shown[i]);
+        let spare = left.map_or(name - NAME_NARROWEST, |l| self.width(l) - NARROWEST).max(0.0);
+        let dx = dx.clamp(-spare, (self.width(right) - NARROWEST).max(0.0));
+        self.width[right as usize] -= dx;
+        if let Some(l) = left {
+            self.width[l as usize] += dx;
+        }
+    }
+
+    fn fit(&mut self, col: ModCol, longest: f32) {
+        self.width[col as usize] = longest.ceil().clamp(NARROWEST, WIDEST);
+    }
+}
+
+/// The least room the name keeps.
+pub(super) const NAME_NARROWEST: f32 = 80.0;
+
+/// A mod's number on Nexus and its version, from the name its download had: Nexus's old form
+/// `Name-12345-1-2-1700000000`, or its new one `Name 12345 1.2 2026-06-15T20-38Z R3pdMTpm`.
+pub(super) fn nexus_name(folder: &str) -> Option<(u32, String)> {
+    let number = |s: &str| s.trim().parse::<u32>().ok().filter(|n| (10..10_000_000).contains(n) && !s.starts_with('0'));
+    let words: Vec<&str> = folder.split(' ').collect();
+    let is_day = |w: &str| w.len() > 11 && w.as_bytes()[10] == b'T' && w.is_char_boundary(10) && w[..10].split('-').map(str::len).eq([4, 2, 2]);
+    if let Some(at) = words.iter().position(|w| is_day(w)) {
+        // The version may be missing.
+        let id = |i: usize| at.checked_sub(i).and_then(|i| number(words[i]));
+        return id(2).map(|n| (n, words[at - 1].to_string())).or_else(|| id(1).map(|n| (n, String::new())));
+    }
+    let parts: Vec<&str> = folder.split('-').collect();
+    let last = parts.last()?.trim();
+    let stamped = last.len() >= 9 && last.bytes().all(|b| b.is_ascii_digit());
+    let end = if stamped { parts.len() - 1 } else { parts.len() };
+    // A name can hold a small number of its own ("Fallout-3-..."): one of four digits or more first.
+    let find = |least: usize| (1..end).find(|&i| parts[i].trim().len() >= least && number(parts[i]).is_some());
+    let at = find(4).or_else(|| find(2))?;
+    // Without a time after it, only a number with a version after it is Nexus's.
+    if !stamped && at + 1 >= end {
+        return None;
+    }
+    Some((number(parts[at])?, parts[at + 1..end].join(".")))
+}
+
+impl App {
+    /// What a column says about row `i`, as plain text: for the table and to fit its width.
+    pub(super) fn mod_col_text(&self, col: ModCol, i: usize) -> String {
+        let name = &self.mod_rows[i].name;
+        match col {
+            ModCol::Type => self.folder_types.get(name).copied().unwrap_or("").to_string(),
+            ModCol::Tags => self.shown_tags(name).join(" · "),
+            ModCol::Conflicts => match self.clash_counts.get(name) {
+                Some(&(wins, loses, _, _)) if wins + loses > 0 => format!("wins {wins} · loses {loses}"),
+                _ => String::new(),
+            },
+            ModCol::Priority => crate::modlist::priority(self.mod_rows.iter().take(i).filter(|r| !r.separator).count()).to_string(),
+            ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
+            ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
+            ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
+            ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| when.trim().to_string()).unwrap_or_default(),
+            ModCol::Notes => self.mod_notes.get(name).and_then(|n| n.lines().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// The width that shows a column's heading and its longest entry whole.
+    fn fit_mod_col(&mut self, ui: &egui::Ui, col: ModCol) {
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let wide = |text: String| ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE).size().x + 4.0;
+        let longest = (0..self.mod_rows.len()).filter(|&i| !self.mod_rows[i].separator).map(|i| wide(self.mod_col_text(col, i))).fold(wide(col.title().into()), f32::max);
+        self.columns.fit(col, longest);
+        self.save_columns = true;
+    }
+
+    /// The table's heading, over the rows' own cells. Returns where the edges between the
+    /// columns stand.
+    pub(super) fn mod_header(&mut self, ui: &mut egui::Ui, name_w: f32) -> Vec<f32> {
+        let shown = self.columns.shown();
+        let mut edges = Vec::with_capacity(shown.len());
+        let head = Frame::new().inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 3)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.x = MOD_COL_GAP;
+            ui.horizontal(|ui| {
+                ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, 18.0), Sense::hover());
+                mod_cell(ui, MOD_COL_BOX, |_| {});
+                let title = |ui: &mut egui::Ui, text: &str, tip: &str| {
+                    ui.add(egui::Label::new(RichText::new(text).small().color(theme::p().accent_text)).selectable(false).truncate()).on_hover_text(tip);
+                };
+                mod_cell(ui, name_w, |ui| title(ui, "Mod", "Search matches a mod's name, type, tags and note."));
+                for &col in &shown {
+                    edges.push(ui.cursor().left() - MOD_COL_GAP / 2.0);
+                    mod_cell(ui, self.columns.width(col), |ui| title(ui, col.title(), col.about().4));
+                }
+            });
+        });
+        let rect = head.response.rect;
+        let resp = ui.interact(rect, ui.scope_id().with("mod-heading"), Sense::click());
+        egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.mod_columns_menu(ui));
+        for (at, &x) in edges.iter().enumerate() {
+            let grab = egui::Rect::from_x_y_ranges(x - 4.0..=x + 4.0, rect.y_range());
+            let edge = ui.interact(grab, ui.scope_id().with(("mod-edge", at)), Sense::click_and_drag()).on_hover_text_at_pointer("Drag to resize. Double-click to fit.");
+            if edge.hovered() || edge.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                ui.painter().vline(x, rect.y_range(), Stroke::new(2.0, theme::p().gold));
+            }
+            if edge.dragged() {
+                self.columns.drag(at, edge.drag_delta().x, name_w);
+            }
+            if edge.double_clicked() {
+                // The column the edge ends; the name has what is left, so its edge fits the next.
+                self.fit_mod_col(ui, shown[at.saturating_sub(1)]);
+            }
+            self.save_columns |= edge.drag_stopped();
+        }
+        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::p().line));
+        edges
+    }
+
+    /// The heading's right-click menu.
+    fn mod_columns_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Columns").small().color(theme::p().weak));
+        for col in ModCol::ALL {
+            let on = &mut self.columns.on[col as usize];
+            self.save_columns |= ui.checkbox(on, col.title()).on_hover_text(col.about().4).changed();
+        }
+        ui.separator();
+        if ui.add(theme::button(theme::Kind::Regular, "Fit all columns")).on_hover_text("Each as wide as its longest entry. The name takes the rest.").clicked() {
+            for col in self.columns.shown() {
+                self.fit_mod_col(ui, col);
+            }
+            ui.close();
+        }
+        if ui.add(theme::button(theme::Kind::Regular, "Defaults")).on_hover_text("The columns and widths the launcher came with.").clicked() {
+            self.columns = Columns::default();
+            self.save_columns = true;
+            ui.close();
+        }
+    }
+
+    /// Keeps the columns in the INI once a drag ends or a choice is made.
+    pub(super) fn keep_columns(&mut self) {
+        if std::mem::take(&mut self.save_columns) {
+            let text = self.columns.text();
+            self.set_launcher_key("ModColumns", &text);
+            if let Some(w) = self.plugin_origin_w {
+                self.set_launcher_key("PluginOriginWidth", &format!("{w:.0}"));
+            }
+        }
+    }
+}
+
+/// Faint lines down a table at its columns' edges.
+pub(super) fn column_lines(ui: &egui::Ui, edges: &[f32]) {
+    let clip = ui.clip_rect();
+    for &x in edges {
+        ui.painter().vline(x, clip.y_range(), Stroke::new(1.0, theme::p().line.gamma_multiply(0.6)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edge_moves_with_the_pointer_and_nothing_else_does() {
+        let mut c = Columns::default();
+        let (taken, name) = (c.taken(), 300.0);
+        // Between Type and Tags.
+        c.drag(1, 20.0, name);
+        assert_eq!((c.width(ModCol::Type), c.width(ModCol::Tags)), (116.0, 88.0));
+        assert_eq!(c.taken(), taken);
+        // Neither column goes below the narrowest.
+        c.drag(1, 500.0, name);
+        assert_eq!(c.width(ModCol::Tags), NARROWEST);
+        c.drag(1, -500.0, name);
+        assert_eq!(c.width(ModCol::Type), NARROWEST);
+        // The name's edge: what Type gives, the name has; and the name keeps its least.
+        c.drag(0, -1000.0, name);
+        assert_eq!(c.width(ModCol::Type), NARROWEST + name - NAME_NARROWEST);
+    }
+
+    #[test]
+    fn columns_are_kept_and_a_broken_line_does_no_harm() {
+        let mut c = Columns::default();
+        c.on[ModCol::Notes as usize] = true;
+        c.on[ModCol::Type as usize] = false;
+        c.fit(ModCol::Notes, 201.3);
+        assert_eq!(Columns::read(Some(&c.text())), c);
+        assert_eq!(Columns::read(None), Columns::default());
+        let odd = Columns::read(Some("tags:NaN,,-conflicts,wat:3,priority:9999"));
+        assert_eq!((odd.width(ModCol::Tags), odd.width(ModCol::Priority)), (108.0, WIDEST));
+        assert!(!odd.shown().contains(&ModCol::Conflicts));
+    }
+
+    #[test]
+    fn a_download_name_tells_the_number_and_the_version() {
+        let ok = |name: &str, id: u32, version: &str| assert_eq!(nexus_name(name), Some((id, version.to_string())), "{name}");
+        ok("B42 Optics-81641-0-21b-1707330650", 81641, "0.21b");
+        ok("00 - Pool Items-82577-1-0-1692282849", 82577, "1.0");
+        ok("Better Posture V1_0-50804-1-0", 50804, "1.0");
+        ok("Too Many Companions 100798 0.9.2 2026-12-20T12-53Z LgBMRMoX", 100798, "0.9.2");
+        ok("NVForever Menu 101179 1 2026-12-21T09-00Z abcdefgh", 101179, "1");
+        for none in ["SIGMA walk - people only", "No Indoor Dust - NVF", "My mod 2", "Real Time Settler ESM-36922", "", "é-é"] {
+            assert_eq!(nexus_name(none), None, "{none}");
+        }
+    }
+}
