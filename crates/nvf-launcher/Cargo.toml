@@ -46,7 +46,8 @@ nvf-dlss-files = { path = "../nvf-dlss-files", optional = true }
 # A new install ID after "Delete them now" (src/reports.rs), as the game makes it.
 uuid = { version = "1", features = ["v4"], optional = true }
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: the Save Cleaner copies what it does not change as it is written (src/save_cleaner.rs).
+serde_json = { workspace = true, features = ["raw_value"] }
 # The window (docs/design/launcher.md): egui through eframe on OpenGL (glow), not wgpu, so
 # the launcher stays small and starts on any GPU driver. MIT/Apache-2.0. No `accesskit` (screen
 # readers) yet: on Linux it brings zbus/zvariant, unmaintained (RustSec), which deny.toml refuses.

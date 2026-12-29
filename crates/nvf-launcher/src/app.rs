@@ -18,6 +18,7 @@ use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
 mod ask_boxes;
+mod cleaner;
 mod columns;
 mod compact;
 mod conflicts;
@@ -424,6 +425,8 @@ pub struct App {
     note_wrap_w: f32,
     /// A save to delete, or (true) to put its backup back.
     save_ask: Option<(PathBuf, bool)>,
+    /// The Save Cleaner while it is open (src/app/cleaner.rs).
+    cleaner: Option<cleaner::Cleaner>,
     /// The saves with a backup of the player's own.
     save_backups: HashSet<PathBuf>,
     /// Delete all in the Downloads tab has been pressed.
@@ -1222,6 +1225,7 @@ impl App {
             note_row_h: HashMap::new(),
             note_wrap_w: 0.0,
             save_ask: None,
+            cleaner: None,
             save_backups: HashSet::new(),
             downloads_ask: false,
             clash_gen: 0,
@@ -9325,9 +9329,15 @@ impl App {
 
 
     fn saves_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Saves").small().color(theme::p().accent_text)).on_hover_text("The save Continue uses. Right-click one to back it up or delete it.");
         let running = self.running();
-        let mut back_up = None;
+        let (mut back_up, mut clean) = (None, None);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Saves").small().color(theme::p().accent_text)).on_hover_text("The save Continue uses. Right-click one to back it up or delete it.");
+            let tip = "Finds what a save no longer needs and makes a cleaned copy. Your save isn't changed.";
+            if ui.add_enabled(!running && !self.saves.is_empty(), theme::button(theme::Kind::Regular, "Save Cleaner…").small()).on_hover_text(tip).on_disabled_hover_text(if running { "The game is running." } else { "No saves found." }).clicked() {
+                clean = self.newest.as_ref().map(|s| s.path.clone());
+            }
+        });
         if self.saves.is_empty() {
             ui.label(RichText::new("No saves found.").small().color(theme::p().weak));
             return;
@@ -9338,7 +9348,7 @@ impl App {
             for (i, save) in self.saves.iter().enumerate() {
                 let on = current.as_ref().is_some_and(|p| p == &save.path);
                 let kept = self.save_backups.contains(&save.path);
-                let row = ui.add(theme::selectable(theme::Kind::Regular, on, format!("{} · {}{}", save.name, save.detail, if kept { " · backed up" } else { "" })));
+                let row = ui.add(theme::selectable(theme::Kind::Regular, on, format!("{} · {} · {}{}", cleaner::stem(&save.path), save.name, save.detail, if kept { " · backed up" } else { "" })));
                 if row.clicked() {
                     pick = Some(i);
                 }
@@ -9350,6 +9360,10 @@ impl App {
                     let why = if running { "The game is running." } else { "This save has no backup yet." };
                     if ui.add_enabled(kept && !running, theme::button(theme::Kind::Regular, "Restore backup…")).on_disabled_hover_text(why).clicked() {
                         self.save_ask = Some((save.path.clone(), true));
+                        ui.close();
+                    }
+                    if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Clean…")).on_hover_text("Opens the Save Cleaner with this save.").on_disabled_hover_text("The game is running.").clicked() {
+                        clean = Some(save.path.clone());
                         ui.close();
                     }
                     if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Delete…")).on_disabled_hover_text("The game is running.").clicked() {
@@ -9365,6 +9379,9 @@ impl App {
         if let Some(path) = back_up {
             let done = guard_write(&save_backup(&path), self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| copy_whole(&path, &save_backup(&path)));
             self.after_save_act(&path, done, "backed up");
+        }
+        if let Some(path) = clean {
+            self.open_cleaner(path, ui.ctx());
         }
     }
 

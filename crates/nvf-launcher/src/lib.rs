@@ -62,6 +62,8 @@ mod reports;
 #[cfg(feature = "desktop")]
 pub mod skin_geometry;
 #[cfg(feature = "desktop")]
+mod save_cleaner;
+#[cfg(feature = "desktop")]
 mod settings_presets;
 pub mod start;
 #[cfg(feature = "desktop")]

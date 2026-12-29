@@ -48,7 +48,6 @@ const TOPICS: &[Topic] = &[
             ("What is archive invalidation?", "The original game keeps its textures and models in big archives, and could ignore a mod's loose files because it trusted the archive. Archive invalidation told it to use the mod's file instead. In NVForever a loose file always wins over an archive."),
             ("How do I install a mod again?", "The Downloads tab keeps the archives you installed. Use the same name to replace the mod."),
             ("Can I undo a bad change?", "Yes, if you pressed Back up first. Restore goes back to that mod list and load order. The mods' own files aren't part of a backup."),
-            ("Can I back up a save?", "Yes. Right-click it in the Saves tab. Restore backup puts that copy back, and the save it replaces goes to the Recycle Bin."),
             ("Where do my MCM settings go?", "Into a folder called Config inside your mods folder. The game writes them there itself. It isn't a mod, so it isn't in the list."),
             ("The Downloads folder is huge. Can I empty it?", "Yes. Delete all, in the Downloads tab. Your mods stay, but you'd have to download an archive again to reinstall it."),
             ("What is a profile?", "A mod list and a load order with a name. Keep one for each playthrough and switch at the top of the page. All profiles share the same mods folder."),
@@ -70,6 +69,19 @@ const TOPICS: &[Topic] = &[
             ("Why does it need a key?", "Nexus only hands downloads to a program that has a key from your account. It stays on this PC and only ever goes to Nexus. Disconnect deletes it here."),
             ("Why does a page open instead of a download?", "Only Nexus Premium accounts can download straight from the launcher. Without it, press Slow Download on the page and the file comes here."),
             ("Why is a mod's Update empty?", "The launcher can't tell which file it is. That's so for mods you made or renamed, and ones from other sites."),
+        ],
+    ),
+    (
+        "Saves and the Save Cleaner",
+        "Backing up a save, and clearing out what old mods left in it.",
+        &[
+            ("Can I back up a save?", "Yes. Right-click it in the Saves tab. Restore backup puts that copy back, and the save it replaces goes to the Recycle Bin."),
+            ("What does the Save Cleaner do?", "It looks through a save for things nothing uses any more and makes a cleaned copy. Open it in the Saves tab, or right-click a save. Your save isn't changed, so you can always go back to it."),
+            ("What are unused script copies?", "Some mods are made of loose scripts. The game saves another copy of them each time you load and never uses the old ones again, so your saves keep growing. They are safe to remove, and are often most of a big save."),
+            ("What are old references?", "Things a mod used to add but doesn't any more, after an update or another version of it. They no longer lead anywhere."),
+            ("What about mods I've removed?", "The game clears those out itself when it loads the save. The Save Cleaner lists them, so you know what will go."),
+            ("Can I remove a mod's scripts?", "Yes, but it can break that mod. Its scripts forget everything and start again, so quests, companions and menus can get stuck. Use it for a mod that is stuck already, or one you're about to remove, and keep the old save until you're sure."),
+            ("Do I need to clean every save?", "No. Do it when your saves get big, or after a big change to your mods."),
         ],
     ),
     (

@@ -383,6 +383,7 @@ impl App {
             || self.profile_delete_ask
             || self.list_ask.is_some()
             || self.save_ask.is_some()
+            || self.cleaner.is_some()
             || self.downloads_ask
             || self.home_job.is_some()
     }

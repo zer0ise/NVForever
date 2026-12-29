@@ -56,6 +56,8 @@ impl App {
             self.download_box(ctx);
         } else if self.downloads_ask {
             self.downloads_box(ctx);
+        } else if self.cleaner.is_some() {
+            self.cleaner_box(ctx);
         } else if self.save_ask.is_some() {
             self.save_box(ctx);
         } else if self.nexus.asks() {
