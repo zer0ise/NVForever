@@ -340,6 +340,16 @@ pub struct App {
     plugin_sort: PluginSort,
     /// How many plugins each mod contains.
     folder_counts: HashMap<String, usize>,
+    /// `modlist::folder_kind` of each mod's files, from the last folder scan.
+    folder_warnings: HashMap<String, &'static str>,
+    /// `conflict_counts` of each mod's clashes, made with them (`recompute_clashes`).
+    clash_counts: HashMap<String, (usize, usize, usize, usize)>,
+    /// How tall a mod's row and a separator's row were last drawn, for the rows off screen.
+    mod_row_h: [f32; 2],
+    /// Each plugin row's height by its place, and the width they were drawn at (a long name
+    /// wraps), for the rows off screen.
+    plugin_row_h: HashMap<usize, f32>,
+    plugin_row_w: f32,
     /// Loose files and plugins in each mod, relative to its Data folder when it has one.
     folder_files: HashMap<String, Vec<String>>,
     /// What each mod folder holds: data, game-root or both (`modlist::folder_type`), or
@@ -926,10 +936,8 @@ impl PluginSort {
 /// files `plugins::layered_plugin_files` takes from `mods_top`.
 fn loose_plugins(mods: &Path) -> HashSet<String> {
     let Ok(rd) = std::fs::read_dir(mods) else { return HashSet::new() };
-    rd.flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).filter(|n| plugins::is_plugin(n)).map(str::to_ascii_lowercase))
+    // The name first: only a plugin's is worth a question to the disk.
+    rd.flatten().map(|e| e.path()).filter_map(|p| p.file_name().and_then(|n| n.to_str()).filter(|n| plugins::is_plugin(n) && p.is_file()).map(str::to_ascii_lowercase))
         .collect()
 }
 
@@ -1102,6 +1110,11 @@ impl App {
             loose_plugins: HashSet::new(),
             plugin_sort: PluginSort::Load,
             folder_counts: HashMap::new(),
+            folder_warnings: HashMap::new(),
+            clash_counts: HashMap::new(),
+            mod_row_h: [0.0; 2],
+            plugin_row_h: HashMap::new(),
+            plugin_row_w: 0.0,
             folder_files: HashMap::new(),
             folder_types: HashMap::new(),
             content_types: HashMap::new(),
@@ -2758,6 +2771,18 @@ pub(crate) fn shared_paths_text(clashes: &HashMap<String, Vec<Clash>>, name: &st
     lines.join("\n")
 }
 
+/// Takes the room of a list row that is off screen, `height` tall as it was when last drawn,
+/// and says where it is. `None` when the row is to be drawn: it shows, or its height is not
+/// known yet.
+fn off_screen_row(ui: &mut egui::Ui, height: f32) -> Option<egui::Rect> {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width().max(1.0), height));
+    // One row more each way, so a row is there before the scroll reaches it.
+    if height <= 0.0 || ui.is_rect_visible(rect.expand2(Vec2::new(0.0, height))) {
+        return None;
+    }
+    Some(ui.allocate_space(rect.size()).1)
+}
+
 /// The move cursor over a list row's grip alone: the rest of the row can be dragged too, but a
 /// hand over every row reads as a drag that never ended.
 fn grip_cursor(row: &egui::Response) {
@@ -2774,35 +2799,40 @@ fn drag_lost(ctx: &egui::Context) -> bool {
 }
 
 pub(crate) fn mod_file_keys(folder: &Path) -> Vec<String> {
-    let root = if folder.join("Data").is_dir() { folder.join("Data") } else { folder.to_path_buf() };
+    let root = plugins::mod_content_root(folder);
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for entry in rd.flatten() {
-            // The type comes with the listing: one question to the disk per entry, not two.
-            let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_symlink() {
-                continue;
-            }
-            let path = entry.path();
-            if kind.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            let Ok(rel) = path.strip_prefix(&root) else { continue };
-            let key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-            // MO2's record of the mod at its top (`meta.ini`) is not a file for the game, so two
-            // mods installed by MO2 do not conflict over it [observed: an MO2-installed mod's
-            // folder holds one, docs/spec-notes/ext-jg-nif-camera.md]. One deeper down is kept.
-            if !key.is_empty() && !crate::modlist::is_mo2_meta(&key) {
-                out.push(key);
-            }
-        }
+        file_keys_in(&root, &dir, &mut stack, &mut out);
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// One directory of [`mod_file_keys`]: its files' keys go to `out`, its folders to `dirs`.
+fn file_keys_in(root: &Path, dir: &Path, dirs: &mut Vec<PathBuf>, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        // The type comes with the listing: one question to the disk per entry, not two.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if kind.is_dir() {
+            dirs.push(path);
+            continue;
+        }
+        let Ok(rel) = path.strip_prefix(root) else { continue };
+        let key = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        // MO2's record of the mod at its top (`meta.ini`) is not a file for the game, so two
+        // mods installed by MO2 do not conflict over it [observed: an MO2-installed mod's
+        // folder holds one, docs/spec-notes/ext-jg-nif-camera.md]. One deeper down is kept.
+        if !key.is_empty() && !crate::modlist::is_mo2_meta(&key) {
+            out.push(key);
+        }
+    }
 }
 
 /// Every file below the overwrite folder: its path with forward slashes and the case it has on
@@ -3121,34 +3151,39 @@ fn note_files(files: &HashMap<String, Vec<String>>, folder: &str, plugin: &str) 
 }
 
 pub(crate) fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<String>>) -> HashMap<String, Vec<Clash>> {
-    let mut owners: HashMap<String, Vec<String>> = HashMap::new();
-    for (name, on) in rows {
-        if !on {
-            continue;
-        }
-        let Some(list) = files.get(name) else { continue };
-        for file in list {
-            let who = owners.entry(file.clone()).or_default();
-            if who.last().map(String::as_str) != Some(name.as_str()) {
-                who.push(name.clone());
+    // Most files have one owner: those are only looked up. `more` holds the shared ones.
+    let mut first: HashMap<&str, usize> = HashMap::with_capacity(files.values().map(Vec::len).sum());
+    let mut more: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (name, _)) in rows.iter().enumerate().filter(|(_, (_, on))| *on) {
+        for file in files.get(name).into_iter().flatten() {
+            match first.entry(file.as_str()) {
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(i);
+                }
+                std::collections::hash_map::Entry::Occupied(one) => {
+                    let who = more.entry(file.as_str()).or_insert_with(|| vec![*one.get()]);
+                    if who.last().is_some_and(|&last| rows[last].0 != *name) {
+                        who.push(i);
+                    }
+                }
             }
         }
     }
-    let mut grouped: HashMap<(String, String, bool), Vec<String>> = HashMap::new();
-    for (file, who) in owners {
-        if who.len() < 2 {
-            continue;
-        }
-        let winner = who.last().cloned().unwrap_or_default();
-        for loser in &who[..who.len() - 1] {
-            grouped.entry((winner.clone(), loser.clone(), true)).or_default().push(file.clone());
-            grouped.entry((loser.clone(), winner.clone(), false)).or_default().push(file.clone());
+    // By (winner, loser): the files the winner's copy is used for.
+    let mut grouped: HashMap<(usize, usize), Vec<&str>> = HashMap::new();
+    for (file, who) in more {
+        if let Some((&winner, losers)) = who.split_last() {
+            for &loser in losers {
+                grouped.entry((winner, loser)).or_default().push(file);
+            }
         }
     }
     let mut out: HashMap<String, Vec<Clash>> = HashMap::new();
-    for ((folder, other, wins), mut found) in grouped {
-        found.sort();
-        out.entry(folder).or_default().push(Clash { other, files: found, wins });
+    for ((winner, loser), mut found) in grouped {
+        found.sort_unstable();
+        let found: Vec<String> = found.into_iter().map(str::to_string).collect();
+        out.entry(rows[winner].0.clone()).or_default().push(Clash { other: rows[loser].0.clone(), files: found.clone(), wins: true });
+        out.entry(rows[loser].0.clone()).or_default().push(Clash { other: rows[winner].0.clone(), files: found, wins: false });
     }
     for notes in out.values_mut() {
         notes.sort_by(|a, b| b.wins.cmp(&a.wins).then_with(|| a.other.cmp(&b.other)));
@@ -3156,8 +3191,6 @@ pub(crate) fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<S
     out
 }
 
-/// How a mod's clash notes read: the other mods it wins and loses shared files against, then
-/// the shared files each way.
 pub(crate) fn conflict_counts(notes: &[Clash]) -> (usize, usize, usize, usize) {
     let wins: Vec<&Clash> = notes.iter().filter(|n| n.wins).collect();
     let loses: Vec<&Clash> = notes.iter().filter(|n| !n.wins).collect();
@@ -3215,11 +3248,8 @@ fn data_plugin_files(data: &Path) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
     for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_symlink() || !path.is_file() {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if plugins::is_plugin(name) {
+        if plugins::is_plugin(name) && !path.is_symlink() && path.is_file() {
             out.insert(name.to_ascii_lowercase(), path);
         }
     }
@@ -4530,6 +4560,7 @@ impl App {
     fn recompute_clashes(&mut self) {
         let rows: Vec<(String, bool)> = self.mod_rows.iter().map(|r| (r.name.clone(), r.on)).collect();
         self.clashes = clash_notes(&rows, &self.folder_files);
+        self.clash_counts = self.clashes.iter().map(|(name, notes)| (name.clone(), conflict_counts(notes))).collect();
     }
 
     /// What the plugin files of the check come from: the folder scan and the mod folders'
@@ -5828,8 +5859,7 @@ impl App {
         let mod_find = self.mod_find.trim().to_ascii_lowercase();
         // The mod the picked plugin's origin names (the Origin column), on or off.
         let marked = self.picked_plugin.clone().and_then(|key| {
-            let in_data = self.game().is_some_and(|g| g.data_file(&key).is_some());
-            match self.plugin_origin(&key, in_data) {
+            match self.plugin_origin(&key, self.data_plugins.contains_key(&key)) {
                 Some(Origin::Mod(name) | Origin::Off(name)) => Some(name),
                 _ => None,
             }
@@ -5848,6 +5878,7 @@ impl App {
             let mut moved: Option<(usize, usize)> = None;
             let mut menu: Option<ModAct> = None;
             let mut rects = Vec::with_capacity(n);
+            let fold_all = (self.mod_rows.iter().any(|r| r.separator && !r.collapsed), self.mod_rows.iter().any(|r| r.separator && r.collapsed));
             for i in 0..n {
                 let name = self.mod_rows[i].name.clone();
                 let separator = self.mod_rows[i].separator;
@@ -5859,15 +5890,23 @@ impl App {
                 let mut on = self.mod_rows[i].on;
                 let dragged = self.mod_drag == Some(i);
                 let shown = marked.as_deref() == Some(name.as_str());
+                if let Some(rect) = off_screen_row(ui, self.mod_row_h[usize::from(separator)]).filter(|_| !dragged) {
+                    if self.mod_jump && shown {
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                        self.mod_jump = false;
+                    }
+                    rects.push(rect);
+                    continue;
+                }
                 let selected = self.mod_selected.contains(&name);
                 let fill = if dragged || shown || selected { theme::p().selected } else { theme::p().card };
                 let stroke = if dragged || shown || selected { Stroke::new(1.0, if (shown || selected) && !dragged { theme::p().gold } else { theme::p().gold_dim }) } else { Stroke::NONE };
                 let mut box_changed = false;
                 let mut fold_toggle = false;
-                let warning = crate::modlist::folder_kind(self.folder_files.get(&name).map(Vec::as_slice).unwrap_or(&[]));
+                let warning = self.folder_warnings.get(&name).copied().unwrap_or_else(|| crate::modlist::folder_kind(&[]));
                 let kind = self.folder_types.get(&name).copied().unwrap_or("");
                 let count = self.folder_counts.get(&name).copied().unwrap_or(0);
-                let (wins, loses, won_files, lost_files) = self.clashes.get(&name).map(|notes| conflict_counts(notes)).unwrap_or((0, 0, 0, 0));
+                let (wins, loses, won_files, lost_files) = self.clash_counts.get(&name).copied().unwrap_or((0, 0, 0, 0));
                 let source = self.mod_sources.get(&name).cloned();
                 let own_tags = self.mod_tags.contains_key(&name.to_ascii_lowercase());
                 let tags = self.shown_tags(&name);
@@ -5973,11 +6012,10 @@ impl App {
                     self.mods_dirty = true;
                 }
                 let resp = row.response;
-                let shared = self.shared_paths(&name);
+                let shared = self.clashes.contains_key(&name);
                 let folded = self.mod_rows[i].collapsed;
-                let fold_all = (self.mod_rows.iter().any(|r| r.separator && !r.collapsed), self.mod_rows.iter().any(|r| r.separator && r.collapsed));
                 resp.container_context_menu(|ui| {
-                    Self::mod_row_menu(ui, on, i, n, !shared.is_empty(), locked, separator, folded, fold_all, self.plugin_only_folder.as_deref() == Some(name.as_str()), &shared, self.drag_undo.is_some(), &mut menu);
+                    Self::mod_row_menu(ui, on, i, n, shared, locked, separator, folded, fold_all, self.plugin_only_folder.as_deref() == Some(name.as_str()), &|| self.shared_paths(&name), self.drag_undo.is_some(), &mut menu);
                 });
                 if resp.secondary_clicked() && !separator {
                     self.mod_selected.right_click(&name);
@@ -5998,6 +6036,7 @@ impl App {
                     self.mod_jump = false;
                 }
                 grip_cursor(&resp);
+                self.mod_row_h[usize::from(separator)] = resp.rect.height();
                 rects.push(resp.rect);
             }
             if drag_lost(ui.ctx()) {
@@ -6076,10 +6115,6 @@ impl App {
                 }
             });
         }
-        let in_data: HashSet<String> = {
-            let names: Vec<String> = self.mods.as_ref().map(|l| l.entries.iter().map(|e| e.name.clone()).collect()).unwrap_or_default();
-            self.game().map(|g| names.into_iter().filter(|name| g.data_file(name).is_some()).map(|name| name.to_ascii_lowercase()).collect()).unwrap_or_default()
-        };
         // Each entry's origin, in load order; the view order, which a sort changes and nothing else.
         let origins_now: Vec<Option<Origin>> = self
             .mods
@@ -6089,7 +6124,8 @@ impl App {
                     .iter()
                     .map(|e| {
                         let key = e.name.to_ascii_lowercase();
-                        let here = in_data.contains(&key);
+                        // As the last folder scan saw `Data`: one is made when the window gets focus.
+                        let here = self.data_plugins.contains_key(&key);
                         self.plugin_origin(&key, here)
                     })
                     .collect()
@@ -6153,6 +6189,12 @@ impl App {
         let mut menu: Option<PluginAct> = None;
         egui::ScrollArea::both().id_salt("plugin-rows").auto_shrink([false, false]).show(ui, |ui| {
             let mut rects = Vec::with_capacity(n);
+            // Another width wraps the names at other places.
+            let width = ui.available_width();
+            if (self.plugin_row_w - width).abs() > 0.5 {
+                self.plugin_row_w = width;
+                self.plugin_row_h.clear();
+            }
             let mut last_esm = false;
             let mut toggled = false;
             for &i in &view {
@@ -6175,6 +6217,10 @@ impl App {
                 last_esm = is_esm[i];
                 let base = is_base[i];
                 let dragged = self.mods_drag == Some(i);
+                if let Some(rect) = off_screen_row(ui, self.plugin_row_h.get(&i).copied().unwrap_or(0.0)).filter(|_| !dragged) {
+                    rects.push(rect);
+                    continue;
+                }
                 let picked = self.plugin_selected.contains(&e.name.to_ascii_lowercase());
                 let fill = if dragged || picked { theme::p().selected } else { theme::p().card };
                 let stroke = if dragged { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
@@ -6303,6 +6349,7 @@ impl App {
                         grip_cursor(&resp);
                     }
                 }
+                self.plugin_row_h.insert(i, resp.rect.height());
                 rects.push(resp.rect);
             }
             if let Some(act) = menu.take() {
@@ -6349,6 +6396,7 @@ impl App {
                 }
                 let rows: Vec<(String, bool)> = self.mod_rows.iter().map(|r| (r.name.clone(), r.on)).collect();
                 self.clashes = clash_notes(&rows, &self.folder_files);
+                self.clash_counts = self.clashes.iter().map(|(name, notes)| (name.clone(), conflict_counts(notes))).collect();
             }
             if drag_lost(ui.ctx()) {
                 self.mods_drag = None;
@@ -7279,7 +7327,7 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn mod_row_menu(ui: &mut egui::Ui, _on: bool, index: usize, count: usize, shared: bool, locked: bool, separator: bool, folded: bool, fold_all: (bool, bool), filtering: bool, paths: &str, can_undo: bool, act: &mut Option<ModAct>) {
+    fn mod_row_menu(ui: &mut egui::Ui, _on: bool, index: usize, count: usize, shared: bool, locked: bool, separator: bool, folded: bool, fold_all: (bool, bool), filtering: bool, paths: &dyn Fn() -> String, can_undo: bool, act: &mut Option<ModAct>) {
         if can_undo && ui.add(theme::button(theme::Kind::Regular, "Undo last drag")).clicked() {
             *act = Some(ModAct::Undo);
             ui.close();
@@ -7358,8 +7406,9 @@ impl App {
             ui.close();
         }
         if ui.add_enabled(shared, theme::button(theme::Kind::Regular, "Copy conflict paths")).clicked() {
-            ui.ctx().copy_text(paths.to_string());
+            let paths = paths();
             *act = Some(ModAct::Copied(paths.lines().count()));
+            ui.ctx().copy_text(paths);
             ui.close();
         }
         if ui.add(theme::button(theme::Kind::Regular, if locked { "Unlock" } else { "Lock" })).on_hover_text("A locked row stays where it is when another row is dragged.").clicked() {
@@ -10637,6 +10686,32 @@ fn row_after_remove(row: usize, removed: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list row off screen counts as one widget, as a drawn one does: the rows after it keep
+    /// their ids while the list scrolls, so a drag or an open menu is not lost.
+    #[test]
+    fn a_row_off_screen_leaves_the_ids_of_the_next_rows_alone() {
+        let id_after = |skip: bool| {
+            let mut id = None;
+            let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                if skip {
+                    ui.add_space(50_000.0);
+                    assert!(off_screen_row(ui, 20.0).is_some());
+                } else {
+                    assert!(off_screen_row(ui, 20.0).is_none(), "a row that shows is drawn");
+                    assert!(off_screen_row(ui, 0.0).is_none(), "and one whose height is not known");
+                    ui.scope_builder(egui::UiBuilder::new().id_salt("row").sense(Sense::click()), |ui| {
+                        ui.label("a");
+                        ui.label("b");
+                    });
+                }
+                id = Some(ui.scope_builder(egui::UiBuilder::new().id_salt("next").sense(Sense::click()), |ui| ui.label("c")).response.id);
+            });
+            out.textures_delta.clear();
+            id
+        };
+        assert_eq!(id_after(true), id_after(false));
+    }
 
     #[test]
     fn a_listed_mod_without_a_folder_keeps_its_row_and_a_new_folder_starts_off() {

@@ -2,7 +2,7 @@
 //! launcher window gets focus back (#8196). The scan reads files and changes nothing; the page
 //! takes its result on the UI thread, so the list on screen stays until the new one is ready.
 
-use super::{data_plugin_files, loose_plugins, mod_file_keys, top_level_names, App, ModRow, Page};
+use super::{data_plugin_files, file_keys_in, loose_plugins, mod_file_keys, top_level_names, App, ModRow, Page};
 use crate::mod_select::ModSelection;
 use fnv_install::{guard_write, plugins, write_whole, EngineHome, GameInstall};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -128,10 +128,11 @@ struct Read {
 }
 
 /// Reads one folder: `None` when it cannot be listed (the row's folder is gone).
-fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str) -> Option<Read> {
+/// `files` are its `mod_file_keys` when they are listed already.
+fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str, files: Option<Vec<String>>) -> Option<Read> {
     let folder = mods.join(name);
     std::fs::read_dir(&folder).ok()?;
-    let files = mod_file_keys(&folder);
+    let files = files.unwrap_or_else(|| mod_file_keys(&folder));
     let kind = if folder.is_symlink() { "linked" } else { crate::modlist::folder_type(&files, &top_level_names(&folder)) };
     let note = std::fs::read_to_string(home.root.join("mod-meta").join(name).join("note.txt")).unwrap_or_default();
     let source = source_line(home, name);
@@ -146,12 +147,70 @@ fn read_folder(home: &EngineHome, mods: &std::path::Path, name: &str) -> Option<
     Some(Read { files, kind, types, note, source, listed, stamps })
 }
 
+/// How many threads read the mods folder. It waits on the disk more than it works, but Windows
+/// slows down when more ask at once [measured: 47,000 files in 8,400 folders, 24 threads: 1.0 s
+/// with one, 0.29 s with four, 0.18 s with eight, 0.23 s with 24].
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8)
+}
+
+/// `mod_file_keys` of each name's folder. The threads share the directories, not the mods: a
+/// texture pack of a thousand directories would otherwise keep one thread busy long after the
+/// others are done.
+fn list_files(mods: &std::path::Path, names: &[String]) -> Vec<Vec<String>> {
+    use std::sync::{Condvar, Mutex, PoisonError};
+    let roots: Vec<PathBuf> = names.iter().map(|name| plugins::mod_content_root(&mods.join(name))).collect();
+    // The directories still to read, each with its mod's place, and how many are being read:
+    // those may add more, so a thread stops only when both are none.
+    let todo = Mutex::new((roots.iter().cloned().enumerate().collect::<Vec<_>>(), 0usize));
+    let more = Condvar::new();
+    let out: Vec<Mutex<Vec<String>>> = names.iter().map(|_| Mutex::new(Vec::new())).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers() {
+            scope.spawn(|| {
+                let (mut dirs, mut keys) = (Vec::new(), Vec::new());
+                let mut left = todo.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    let Some((i, dir)) = left.0.pop() else {
+                        if left.1 == 0 {
+                            break;
+                        }
+                        left = more.wait(left).unwrap_or_else(PoisonError::into_inner);
+                        continue;
+                    };
+                    left.1 += 1;
+                    drop(left);
+                    file_keys_in(&roots[i], &dir, &mut dirs, &mut keys);
+                    if !keys.is_empty() {
+                        out[i].lock().unwrap_or_else(PoisonError::into_inner).append(&mut keys);
+                    }
+                    left = todo.lock().unwrap_or_else(PoisonError::into_inner);
+                    left.1 -= 1;
+                    let found = !dirs.is_empty();
+                    left.0.extend(dirs.drain(..).map(|dir| (i, dir)));
+                    if found || (left.0.is_empty() && left.1 == 0) {
+                        more.notify_all();
+                    }
+                }
+            });
+        }
+    });
+    out.into_iter()
+        .map(|keys| {
+            let mut keys = keys.into_inner().unwrap_or_else(PoisonError::into_inner);
+            keys.sort();
+            keys.dedup();
+            keys
+        })
+        .collect()
+}
+
 /// [`read_folder`] for each name, a few threads at once, the results in the names' order.
 fn read_folders(home: &EngineHome, mods: &std::path::Path, names: &[String]) -> Vec<Option<Read>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
-    // Reading a folder waits on the disk more than it works, so a few more threads than cores help.
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8).min(names.len().max(1));
+    let workers = workers().min(names.len().max(1));
+    let files: Vec<Mutex<Option<Vec<String>>>> = list_files(mods, names).into_iter().map(|keys| Mutex::new(Some(keys))).collect();
     let next = AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<Option<Read>>>> = names.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
@@ -159,14 +218,15 @@ fn read_folders(home: &EngineHome, mods: &std::path::Path, names: &[String]) -> 
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(name) = names.get(i) else { break };
-                let read = read_folder(home, mods, name);
+                let listed = files[i].lock().ok().and_then(|mut keys| keys.take());
+                let read = read_folder(home, mods, name, listed);
                 if let Ok(mut slot) = slots[i].lock() {
                     *slot = Some(read);
                 }
             });
         }
     });
-    slots.into_iter().zip(names).map(|(slot, name)| slot.into_inner().ok().flatten().unwrap_or_else(|| read_folder(home, mods, name))).collect()
+    slots.into_iter().zip(names).map(|(slot, name)| slot.into_inner().ok().flatten().unwrap_or_else(|| read_folder(home, mods, name, None))).collect()
 }
 
 /// A mod's install source as the table's tooltip shows it.
@@ -222,6 +282,7 @@ impl App {
         self.plugin_masters.clear();
         self.plugin_home.clear();
         self.folder_counts.clear();
+        self.folder_warnings.clear();
         self.folder_files.clear();
         self.folder_types.clear();
         self.content_types.clear();
@@ -262,6 +323,7 @@ impl App {
                 record.insert(key, f.plugins.iter().cloned().collect::<BTreeSet<_>>());
             }
             self.folder_counts.insert(row.name.clone(), f.plugins.len());
+            self.folder_warnings.insert(row.name.clone(), crate::modlist::folder_kind(&f.files));
             self.folder_types.insert(row.name.clone(), f.kind);
             self.content_types.insert(row.name.clone(), f.types);
             self.mod_notes.insert(row.name.clone(), f.note);
@@ -558,7 +620,7 @@ mod tests {
         // One untimed pass, so neither timed run pays for a cold disk cache.
         let _ = read_folders(&home, &mods, &names);
         let started = Instant::now();
-        let one_by_one: Vec<Option<Read>> = names.iter().map(|n| read_folder(&home, &mods, n)).collect();
+        let one_by_one: Vec<Option<Read>> = names.iter().map(|n| read_folder(&home, &mods, n, None)).collect();
         let serial = started.elapsed();
         let started = Instant::now();
         let together = read_folders(&home, &mods, &names);
@@ -581,7 +643,7 @@ mod tests {
         std::fs::write(mods.join("Loose.esp"), "top").unwrap();
         let names: Vec<String> = ["One", "Gone", "Two", "docs"].iter().map(|s| s.to_string()).collect();
         let together = read_folders(&home, &mods, &names);
-        let one_by_one: Vec<Option<Read>> = names.iter().map(|n| read_folder(&home, &mods, n)).collect();
+        let one_by_one: Vec<Option<Read>> = names.iter().map(|n| read_folder(&home, &mods, n, None)).collect();
         assert_eq!(one_by_one, together);
         assert!(together[1].is_none(), "the folder that is gone");
         assert_eq!(together[0].as_ref().map(|r| r.listed.clone()), Some(vec!["A.esp".to_string()]));

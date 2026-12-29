@@ -269,11 +269,13 @@ fn walk_plugins_seen(dir: &Path, depth: u8, out: &mut Vec<(String, PathBuf)>, se
     for entry in rd.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if path.is_dir() {
+        // The type comes with the listing; only a link has to be asked about.
+        let kind = entry.file_type().ok().filter(|k| !k.is_symlink());
+        if kind.map_or_else(|| path.is_dir(), |k| k.is_dir()) {
             if !skip_plugin_dir(name) {
                 dirs.push(path);
             }
-        } else if path.is_file() && is_plugin(name) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        } else if is_plugin(name) && kind.map_or_else(|| path.is_file(), |k| k.is_file()) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             out.push((name.to_string(), path));
         }
     }
@@ -298,11 +300,13 @@ fn walk_plugins_side_by_side(dir: &Path, depth: u8, out: &mut Vec<(String, PathB
     for entry in rd.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if path.is_dir() {
+        // The type comes with the listing; only a link has to be asked about.
+        let kind = entry.file_type().ok().filter(|k| !k.is_symlink());
+        if kind.map_or_else(|| path.is_dir(), |k| k.is_dir()) {
             if !skip_plugin_dir(name) {
                 dirs.push(path);
             }
-        } else if path.is_file() && is_plugin(name) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        } else if is_plugin(name) && kind.map_or_else(|| path.is_file(), |k| k.is_file()) && !out.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
             out.push((name.to_string(), path));
         }
     }
