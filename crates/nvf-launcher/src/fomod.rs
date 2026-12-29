@@ -4547,7 +4547,9 @@ mod tests {
         let mut w = conditional_wizard();
         let ctx = egui::Context::default();
         let frame = |w: &mut Wizard| {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| assert!(draw(ui.ctx(), w).is_none()));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| assert!(draw(ui.ctx(), w).is_none()));
+            // Nothing is drawn: egui panics when the font atlas is dropped unused.
+            out.textures_delta.clear();
         };
         frame(&mut w);
         assert!(w.needs_choice());
