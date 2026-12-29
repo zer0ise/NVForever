@@ -2817,6 +2817,19 @@ pub(crate) fn shared_paths_text(clashes: &HashMap<String, Vec<Clash>>, name: &st
     lines.join("\n")
 }
 
+/// A list row's colour, every other one a little towards the text's. Mixed from the theme's own
+/// colours, so it suits a light theme as well as a dark one.
+fn row_fill(stripe: bool) -> Color32 {
+    let p = theme::p();
+    if stripe { p.card.lerp_to_gamma(p.text, 0.09) } else { p.card }
+}
+
+/// A separator's row: brown in the amber theme, and in each other what its own accent gives.
+fn separator_fill() -> Color32 {
+    let p = theme::p();
+    p.card.lerp_to_gamma(p.gold, 0.24)
+}
+
 /// Room after a list's last row, so it can be scrolled clear of the edge and a row can be
 /// dropped below it.
 fn end_room(ui: &mut egui::Ui) -> egui::Rect {
@@ -5901,6 +5914,7 @@ impl App {
                 compact::thin_rows(ui);
             }
             let shown_cols = self.columns.shown();
+            let mut stripe = true;
             let colours_on = self.tag_colours_on();
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
@@ -5915,6 +5929,8 @@ impl App {
                     rects.push(egui::Rect::NOTHING);
                     continue;
                 }
+                // Every other mod, from the second one under each separator; hidden rows do not count.
+                stripe = separator || !stripe;
                 let mut on = self.mod_rows[i].on;
                 let dragged = self.mod_drag == Some(i);
                 let shown = marked.as_deref() == Some(name.as_str());
@@ -5927,7 +5943,7 @@ impl App {
                     continue;
                 }
                 let selected = self.mod_selected.contains(&name);
-                let fill = if dragged || shown || selected { theme::p().selected } else { theme::p().card };
+                let fill = if dragged || shown || selected { theme::p().selected } else if separator { separator_fill() } else { row_fill(stripe) };
                 let stroke = if dragged || shown || selected { Stroke::new(1.0, if (shown || selected) && !dragged { theme::p().gold } else { theme::p().gold_dim }) } else { Stroke::NONE };
                 let mut box_changed = false;
                 let mut fold_toggle = false;
@@ -6260,6 +6276,7 @@ impl App {
                 self.plugin_row_h.clear();
             }
             let mut last_esm = false;
+            let mut stripe = true;
             let mut toggled = false;
             for &i in &view {
                 let e = &mut list.entries[i];
@@ -6279,6 +6296,7 @@ impl App {
                     ui.separator();
                 }
                 last_esm = is_esm[i];
+                stripe = !stripe;
                 let base = is_base[i];
                 let dragged = self.mods_drag == Some(i);
                 if let Some(rect) = off_screen_row(ui, self.plugin_row_h.get(&i).copied().unwrap_or(0.0)).filter(|_| !dragged) {
@@ -6286,7 +6304,7 @@ impl App {
                     continue;
                 }
                 let picked = self.plugin_selected.contains(&e.name.to_ascii_lowercase());
-                let fill = if dragged || picked { theme::p().selected } else { theme::p().card };
+                let fill = if dragged || picked { theme::p().selected } else { row_fill(stripe) };
                 let stroke = if dragged { Stroke::new(1.0, theme::p().gold_dim) } else { Stroke::NONE };
                 let sense = if base { Sense::click() } else { Sense::click_and_drag() };
                 let mut name_rect = egui::Rect::NOTHING;
