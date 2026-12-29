@@ -70,6 +70,22 @@ pub(crate) fn short_name(folder: &str) -> &str {
     if short.is_empty() { folder } else { short }
 }
 
+/// Words from a page as a folder's name: without what a folder can't have in it, and not too long.
+fn folder_words(text: &str) -> String {
+    let kept: String = text.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '?' | '*')).map(|c| if matches!(c, '/' | '\\' | '|') { '-' } else { c }).collect();
+    let mut out = String::new();
+    for word in kept.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()) {
+        if out.len() + 1 + word.len() > 100 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out.trim_matches([' ', '.', '-']).to_string()
+}
+
 /// What an archive's name says of the file on Nexus it is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Named {
@@ -185,6 +201,26 @@ impl Page {
             None if mine.live() => News::Newest,
             None => News::Look,
         })
+    }
+
+    /// Whether `have` is the mod itself, not an extra from its page.
+    fn is_main(&self, have: &Named) -> bool {
+        self.find(have).is_none_or(|f| !matches!(f.category.as_str(), "UPDATE" | "OPTIONAL" | "MISCELLANEOUS"))
+    }
+
+    /// The name for the folder `have` is in: the mod's, or, for an extra or one of several files
+    /// from the page (`alone` false), with the file's own name after it.
+    pub fn title(&self, have: &Named, alone: bool) -> Option<String> {
+        let name = folder_words(&self.name);
+        if name.is_empty() {
+            return None;
+        }
+        if alone && self.is_main(have) {
+            return Some(name);
+        }
+        let file = folder_words(self.find(have).map_or(&have.short, |f| &f.name));
+        let holds = |a: &str, b: &str| a.to_lowercase().contains(&b.to_lowercase());
+        Some(if file.is_empty() { name } else if holds(&file, &name) { file } else { folder_words(&format!("{name} - {file}")) })
     }
 
     /// Whether `new` is another version of the file `old` is, so it should take its place.
@@ -663,6 +699,25 @@ mod tests {
         assert_eq!(version(page.news(&named("Gun 12345 1.0 2020-01-01T00-00Z mark1xx").unwrap())), "1.2");
         assert!(page.same_line(&named("Gun-12345-1-0-1700000000").unwrap(), &named("Gun-12345-1-2-1700200000").unwrap()));
         assert!(!page.same_line(&named("Gun-12345-1-2-1700200000").unwrap(), &named("Gun - Patch-12345-1-0-1700300000").unwrap()));
+    }
+
+    #[test]
+    fn a_mod_gets_its_pages_name_and_an_extra_its_own_too() {
+        let mut extra = file(2, 2, "Fast travel patch", "1.0", 1_700_000_500, "OPTIONAL");
+        let mut page = Page { name: "Better  Roads: The \"Long\" 15/95.".into(), files: vec![file(1, 1, "Main file", "1.0", 1_700_000_000, "MAIN"), extra.clone()], ..Default::default() };
+        let main = named("Main file-81641-1-0-1700000000").unwrap();
+        let patch = named("Fast travel patch-81641-1-0-1700000500").unwrap();
+        assert_eq!(page.title(&main, true).as_deref(), Some("Better Roads The Long 15-95"));
+        assert_eq!(page.title(&main, false).as_deref(), Some("Better Roads The Long 15-95 - Main file"));
+        // An extra never takes the mod's own name, even on its own.
+        assert_eq!(page.title(&patch, true).as_deref(), Some("Better Roads The Long 15-95 - Fast travel patch"));
+        // A file that already says whose it is.
+        extra.name = "Better Roads The Long 15-95 HD".into();
+        page.files[1] = extra;
+        assert_eq!(page.title(&patch, true).as_deref(), Some("Better Roads The Long 15-95 HD"));
+        page.name = "...".into();
+        assert_eq!(page.title(&main, true), None);
+        assert!(folder_words(&"word ".repeat(80)).len() <= 100);
     }
 
     #[test]

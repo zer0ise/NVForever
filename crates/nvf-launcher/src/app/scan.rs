@@ -239,7 +239,8 @@ pub(super) fn source_line(home: &EngineHome, name: &str) -> Option<String> {
     let file = lines.next()?;
     let when = lines.next().unwrap_or("");
     let file = std::path::Path::new(file).file_name().and_then(|n| n.to_str()).unwrap_or(file);
-    Some(format!("from {file} · {when}"))
+    // A renamed mod's old folder name has no time.
+    Some(format!("from {file} · {when}").trim_end_matches(" · ").to_string())
 }
 
 /// Adds the folders `found` that no row names, at the bottom (`on` or off), and takes the

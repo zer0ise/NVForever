@@ -6,9 +6,11 @@ use super::ask_boxes::{ask_box, small};
 use super::*;
 use crate::nexus::{self, keep, Account, Known, Link, Named, News, Page as ModPage, Progress};
 
+type Looked = Result<BTreeMap<u32, ModPage>, String>;
+
 /// A look for updates on its thread.
 struct Check {
-    rx: Receiver<Result<BTreeMap<u32, ModPage>, String>>,
+    rx: Receiver<Looked>,
     began: std::time::Instant,
 }
 
@@ -26,6 +28,7 @@ struct Download {
 enum Ask {
     Key,
     Links,
+    Names,
 }
 
 /// What the row menu asked for.
@@ -33,6 +36,7 @@ pub(super) enum NexusAct {
     Open(String),
     Get(String),
     Skip(String),
+    Name(String),
 }
 
 #[derive(Default)]
@@ -48,6 +52,9 @@ pub(super) struct Nexus {
     /// Links that came before there was a key.
     waiting: Vec<Link>,
     downloads: Vec<Download>,
+    /// Mods whose names are being asked for, and the names found: each mod's now and its new one.
+    naming: Option<(Receiver<Looked>, Vec<String>)>,
+    names: Vec<(String, String)>,
     /// Whether a key is kept, and what opens Nexus's links now: read when Downloads opens.
     connected: Option<bool>,
     opens: Option<String>,
@@ -222,6 +229,9 @@ impl App {
             }
             item(ui, if skipped { "Stop skipping the update" } else { "Skip this update" }, "Only this version. The next one shows again.", NexusAct::Skip(name.into()));
         }
+        let n = self.to_name(name).len();
+        let text = if n > 1 { format!("Fetch {n} mod names…") } else { "Fetch mod name…".into() };
+        item(ui, &text, "Gets the mod's name from its page on Nexus, to use in place of its download's name.", NexusAct::Name(name.into()));
         item(ui, "Open on Nexus", "Opens the mod's page in your browser.", NexusAct::Open(name.into()));
     }
 
@@ -232,6 +242,7 @@ impl App {
                     launch::open_url(&nexus::mod_page(have.mod_id));
                 }
             }
+            NexusAct::Name(name) => self.fetch_names(self.to_name(&name), ctx),
             NexusAct::Get(name) => {
                 let (Some(have), Some(News::Update(f))) = (self.nexus_of(&name), self.nexus.news.get(&name)) else { return };
                 let (id, file) = (have.mod_id, f.file_id);
@@ -254,6 +265,160 @@ impl App {
                 }
                 self.write_known();
             }
+        }
+    }
+
+    // ---- Names ----
+
+    /// The mods a click on `name`'s row is about: all picked ones when it is one of them. Only
+    /// those from Nexus.
+    fn to_name(&self, name: &str) -> Vec<String> {
+        if !self.mod_selected.contains(name) {
+            return vec![name.to_string()];
+        }
+        self.mod_rows.iter().filter(|r| !r.separator && self.mod_selected.contains(&r.name) && self.nexus_of(&r.name).is_some()).map(|r| r.name.clone()).collect()
+    }
+
+    fn fetch_names(&mut self, names: Vec<String>, ctx: &egui::Context) {
+        if self.running() {
+            self.message = Some(("The game is running: rename mods after it closes.".into(), true));
+            return;
+        }
+        if self.nexus.naming.is_some() {
+            return;
+        }
+        let ids: std::collections::BTreeSet<u32> = names.iter().filter_map(|n| self.nexus_of(n)).map(|n| n.mod_id).filter(|&id| self.nexus.page(id).is_none()).collect();
+        if ids.is_empty() {
+            return self.offer_names(&names);
+        }
+        let ids: Vec<u32> = ids.into_iter().collect();
+        self.message = Some(("Asking Nexus…".into(), false));
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(nexus::look(&ids));
+            ctx.request_repaint();
+        });
+        self.nexus.naming = Some((rx, names));
+    }
+
+    /// The name Nexus gives the file `have`, when its page is known. `but` is the mod it is for.
+    fn title_of(&self, have: &Named, but: &str) -> Option<String> {
+        let page = self.nexus.page(have.mod_id)?;
+        let alone = !self.mod_rows.iter().filter(|r| !r.separator && r.name != but).filter_map(|r| self.nexus_of(&r.name)).any(|o| o.mod_id == have.mod_id);
+        page.title(have, alone)
+    }
+
+    fn name_taken(&self, name: &str) -> bool {
+        self.mod_rows.iter().any(|r| !r.separator && r.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The name for an archive about to be installed, when no mod has it yet.
+    pub(super) fn title_for(&self, stem: &str) -> Option<String> {
+        self.title_of(&nexus::named(stem)?, "").filter(|t| !self.name_taken(t))
+    }
+
+    /// Each mod's new name. One that has its name already, or whose name another mod has even
+    /// with the version after it, is left out.
+    fn new_names(&self, names: &[String]) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for name in names {
+            let Some(have) = self.nexus_of(name) else { continue };
+            let Some(title) = self.title_of(&have, name) else { continue };
+            if title.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let free = |t: &str| !self.name_taken(t) && !out.iter().any(|(_, o)| o.eq_ignore_ascii_case(t));
+            let versioned = format!("{title} {}", have.version);
+            let pick = if free(&title) { Some(title) } else { Some(versioned).filter(|v| !have.version.is_empty() && free(v)) };
+            if let Some(new) = pick {
+                out.push((name.clone(), new));
+            }
+        }
+        out
+    }
+
+    /// One: the Rename box with the name filled in. More: a box that lists them.
+    fn offer_names(&mut self, names: &[String]) {
+        let mut found = self.new_names(names);
+        match found.len() {
+            0 => {
+                let known = names.iter().filter_map(|n| self.nexus_of(n)).any(|n| self.nexus.page(n.mod_id).is_some());
+                self.message = Some(match (known, names.len()) {
+                    (true, 1) => ("It has its name from Nexus already, or another mod has that name.".into(), false),
+                    (true, _) => ("They have their names from Nexus already.".into(), false),
+                    (false, _) => ("Nexus has no page for it any more.".into(), true),
+                });
+            }
+            1 => {
+                let (name, new) = found.remove(0);
+                self.message = None;
+                self.mod_rename = self.mod_rows.iter().position(|r| !r.separator && r.name == name);
+                self.mod_rename_text = new;
+            }
+            _ => {
+                self.message = None;
+                self.nexus.names = found;
+                self.nexus.ask = Some(Ask::Names);
+            }
+        }
+    }
+
+    fn names_box(&mut self, ctx: &egui::Context) {
+        let n = self.nexus.names.len();
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-nexus-names", &format!("Rename {}?", many(n, "mod")), 520.0, |ui| {
+            ui.label(small("Their names on Nexus, with the names they have now underneath. Their places in the list, notes and tags stay."));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (old, new) in &self.nexus.names {
+                    ui.add(egui::Label::new(new).truncate()).on_hover_text(new);
+                    ui.add(egui::Label::new(small(old)).truncate()).on_hover_text(old);
+                    ui.add_space(4.0);
+                }
+            });
+            self.box_error_line(ui);
+            answer = super::ask_boxes::buttons(ui, "Rename", "Cancel");
+        });
+        if answer.0 {
+            let (mut left, mut why) = (Vec::new(), String::new());
+            for (old, new) in std::mem::take(&mut self.nexus.names) {
+                let Some(index) = self.mod_rows.iter().position(|r| !r.separator && r.name == old) else { continue };
+                self.message = None;
+                self.mod_rename_text.clone_from(&new);
+                self.rename_mod(index, false);
+                // What went wrong, also with one that did get its name.
+                if let Some((said, true)) = self.message.take() {
+                    why = said;
+                }
+                if self.mod_rows[index].name != new {
+                    left.push((old, new));
+                }
+            }
+            // The list is read once, after the last.
+            self.refresh_plugin_notes();
+            let done = n - left.len();
+            self.box_error = Some(why).filter(|w| !w.is_empty());
+            if left.is_empty() {
+                self.nexus.ask = None;
+                self.message = Some(match self.box_error.take() {
+                    Some(why) => (why, true),
+                    None => (format!("Renamed {}.", many(done, "mod")), false),
+                });
+            }
+            self.nexus.names = left;
+        } else if answer.1 || escape {
+            self.nexus.ask = None;
+            self.nexus.names.clear();
+        }
+    }
+
+    /// An update the player skipped stays skipped under the mod's new name.
+    pub(super) fn skipped_follows(&mut self, from: &str, to: &str) {
+        let Some(known) = &mut self.nexus.known else { return };
+        if let Some(file) = known.skipped.remove(&from.to_ascii_lowercase()) {
+            known.skipped.insert(to.to_ascii_lowercase(), file);
+            self.write_known();
         }
     }
 
@@ -343,6 +508,25 @@ impl App {
             if let Some(who) = ended {
                 self.nexus.signing = None;
                 self.after_signing(who, ctx);
+            }
+        }
+        if let Some((rx, _)) = &self.nexus.naming {
+            let ended = match rx.try_recv() {
+                Err(TryRecvError::Empty) => None,
+                Ok(found) => Some(found),
+                Err(TryRecvError::Disconnected) => Some(Err("Nexus could not be asked. Try again.".into())),
+            };
+            if let Some(found) = ended {
+                let names = self.nexus.naming.take().map(|(_, names)| names).unwrap_or_default();
+                match found {
+                    Ok(pages) => {
+                        self.nexus.known.get_or_insert_default().pages.extend(pages);
+                        self.refresh_news();
+                        self.write_known();
+                        self.offer_names(&names);
+                    }
+                    Err(e) => self.message = Some((e, true)),
+                }
             }
         }
         if self.nexus.busy() == 0 {
@@ -522,6 +706,7 @@ impl App {
         match self.nexus.ask {
             Some(Ask::Key) => self.key_box(ctx),
             Some(Ask::Links) => self.links_box(ctx),
+            Some(Ask::Names) => self.names_box(ctx),
             None => {}
         }
     }

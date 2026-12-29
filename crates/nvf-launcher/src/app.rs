@@ -7155,6 +7155,12 @@ impl App {
             if typed.trim().is_empty() {
                 name = old;
             }
+        } else if let Some(title) = self.title_for(&stem) {
+            // The mod's own name, when Nexus has said it.
+            suggestions.push(title.clone());
+            if typed.trim().is_empty() {
+                name = title;
+            }
         }
         self.quick = Some(QuickAsk { source: path, name, suggestions });
     }
@@ -7980,6 +7986,11 @@ impl App {
     }
 
     fn rename_mod_at(&mut self, index: usize) {
+        self.rename_mod(index, true);
+    }
+
+    /// `last` is false for one of several: the caller reads the list again after the last one.
+    fn rename_mod(&mut self, index: usize, last: bool) {
         let Some(from) = self.mod_rows.get(index).map(|r| r.name.clone()) else { return };
         let to = match Self::one_name(&self.mod_rename_text) {
             Ok(name) => name,
@@ -8020,6 +8031,14 @@ impl App {
                     ));
                     return;
                 }
+                // A mod known to be from Nexus only by its folder's name: the old name is kept as
+                // where it came from, so its version, updates and page are still found.
+                if !self.mod_sources.contains_key(&from) && crate::nexus::named(&from).is_some() && crate::nexus::named(&to).is_none() {
+                    let dir = home.root.join("mod-meta").join(&to);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(dir.join("source.txt"), format!("{from}.\n"));
+                }
+                self.skipped_follows(&from, &to);
                 let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.forget_mod_plugins(&from);
                 self.mod_rows[index].name = to.clone();
@@ -8037,7 +8056,9 @@ impl App {
                 let had_tags = self.mod_tags.contains_key(&from.to_ascii_lowercase());
                 rekey_tags(&mut self.mod_tags, &from, &to);
                 let tags = if had_tags { self.write_mod_tags() } else { Ok(()) };
-                self.refresh_plugin_notes();
+                if last {
+                    self.refresh_plugin_notes();
+                }
                 self.log_mod(&format!("renamed {from} to {to}"));
                 let lists = if not_rewritten.is_empty() { String::new() } else { format!(" These lists could not be fully updated and may still name {from} (fix them by hand or rename back): {}.", not_rewritten.join(", ")) };
                 match tags {
