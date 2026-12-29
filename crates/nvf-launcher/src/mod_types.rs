@@ -77,7 +77,8 @@ fn archive_types(path: &Path) -> Vec<(&'static str, usize)> {
 }
 
 /// The types of the mod in `folder`, most files first: its loose files (`mod_file_keys`) and
-/// what its archives hold.
+/// what its archives hold. Then what its plugins are about, when their records tell: weather,
+/// lighting, or a patch for another mod.
 pub fn mod_types(folder: &Path, files: &[String]) -> Vec<&'static str> {
     let root = if folder.join("Data").is_dir() { folder.join("Data") } else { folder.to_path_buf() };
     let mut all = ranked(files.iter().map(String::as_str));
@@ -89,11 +90,17 @@ pub fn mod_types(folder: &Path, files: &[String]) -> Vec<&'static str> {
             }
         }
     }
-    if all.len() > 1 {
+    let mut about: Vec<&'static str> = Vec::new();
+    for file in files.iter().filter(|f| !f.contains('/') && (f.ends_with(".esp") || f.ends_with(".esm"))) {
+        if let Some(kind) = crate::plugin_facts::read(&root.join(file)).and_then(|facts| facts.kind()).filter(|k| !about.contains(k)) {
+            about.push(kind);
+        }
+    }
+    if all.len() + about.len() > 1 {
         all.retain(|(kind, _)| *kind != "plugin");
     }
     all.sort_by_key(|(kind, n)| (std::cmp::Reverse(*n), TYPES.iter().position(|t| t == kind)));
-    all.into_iter().map(|(kind, _)| kind).collect()
+    all.into_iter().map(|(kind, _)| kind).chain(about).collect()
 }
 
 /// Whether two tag lists name the same tags, whatever their order and case.
@@ -253,6 +260,18 @@ mod tests {
         assert!(mod_types(&folder, &keys(&["readme.txt"])).is_empty());
         // An archive that is not there or cannot be read says nothing.
         assert_eq!(mod_types(&folder, &keys(&["a.esp", "a.bsa"])), ["plugin"]);
+    }
+
+    #[test]
+    fn a_mod_says_what_its_plugin_is_about() {
+        let folder = std::env::temp_dir().join(format!("nvf-types-about-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).unwrap();
+        write("rain.esp", crate::plugin_facts::tests::plugin(&["FalloutNV.esm"], &[(b"WTHR", 1), (b"WTHR", 2), (b"CLMT", 3)]));
+        write("fix.esp", crate::plugin_facts::tests::plugin(&["FalloutNV.esm", "Guns.esp"], &[(b"WEAP", 0x0100_0001)]));
+        assert_eq!(mod_types(&folder, &keys(&["rain.esp", "textures/sky.dds"])), ["texture", "weather"]);
+        assert_eq!(mod_types(&folder, &keys(&["fix.esp"])), ["patch"]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

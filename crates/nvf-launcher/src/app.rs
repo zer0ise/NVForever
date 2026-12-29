@@ -32,6 +32,7 @@ mod presets;
 mod resources;
 pub(crate) mod pictures;
 pub(crate) mod scan;
+mod sorting;
 mod themes;
 mod toolbar;
 mod upkeep;
@@ -448,6 +449,7 @@ pub struct App {
     flag_new: Option<String>,
     flag_box: Option<String>,
     upkeep: upkeep::Upkeep,
+    sorting: sorting::Sorting,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
     mods_split: f32,
     warning: mods_warning::Warning,
@@ -1247,6 +1249,7 @@ impl App {
             flag_new: None,
             flag_box: None,
             upkeep: Default::default(),
+            sorting: Default::default(),
             mods_split: MODS_SPLIT_DEFAULT,
             warning: Default::default(),
             find_focus: false,

@@ -58,6 +58,7 @@ mod path_box;
 mod readable;
 #[cfg(feature = "desktop")]
 mod picture_loader;
+mod plugin_facts;
 mod plugin_pins;
 #[cfg(feature = "desktop")]
 mod reports;
@@ -67,6 +68,7 @@ pub mod skin_geometry;
 mod save_cleaner;
 #[cfg(feature = "desktop")]
 mod settings_presets;
+pub mod sorter;
 pub mod start;
 #[cfg(feature = "desktop")]
 mod system_dialog;
