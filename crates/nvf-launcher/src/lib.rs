@@ -54,6 +54,7 @@ mod path_box;
 mod readable;
 #[cfg(feature = "desktop")]
 mod picture_loader;
+mod plugin_pins;
 #[cfg(feature = "desktop")]
 mod reports;
 #[cfg(feature = "desktop")]

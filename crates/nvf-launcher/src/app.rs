@@ -11,6 +11,7 @@ use crate::intro;
 use crate::launch::{self, Start};
 use crate::news::{self, Post, Source};
 use crate::path_box::{self, PathBox, PathKind};
+use crate::plugin_pins::{self, Pins};
 use crate::system_dialog;
 use crate::theme;
 use crate::tools::{self, Tool};
@@ -312,6 +313,10 @@ pub struct App {
     /// What the header of each plugin the game would open says about its masters, by
     /// lowercase name.
     plugin_masters: HashMap<String, plugins::Masters>,
+    /// The plugins locked and anchored, where that put the list, and what it was worked out for.
+    plugin_pins: Pins,
+    pins_settled: plugin_pins::Settled,
+    pins_key: Option<u64>,
     /// Lowercase names of the plugins with a file the game opens: the mod folders that are
     /// on, the top of the mods folder, or Data (`plugins::layered_plugin_files`).
     plugin_files: HashSet<String>,
@@ -1078,6 +1083,10 @@ enum PluginAct {
     Selected(bool),
     /// Enable or disable every plugin except FalloutNV.esm.
     All(bool),
+    /// Hold the plugin at its number, or let it go.
+    Lock(usize),
+    /// Hold it at the bottom, or let it go.
+    Anchor(usize),
 }
 
 /// What a right-click on a profile asked for.
@@ -1153,6 +1162,9 @@ impl App {
             scan_print: 0,
             plugin_folders: HashMap::new(),
             plugin_masters: HashMap::new(),
+            plugin_pins: Pins::default(),
+            pins_settled: Default::default(),
+            pins_key: None,
             plugin_files: HashSet::new(),
             master_checks: HashMap::new(),
             master_key: None,
@@ -3422,6 +3434,21 @@ fn lock_mark(ui: &mut egui::Ui, colour: Color32) -> egui::Response {
     resp
 }
 
+/// An anchor, for a plugin held at the bottom of the load order. Its tooltip says why.
+fn anchor_mark(ui: &mut egui::Ui, colour: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::hover());
+    let (c, line) = (rect.center(), Stroke::new(1.5, colour));
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let painter = ui.painter();
+    painter.circle_stroke(at(0.0, -4.5), 1.6, Stroke::new(1.2, colour));
+    painter.line_segment([at(0.0, -3.0), at(0.0, 5.5)], line);
+    painter.line_segment([at(-3.0, -1.0), at(3.0, -1.0)], line);
+    // The arms: the lower half of a ring round the middle.
+    let arms = (0..=10).map(|i| std::f32::consts::PI * i as f32 / 10.0).map(|a| at(5.0 * a.cos(), 0.8 + 4.7 * a.sin())).collect();
+    painter.add(egui::Shape::line(arms, line));
+    resp
+}
+
 /// A separator's fold triangle: pointing right while the group is folded, down while it is
 /// open. A click on it toggles the fold.
 fn fold_mark(ui: &mut egui::Ui, folded: bool) -> egui::Response {
@@ -4534,6 +4561,7 @@ impl App {
             self.mods_present.clear();
         }
         self.mods = std::fs::read_to_string(home.plugins_file()).ok().map(|t| plugins::PluginList::parse(&t));
+        self.plugin_pins = Self::read_pins(&home.root);
         self.mod_rows = load_mod_rows(&home);
         let known: HashSet<String> = self.mod_rows.iter().map(|r| r.name.clone()).collect();
         self.mod_selected.retain_known(&known);
@@ -4614,7 +4642,7 @@ impl App {
         }
         if let Some(dir) = self.picked_profile_dir() {
             if self.profile_owned(&dir) {
-                let _ = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref());
+                let _ = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref()).and_then(|_| self.write_pins(&dir));
             }
         }
         self.mods_dirty = false;
@@ -4808,6 +4836,52 @@ impl App {
         }
     }
 
+    /// Puts the load order as the locked and anchored plugins hold it, whatever changed it: an
+    /// install, a mod turned on or off, a drag, a profile.
+    fn settle_plugins(&mut self) {
+        if self.plugin_pins.is_empty() {
+            self.pins_settled = Default::default();
+            self.pins_key = None;
+            return;
+        }
+        // Not while a row is being dragged: it goes by its place in the list.
+        if self.mods_drag.is_some() {
+            return;
+        }
+        self.ensure_master_checks();
+        let key = |app: &Self| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&app.plugin_pins, app.master_files_key).hash(&mut h);
+            app.mods.iter().flat_map(|l| &l.entries).for_each(|e| e.name.hash(&mut h));
+            h.finish()
+        };
+        if self.pins_key == Some(key(self)) {
+            return;
+        }
+        let Some(list) = &mut self.mods else { return };
+        let names: Vec<String> = list.entries.iter().map(|e| e.name.clone()).collect();
+        self.pins_settled = plugin_pins::settle(&names, &self.plugin_pins, &self.plugin_masters);
+        if !self.pins_settled.order.iter().copied().eq(0..names.len()) {
+            list.entries = self.pins_settled.order.iter().map(|&i| list.entries[i].clone()).collect();
+            self.mods_dirty = true;
+            self.plugin_row_h.clear();
+        }
+        self.pins_key = Some(key(self));
+    }
+
+    /// Writes the pins beside the lists in `dir`. None: no file, unless there is one to empty.
+    fn write_pins(&self, dir: &Path) -> Result<(), String> {
+        let path = dir.join(plugin_pins::FILE);
+        if self.plugin_pins.is_empty() && !path.exists() {
+            return Ok(());
+        }
+        std::fs::write(&path, self.plugin_pins.text()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn read_pins(dir: &Path) -> Pins {
+        Pins::read(&std::fs::read_to_string(dir.join(plugin_pins::FILE)).unwrap_or_default())
+    }
+
     fn mods_page(&mut self, ui: &mut egui::Ui) {
         // While an install runs, its box shows it (`install_box`) and the page waits.
         let busy = self.install_running();
@@ -4820,6 +4894,7 @@ impl App {
         if ui.is_enabled() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
             self.find_focus = true;
         }
+        self.settle_plugins();
         self.mods_toolbar(ui);
         self.mod_overlap_row(ui);
         ui.separator();
@@ -6033,10 +6108,14 @@ impl App {
                         });
                         let tall = note.as_ref().map_or(0.0, |n| n.size().y + 2.0).max(ui.spacing().interact_size.y);
                         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), tall), Layout::left_to_right(Align::Center), |ui| {
-                            let (grip, _) = ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, compact::cell_h(ui)), Sense::hover());
+                            let grip = if locked {
+                                lock_mark(ui, theme::p().gold).on_hover_text("Locked. It keeps its place when other mods are moved.").rect
+                            } else {
+                                ui.allocate_exact_size(Vec2::new(MOD_COL_GRIP, compact::cell_h(ui)), Sense::hover()).0
+                            };
                             let c = if dragged { theme::p().gold } else { theme::p().weak };
                             // No grip while sorted, as in the plugin list.
-                            for k in if sorted { &[][..] } else { &[-4.0, 0.0, 4.0][..] } {
+                            for k in if sorted || locked { &[][..] } else { &[-4.0, 0.0, 4.0][..] } {
                                 let y = grip.center().y + k;
                                 ui.painter().line_segment([egui::pos2(grip.left() + 1.0, y), egui::pos2(grip.right() - 1.0, y)], Stroke::new(1.5, c));
                             }
@@ -6072,9 +6151,6 @@ impl App {
                                     let tip = [source.as_deref().unwrap_or(""), place].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
                                     if !tip.is_empty() {
                                         label.on_hover_text(tip);
-                                    }
-                                    if locked {
-                                        lock_mark(ui, theme::p().weak).on_hover_text("Locked: a drag leaves this row where it is.");
                                     }
                                     if self.mod_missing.contains(&name.to_ascii_lowercase()) {
                                         ui.label(RichText::new("missing").small().color(theme::p().bad)).on_hover_text("This mod's folder is not in the mods folder. It keeps its place and its plugins' places until you remove it.");
@@ -6426,9 +6502,26 @@ impl App {
                         // list wider, and must not push the other rows' Origin off the page.
                         ui.set_width(view_w - 20.0);
                         ui.horizontal(|ui| {
-                            let (grip, _) = ui.allocate_exact_size(Vec2::new(14.0, compact::cell_h(ui)), Sense::hover());
+                            let lock = self.plugin_pins.locked(&e.name);
+                            let anchored = self.plugin_pins.anchored(&e.name);
+                            let along = self.pins_settled.follows.get(&e.name.to_ascii_lowercase());
+                            // A held plugin's mark stands where the grip is.
+                            if let Some(number) = lock {
+                                let moved = self.pins_settled.moved.get(&e.name.to_ascii_lowercase());
+                                let tip = match moved {
+                                    Some(why) => format!("Locked at {number:02}, but it can't be there. {why}"),
+                                    None => format!("Locked at {number:02}. It keeps this number when other plugins are added, removed or moved."),
+                                };
+                                lock_mark(ui, if moved.is_some() { theme::p().bad } else { theme::p().gold }).on_hover_text(tip);
+                            } else if anchored {
+                                anchor_mark(ui, theme::p().gold).on_hover_text("Anchored to the bottom. Drag it to change its order among the anchored ones.");
+                            } else if let Some(by) = along {
+                                anchor_mark(ui, theme::p().weak.gamma_multiply(0.6)).on_hover_text(format!("It needs {by}, which is anchored to the bottom, so it came along."));
+                            }
+                            let marked = lock.is_some() || anchored || along.is_some();
+                            let grip = if marked { egui::Rect::NOTHING } else { ui.allocate_exact_size(Vec2::new(14.0, compact::cell_h(ui)), Sense::hover()).0 };
                             // No grip while sorted: that list cannot be dragged. The space stays, so the columns line up.
-                            if !base && !sorted {
+                            if !base && !sorted && !marked {
                                 let c = if hot { theme::p().gold } else { theme::p().weak };
                                 for k in [-4.0, 0.0, 4.0] {
                                     let y = grip.center().y + k;
@@ -6439,7 +6532,7 @@ impl App {
                             ui.label(RichText::new(format!("{i:02}")).small().monospace().color(theme::p().weak)).on_hover_text(place);
                             match load_index.get(i).copied().flatten() {
                                 Some(index) => ui.label(RichText::new(format!("{index:02X}")).monospace().color(theme::p().weak)).on_hover_text("Mod index: the plugin's place among the plugins that load, the first two digits of its form IDs in a save."),
-                                None => ui.label(RichText::new("—").monospace().color(theme::p().weak)).on_hover_text("No mod index: this plugin does not load (it is off, its file is not found or cannot be read, it is left out for its masters, or it is past the 255th)."),
+                                None => ui.label(RichText::new(" —").monospace().color(theme::p().weak)).on_hover_text("No mod index: this plugin does not load (it is off, its file is not found or cannot be read, it is left out for its masters, or it is past the 255th)."),
                             };
                             if ui.add_enabled(!base, egui::Checkbox::without_text(&mut e.active)).changed() {
                                 self.mods_dirty = true;
@@ -6506,7 +6599,8 @@ impl App {
                 let plugin_on = e.active;
                 let has_origin = origins_now[i].is_some();
                 resp.container_context_menu(|ui| {
-                    Self::plugin_row_menu(ui, &plugin_name, plugin_on, base, i, has_origin, &mut menu);
+                    let held = (self.plugin_pins.locked(&plugin_name).is_some(), self.plugin_pins.anchored(&plugin_name));
+                    Self::plugin_row_menu(ui, &plugin_name, plugin_on, base, i, has_origin, held, &mut menu);
                 });
                 if resp.secondary_clicked() && !base {
                     let key = plugin_name.to_ascii_lowercase();
@@ -6516,7 +6610,7 @@ impl App {
                     }
                 }
                 if !base {
-                    if !sorted && resp.drag_started_by(egui::PointerButton::Primary) {
+                    if !sorted && self.plugin_pins.locked(&e.name).is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
                         self.mods_drag = Some(i);
                     }
                     if resp.clicked() {
@@ -6559,6 +6653,18 @@ impl App {
                         open_at = origins_now.get(index).cloned().flatten();
                     }
                     PluginAct::Copy(name) => self.message = Some((format!("Copied {name}."), false)),
+                    PluginAct::Lock(index) => {
+                        if let Some(name) = list.entries.get(index).map(|e| e.name.clone()) {
+                            if self.plugin_pins.locked(&name).is_some() { self.plugin_pins.let_go(&name) } else { self.plugin_pins.lock(&name, index) }
+                            self.mods_dirty = true;
+                        }
+                    }
+                    PluginAct::Anchor(index) => {
+                        if let Some(name) = list.entries.get(index).map(|e| e.name.clone()) {
+                            if self.plugin_pins.anchored(&name) { self.plugin_pins.let_go(&name) } else { self.plugin_pins.anchor(&name) }
+                            self.mods_dirty = true;
+                        }
+                    }
                     PluginAct::Selected(on) => {
                         let names = self.plugin_selected.clone();
                         for entry in &mut list.entries {
@@ -6629,7 +6735,11 @@ impl App {
         });
         if let Some((from, to)) = moved {
             let e = list.entries.remove(from);
+            let anchored = self.plugin_pins.anchored(&e.name);
             list.entries.insert(to, e);
+            if anchored {
+                self.plugin_pins.order_as(list.entries.iter().map(|e| e.name.as_str()));
+            }
             self.mods_dirty = true;
         }
         if let Some(origin) = open_at {
@@ -7457,7 +7567,8 @@ impl App {
             guard_write(&path, game.as_ref()).map_err(|e| e.to_string())?;
             std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
         }
-        Ok(())
+        guard_write(&home.root.join(plugin_pins::FILE), game.as_ref()).map_err(|e| e.to_string())?;
+        self.write_pins(&home.root)
     }
 
     fn apply_mods(&mut self) -> Result<(), String> {
@@ -7618,7 +7729,7 @@ impl App {
             ui.ctx().copy_text(paths);
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, if locked { "Unlock" } else { "Lock" })).on_hover_text("A locked row stays where it is when another row is dragged.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, if locked { "Unlock position" } else { "Lock position" })).on_hover_text("A locked mod keeps its place when others are moved.").clicked() {
             *act = Some(ModAct::Lock(index));
             ui.close();
         }
@@ -7974,8 +8085,18 @@ impl App {
         }
     }
 
-    fn plugin_row_menu(ui: &mut egui::Ui, name: &str, on: bool, base: bool, index: usize, has_origin: bool, act: &mut Option<PluginAct>) {
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_row_menu(ui: &mut egui::Ui, name: &str, on: bool, base: bool, index: usize, has_origin: bool, (locked, anchored): (bool, bool), act: &mut Option<PluginAct>) {
         let _ = on;
+        if ui.add_enabled(!base, theme::button(theme::Kind::Regular, if locked { "Unlock position" } else { "Lock position" })).on_hover_text("A locked plugin keeps its load order number when others are added, removed or moved.").clicked() {
+            *act = Some(PluginAct::Lock(index));
+            ui.close();
+        }
+        if ui.add_enabled(!base, theme::button(theme::Kind::Regular, if anchored { "Remove anchor" } else { "Anchor to bottom" })).on_hover_text("An anchored plugin stays at the bottom. The last one anchored is the lowest. Plugins that need it come along.").clicked() {
+            *act = Some(PluginAct::Anchor(index));
+            ui.close();
+        }
+        ui.separator();
         if ui.add_enabled(!base, theme::button(theme::Kind::Regular, "Enable selected")).clicked() {
             *act = Some(PluginAct::Selected(true));
             ui.close();
@@ -8009,7 +8130,7 @@ impl App {
             *act = Some(ProfileAct::Open);
             ui.close();
         }
-        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies the four list files. A dropped folder is left as it was.").clicked() {
+        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies its lists. A dropped folder is left as it was.").clicked() {
             *act = Some(ProfileAct::Duplicate);
             ui.close();
         }
@@ -8224,7 +8345,7 @@ impl App {
                 if ui.add_enabled(picked, theme::button(theme::Kind::Regular, "Open folder")).clicked() {
                     act = Some(ProfileAct::Open);
                 }
-                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies the four list files. A dropped folder is left as it was.").clicked() {
+                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies its lists. A dropped folder is left as it was.").clicked() {
                     act = Some(ProfileAct::Duplicate);
                 }
                 if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Rename to the typed name")).on_hover_text("Uses the name in the box. A dropped folder is left as it was.").clicked() {
@@ -8334,7 +8455,7 @@ impl App {
                 return;
             }
         }
-        if let Err(e) = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref()) {
+        if let Err(e) = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref()).and_then(|_| self.write_pins(&dir)) {
             self.message = Some((e, true));
             return;
         }
@@ -8399,6 +8520,7 @@ impl App {
             self.message = Some(("That profile has no mod list and no load order.".into(), true));
             return;
         }
+        self.plugin_pins = Self::read_pins(&dir);
         // A profile load only puts the lists on the page. It does not link or copy mod files.
         let locks_text = std::fs::read_to_string(dir.join(PROFILE_LOCKS)).unwrap_or_default();
         let profile_mods = Self::profile_page_rows(&mods_text, &locks_text);
@@ -8592,7 +8714,7 @@ impl App {
         let mods = format!("{}{}", Self::modlist_text(&self.mod_rows), Self::locks_text(&self.mod_rows));
         let (plugins_text, order) = Self::plugin_list_text(self.mods.as_ref());
         let archives = self.profile_archives.join("\n");
-        format!("{mods}\n{plugins_text}\n{order}\n{}\n{archives}", self.profile_note)
+        format!("{mods}\n{plugins_text}\n{order}\n{}\n{}\n{archives}", self.plugin_pins.text(), self.profile_note)
     }
 
     fn remember_profile(&mut self, name: &str) {
@@ -9384,7 +9506,7 @@ impl App {
         if self.profile_dir_refused(&dir, &home) {
             return;
         }
-        if let Err(e) = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref()) {
+        if let Err(e) = Self::write_profile_lists(&dir, &self.mod_rows, self.mods.as_ref()).and_then(|_| self.write_pins(&dir)) {
             self.message = Some((e, true));
             return;
         }
@@ -9436,7 +9558,7 @@ impl App {
             self.message = Some((format!("{}: {e}", dir.display()), true));
             return;
         }
-        for (file, body) in [("modlist.txt", mods_text), ("plugins.txt", plugins_text), ("loadorder.txt", order_text), (PROFILE_LOCKS, locks_text)] {
+        for (file, body) in [("modlist.txt", mods_text), ("plugins.txt", plugins_text), ("loadorder.txt", order_text), (PROFILE_LOCKS, locks_text), (plugin_pins::FILE, Self::read_pins(&lists).text())] {
             if let Err(e) = std::fs::write(dir.join(file), body) {
                 self.message = Some((format!("{}: {e}", dir.display()), true));
                 return;
@@ -9509,20 +9631,20 @@ impl App {
         }
     }
 
-    /// Copies the four list files (the three lists and the locks). Any other file stays where it was.
+    /// Copies the list files (the three lists, the locks and the plugins' locks). Any other file stays where it was.
     fn copy_profile_lists(from: &Path, to: &Path) -> Result<(), String> {
         if to.exists() {
             return Err("That profile is already there.".into());
         }
         std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
         let mut any = false;
-        for file_name in ["modlist.txt", "plugins.txt", "loadorder.txt", PROFILE_LOCKS] {
+        for file_name in ["modlist.txt", "plugins.txt", "loadorder.txt", PROFILE_LOCKS, plugin_pins::FILE] {
             let src = from.join(file_name);
             if !src.is_file() {
                 continue;
             }
             std::fs::copy(&src, to.join(file_name)).map_err(|e| format!("{}: {e}", src.display()))?;
-            any |= file_name != PROFILE_LOCKS;
+            any |= file_name != PROFILE_LOCKS && file_name != plugin_pins::FILE;
         }
         if !any {
             let _ = std::fs::remove_dir_all(to);
