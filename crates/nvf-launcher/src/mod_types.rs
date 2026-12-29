@@ -167,14 +167,44 @@ fn colour(tag: &str, p: &Palette) -> Color32 {
     steps.into_iter().find(reads).unwrap_or(p.text)
 }
 
-/// Tags as one line of coloured words: the word is always there, the colour only helps.
-pub fn words<'a>(tags: impl Iterator<Item = &'a str>, font: FontId, p: &Palette) -> LayoutJob {
+/// The colours the player gave tags, by the tag in lower case.
+pub type Colours = HashMap<String, [u8; 3]>;
+
+/// The colour file: `tag<TAB>RRGGBB` a line. A line that is not one is skipped.
+pub fn read_colours(text: &str) -> Colours {
+    let line = |l: &str| {
+        let (tag, hex) = l.trim_start_matches('\u{feff}').split_once('\t')?;
+        let hex = hex.trim();
+        let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
+        let tag = tag.trim().to_lowercase();
+        (!tag.is_empty()).then_some((tag, [(n >> 16) as u8, (n >> 8) as u8, n as u8]))
+    };
+    text.lines().filter_map(line).collect()
+}
+
+pub fn colours_text(colours: &Colours) -> String {
+    let mut lines: Vec<String> = colours.iter().map(|(tag, [r, g, b])| format!("{tag}\t{r:02X}{g:02X}{b:02X}\n")).collect();
+    lines.sort();
+    lines.concat()
+}
+
+/// The colour a tag is drawn in: the player's own as they picked it, else the launcher's; the
+/// theme's dim text for every tag while the colours are off (`own` is `None`).
+pub fn shown_colour(tag: &str, own: Option<&Colours>, p: &Palette) -> Color32 {
+    match own {
+        None => p.weak,
+        Some(own) => own.get(&tag.to_lowercase()).map_or_else(|| colour(tag, p), |&[r, g, b]| Color32::from_rgb(r, g, b)),
+    }
+}
+
+/// Tags as one line of words. With colours on the word is still there: the colour only helps.
+pub fn words<'a>(tags: impl Iterator<Item = &'a str>, font: FontId, own: Option<&Colours>, p: &Palette) -> LayoutJob {
     let mut job = LayoutJob::default();
     for (i, tag) in tags.enumerate() {
         if i > 0 {
             job.append(" · ", 0.0, TextFormat::simple(font.clone(), p.weak));
         }
-        job.append(tag, 0.0, TextFormat::simple(font.clone(), colour(tag, p)));
+        job.append(tag, 0.0, TextFormat::simple(font.clone(), shown_colour(tag, own, p)));
     }
     job
 }
@@ -255,6 +285,17 @@ mod tests {
     fn a_tag_the_file_cannot_hold_is_refused() {
         assert_eq!(checked("  my tag "), Ok("my tag".to_string()));
         assert!(checked(" ").is_err() && checked("a,b").is_err() && checked("a\tb").is_err());
+    }
+
+    #[test]
+    fn colours_are_off_until_wanted_and_the_players_own_win() {
+        let p = &theme::THEMES[0].palette;
+        let own = read_colours("Model\tff0080\nbad\nshort\tfff\n\t123456\n");
+        assert_eq!(own.len(), 1);
+        assert_eq!(shown_colour("model", None, p), p.weak);
+        assert_eq!(shown_colour("MODEL", Some(&own), p), Color32::from_rgb(0xFF, 0, 0x80));
+        assert_eq!(shown_colour("texture", Some(&own), p), colour("texture", p));
+        assert_eq!(read_colours(&colours_text(&own)), own);
     }
 
     #[test]

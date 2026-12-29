@@ -253,7 +253,7 @@ impl App {
     fn tags_box(&mut self, ctx: &egui::Context) {
         let Some(name) = self.tags_for.clone() else { return };
         // A question about one of the player's tags is in front, and has the keyboard.
-        let asking = self.tag_rename.is_some() || self.tag_delete.is_some();
+        let asking = self.tag_rename.is_some() || self.tag_delete.is_some() || self.tag_colour_for.is_some();
         let mut answer = (false, false);
         let mut add = false;
         let mut defaults = crate::mod_types::TYPES.to_vec();
@@ -271,6 +271,7 @@ impl App {
             ui.horizontal(|ui| {
                 let enter = text_line(ui, "box-tags-new", &mut self.tag_new, "New tag", 260.0);
                 add = ui.add_enabled(!self.tag_new.trim().is_empty(), theme::button(theme::Kind::Regular, "Add")).clicked() || (enter && !self.tag_new.trim().is_empty());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.tag_colours_button(ui));
             });
             if !asking {
                 self.box_error_line(ui);
@@ -286,9 +287,11 @@ impl App {
         }
         self.tag_rename_box(ctx);
         self.tag_delete_box(ctx);
+        self.tag_colour_box(ctx);
     }
 
-    /// One heading of the Tags box and its tags. `own`: the player's, with a right-click menu.
+    /// One heading of the Tags box and its tags, with a right-click menu. `own`: the player's, which
+    /// can be renamed and deleted too.
     fn tag_group(&mut self, ui: &mut egui::Ui, heading: &str, tags: &[&str], own: bool) {
         ui.add_space(8.0);
         ui.label(small(heading));
@@ -296,11 +299,15 @@ impl App {
             ui.label(small("None yet. Type one below and press Add."));
             return;
         }
+        let colours_on = self.tag_colours_on();
         ui.horizontal_wrapped(|ui| {
             for tag in tags {
                 let mut on = fnv_install::mod_tags::split_tags(&self.tags_edit);
                 let at = on.iter().position(|t| t.eq_ignore_ascii_case(tag));
-                let button = ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(*tag).small()));
+                let button = ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), {
+                    let word = RichText::new(*tag).small();
+                    if colours_on { word.color(crate::mod_types::shown_colour(tag, Some(&self.tag_colours), &theme::p())) } else { word }
+                }));
                 if button.clicked() {
                     match at {
                         Some(at) => drop(on.remove(at)),
@@ -308,20 +315,23 @@ impl App {
                     }
                     self.tags_edit = on.join(", ");
                 }
-                if own {
-                    button.on_hover_text("Right-click to rename or delete it.").context_menu(|ui| {
-                        if ui.add(theme::button(theme::Kind::Regular, "Rename…")).clicked() {
-                            self.box_error = None;
-                            self.tag_rename = Some((tag.to_string(), tag.to_string()));
-                            ui.close();
-                        }
-                        if ui.add(theme::button(theme::Kind::Regular, "Delete…")).clicked() {
-                            self.box_error = None;
-                            self.tag_delete = Some(tag.to_string());
-                            ui.close();
-                        }
-                    });
-                }
+                button.on_hover_text(if own { "Right-click to rename, delete or colour it." } else { "Right-click to colour it." }).context_menu(|ui| {
+                    if ui.add(theme::button(theme::Kind::Regular, "Colour…")).clicked() {
+                        self.box_error = None;
+                        self.tag_colour_for = Some(tag.to_string());
+                        ui.close();
+                    }
+                    if own && ui.add(theme::button(theme::Kind::Regular, "Rename…")).clicked() {
+                        self.box_error = None;
+                        self.tag_rename = Some((tag.to_string(), tag.to_string()));
+                        ui.close();
+                    }
+                    if own && ui.add(theme::button(theme::Kind::Regular, "Delete…")).clicked() {
+                        self.box_error = None;
+                        self.tag_delete = Some(tag.to_string());
+                        ui.close();
+                    }
+                });
             }
         });
     }
@@ -353,6 +363,38 @@ impl App {
         });
         if (answer.0 && self.box_act(|app| app.change_user_tag(&tag, None))) || answer.1 || escape {
             self.tag_delete = None;
+        }
+    }
+
+    /// A tag's colour, on every mod. Picking one switches the colours on, or it would not show.
+    fn tag_colour_box(&mut self, ctx: &egui::Context) {
+        let Some(tag) = self.tag_colour_for.clone() else { return };
+        let mut colour = crate::mod_types::shown_colour(&tag, Some(&self.tag_colours), &theme::p());
+        let mut picked = None;
+        let mut done = false;
+        let escape = ask_box(ctx, "box-tag-colour", "Tag colour", 300.0, |ui| {
+            ui.label(RichText::new(&tag).color(colour));
+            ui.add_space(4.0);
+            if egui::color_picker::color_picker_color32(ui, &mut colour, egui::color_picker::Alpha::Opaque) {
+                picked = Some(Some([colour.r(), colour.g(), colour.b()]));
+            }
+            self.box_error_line(ui);
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                done = ui.add(gold_button("Done", true)).clicked();
+                if ui.add(theme::button(theme::Kind::Regular, "Default colour")).clicked() {
+                    picked = Some(None);
+                }
+            });
+        });
+        if let Some(colour) = picked {
+            self.set_tag_colour(&tag, colour);
+            if !self.tag_colours_on() {
+                self.set_tag_colours(true);
+            }
+        }
+        if (done || escape) && self.box_act(|app| if let Err(e) = app.write_tag_colours() { app.message = Some((e, true)) }) {
+            self.tag_colour_for = None;
         }
     }
 

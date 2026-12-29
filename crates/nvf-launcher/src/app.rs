@@ -489,6 +489,10 @@ pub struct App {
     tag_rename: Option<(String, String)>,
     /// The player's tag about to be deleted.
     tag_delete: Option<String>,
+    /// The colours the player gave tags (`tag-colours.txt`).
+    tag_colours: crate::mod_types::Colours,
+    /// The tag whose colour is being picked.
+    tag_colour_for: Option<String>,
     /// The tags the open mod's files suggest, for a click in the Tags box.
     tags_suggested: Vec<&'static str>,
     /// The separator whose colour is being picked, by name (no case).
@@ -731,6 +735,10 @@ const PROFILE_LOCKS: &str = "locks.txt";
 const MOD_TAGS: &str = "mod-tags.txt";
 /// The player's own tags, one a line, beside [`MOD_TAGS`]: a tag no mod has now is kept too.
 const USER_TAGS: &str = "user-tags.txt";
+/// The colours the player gave tags, beside [`MOD_TAGS`].
+const TAG_COLOURS: &str = "tag-colours.txt";
+/// `[Launcher]` key: tags in colour, off unless `1`.
+const TAG_COLOURS_ON: &str = "ColourTags";
 /// The Tools tab's outside programs, in the launcher home.
 const TOOLS: &str = "tools.txt";
 /// The tools whose first Run was confirmed, in the launcher home (`tools::read_acks`).
@@ -1167,6 +1175,8 @@ impl App {
             tag_new: String::new(),
             tag_rename: None,
             tag_delete: None,
+            tag_colours: HashMap::new(),
+            tag_colour_for: None,
             tags_suggested: Vec::new(),
             sep_colour_for: None,
             sep_colour_edit: [0; 3],
@@ -4347,6 +4357,7 @@ impl App {
             }
         }
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
+        self.tag_colours = crate::mod_types::read_colours(&std::fs::read_to_string(home.root.join(TAG_COLOURS)).unwrap_or_default());
         self.user_tags = crate::mod_types::user_tags(&std::fs::read_to_string(home.root.join(USER_TAGS)).unwrap_or_default(), &self.mod_tags);
         self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.tool_acks = std::fs::read_to_string(home.root.join(TOOL_ACKS)).ok().map(|text| tools::read_acks(&text)).unwrap_or_default();
@@ -5780,6 +5791,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Mod list").small().color(theme::p().accent_text)).on_hover_text("Right-click a mod. Double-click a separator to rename it.");
             ui.label(RichText::new(format!("{mods_on} on / {mods_all}")).small().color(theme::p().weak)).on_hover_text("Enabled mods, and every mod in the list.");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.tag_colours_button(ui));
         });
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 140.0).max(80.0);
@@ -5831,6 +5843,7 @@ impl App {
                 return;
             }
             self.mod_header(ui, name_w);
+            let colours_on = self.tag_colours_on();
             let n = self.mod_rows.len();
             let mut moved: Option<(usize, usize)> = None;
             let mut menu: Option<ModAct> = None;
@@ -5859,7 +5872,7 @@ impl App {
                 let own_tags = self.mod_tags.contains_key(&name.to_ascii_lowercase());
                 let tags = self.shown_tags(&name);
                 let tag_line = tags.join(", ");
-                let tag_words = crate::mod_types::words(tags.into_iter(), egui::TextStyle::Small.resolve(ui.style()), &theme::p());
+                let tag_words = crate::mod_types::words(tags.into_iter(), egui::TextStyle::Small.resolve(ui.style()), colours_on.then_some(&self.tag_colours), &theme::p());
                 let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("mod-folder", i)).sense(Sense::click_and_drag()), |ui| {
                     Frame::new().fill(fill).stroke(stroke).corner_radius(theme::p().radius(4)).inner_margin(Margin::symmetric(MOD_COL_MARGIN as i8, 2)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -8739,6 +8752,41 @@ impl App {
         }
     }
 
+    fn tag_colours_on(&self) -> bool {
+        ini_get(&self.ini_text, LAUNCHER, TAG_COLOURS_ON).is_some_and(|v| v == "1")
+    }
+
+    fn set_tag_colours(&mut self, on: bool) {
+        // As `resources_tab`: no reload, which would drop the Settings page's unsaved edits.
+        let v = if on { "1" } else { "0" };
+        match self.write_ini(|t| ini_set(&t, LAUNCHER, TAG_COLOURS_ON, v)) {
+            Ok(()) => self.ini_text = ini_set(&self.ini_text, LAUNCHER, TAG_COLOURS_ON, v),
+            Err(e) => self.message = Some((e, true)),
+        }
+    }
+
+    /// The switch for tags in colour, over the list and in the Tags box.
+    fn tag_colours_button(&mut self, ui: &mut egui::Ui) {
+        let on = self.tag_colours_on();
+        let word = if on { "Colour tags: on" } else { "Colour tags: off" };
+        let button = if on { theme::selectable(theme::Kind::Regular, true, RichText::new(word).small()) } else { theme::button(theme::Kind::Regular, RichText::new(word).small()) };
+        if ui.add(button).on_hover_text(if on { "On. Click for plain tags." } else { "Off. Click to show tags in colour. Right-click a tag in the Tags box to pick its colour." }).clicked() {
+            self.set_tag_colours(!on);
+        }
+    }
+
+    /// Gives a tag the player's colour, or the launcher's back.
+    fn set_tag_colour(&mut self, tag: &str, colour: Option<[u8; 3]>) {
+        match colour {
+            Some(colour) => self.tag_colours.insert(tag.to_lowercase(), colour),
+            None => self.tag_colours.remove(&tag.to_lowercase()),
+        };
+    }
+
+    fn write_tag_colours(&self) -> Result<(), String> {
+        self.write_tag_file(TAG_COLOURS, crate::mod_types::colours_text(&self.tag_colours))
+    }
+
     /// How many mods carry a tag of the player's.
     fn mods_with_tag(&self, tag: &str) -> usize {
         self.mod_tags.values().filter(|tags| tags.iter().any(|t| t.eq_ignore_ascii_case(tag))).count()
@@ -8766,7 +8814,13 @@ impl App {
         if self.mod_tag_filter.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(from)) {
             self.mod_tag_filter = to.map(str::to_lowercase);
         }
-        if let Err(e) = self.write_mod_tags().and_then(|()| self.write_user_tags()) {
+        // Its colour goes with it; a tag it was merged into keeps its own.
+        if let Some(colour) = self.tag_colours.remove(&from.to_lowercase()) {
+            if let Some(to) = to {
+                self.tag_colours.entry(to.to_lowercase()).or_insert(colour);
+            }
+        }
+        if let Err(e) = self.write_mod_tags().and_then(|()| self.write_user_tags()).and_then(|()| self.write_tag_colours()) {
             self.message = Some((e, true));
         }
     }
