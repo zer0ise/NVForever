@@ -481,6 +481,14 @@ pub struct App {
     tags_for: Option<String>,
     /// The tags the Tags box edits, as typed.
     tags_edit: String,
+    /// The player's own tags, whether a mod has them now or not (`user-tags.txt`).
+    user_tags: Vec<String>,
+    /// The new tag being typed in the Tags box.
+    tag_new: String,
+    /// The player's tag being renamed, and its new name as typed.
+    tag_rename: Option<(String, String)>,
+    /// The player's tag about to be deleted.
+    tag_delete: Option<String>,
     /// The tags the open mod's files suggest, for a click in the Tags box.
     tags_suggested: Vec<&'static str>,
     /// The separator whose colour is being picked, by name (no case).
@@ -721,6 +729,8 @@ const MOD_COL_MARGIN: f32 = 6.0;
 const PROFILE_LOCKS: &str = "locks.txt";
 /// Each mod's tags, in the launcher home: the same file for every profile.
 const MOD_TAGS: &str = "mod-tags.txt";
+/// The player's own tags, one a line, beside [`MOD_TAGS`]: a tag no mod has now is kept too.
+const USER_TAGS: &str = "user-tags.txt";
 /// The Tools tab's outside programs, in the launcher home.
 const TOOLS: &str = "tools.txt";
 /// The tools whose first Run was confirmed, in the launcher home (`tools::read_acks`).
@@ -1153,6 +1163,10 @@ impl App {
             box_error: None,
             tags_for: None,
             tags_edit: String::new(),
+            user_tags: Vec::new(),
+            tag_new: String::new(),
+            tag_rename: None,
+            tag_delete: None,
             tags_suggested: Vec::new(),
             sep_colour_for: None,
             sep_colour_edit: [0; 3],
@@ -4333,6 +4347,7 @@ impl App {
             }
         }
         self.mod_tags = std::fs::read_to_string(home.root.join(MOD_TAGS)).ok().map(|text| fnv_install::mod_tags::read_tags(&text)).unwrap_or_default();
+        self.user_tags = crate::mod_types::user_tags(&std::fs::read_to_string(home.root.join(USER_TAGS)).unwrap_or_default(), &self.mod_tags);
         self.tools = std::fs::read_to_string(home.root.join(TOOLS)).ok().map(|text| tools::read_tools(&text)).unwrap_or_default();
         self.tool_acks = std::fs::read_to_string(home.root.join(TOOL_ACKS)).ok().map(|text| tools::read_acks(&text)).unwrap_or_default();
         self.refresh_plugin_notes();
@@ -7443,6 +7458,7 @@ impl App {
                     let kind = self.folder_types.get(&name).copied().unwrap_or("");
                     self.tags_suggested = self.content_types.get(&name).cloned().unwrap_or_default();
                     self.tags_suggested.extend(suggested_tags(kind, &files, &roots));
+                    self.tag_new.clear();
                     self.tags_for = Some(name);
                     self.mod_note_for = None;
                     self.mod_rename = None;
@@ -8680,16 +8696,79 @@ impl App {
                 (name, tags.clone())
             })
             .collect();
-        let text = fnv_install::mod_tags::tags_text(&rows);
+        self.write_tag_file(MOD_TAGS, fnv_install::mod_tags::tags_text(&rows))
+    }
+
+    /// The player's own tags, one a line.
+    fn write_user_tags(&self) -> Result<(), String> {
+        self.write_tag_file(USER_TAGS, self.user_tags.iter().map(|tag| format!("{tag}\n")).collect())
+    }
+
+    fn write_tag_file(&self, file: &str, text: String) -> Result<(), String> {
         let Some(home) = self.home.clone() else { return Ok(()) };
-        let path = home.root.join(MOD_TAGS);
+        let path = home.root.join(file);
         guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
-        let temp = home.root.join(format!("{MOD_TAGS}.tmp"));
+        let temp = home.root.join(format!("{file}.tmp"));
         std::fs::write(&temp, text).map_err(|e| format!("{}: {e}", temp.display()))?;
         std::fs::rename(&temp, &path).map_err(|e| {
             let _ = std::fs::remove_file(&temp);
             format!("{}: {e}", path.display())
         })
+    }
+
+    /// Adds the tag typed in the Tags box to the player's own, unless the launcher or the player
+    /// has it already, and turns it on for the mod.
+    fn add_user_tag(&mut self) {
+        let tag = match crate::mod_types::checked(&self.tag_new) {
+            Ok(tag) => tag,
+            Err(e) => return self.message = Some((e, true)),
+        };
+        let mut on = fnv_install::mod_tags::split_tags(&self.tags_edit);
+        if !on.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            on.push(tag.clone());
+            self.tags_edit = on.join(", ");
+        }
+        self.tag_new.clear();
+        if crate::mod_types::built_in(&tag) || self.user_tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            return;
+        }
+        self.user_tags.push(tag);
+        self.user_tags.sort_by_key(|t| t.to_lowercase());
+        if let Err(e) = self.write_user_tags() {
+            self.message = Some((e, true));
+        }
+    }
+
+    /// How many mods carry a tag of the player's.
+    fn mods_with_tag(&self, tag: &str) -> usize {
+        self.mod_tags.values().filter(|tags| tags.iter().any(|t| t.eq_ignore_ascii_case(tag))).count()
+    }
+
+    /// Renames a tag of the player's on every mod that has it, or takes it off them all and out
+    /// of the list when there is no new name.
+    fn change_user_tag(&mut self, from: &str, to: Option<&str>) {
+        let to = match to.map(crate::mod_types::checked).transpose() {
+            Ok(to) => to,
+            Err(e) => return self.message = Some((e, true)),
+        };
+        let to = to.as_deref();
+        for tags in self.mod_tags.values_mut() {
+            crate::mod_types::retag(tags, from, to);
+        }
+        // A mod left with no tags goes back to what its files say.
+        self.mod_tags.retain(|_, tags| !tags.is_empty());
+        crate::mod_types::retag(&mut self.user_tags, from, to.filter(|t| !crate::mod_types::built_in(t)));
+        self.user_tags.sort_by_key(|t| t.to_lowercase());
+        let mut on = fnv_install::mod_tags::split_tags(&self.tags_edit);
+        if crate::mod_types::retag(&mut on, from, to) {
+            self.tags_edit = on.join(", ");
+        }
+        if self.mod_tag_filter.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(from)) {
+            self.mod_tag_filter = to.map(str::to_lowercase);
+        }
+        if let Err(e) = self.write_mod_tags().and_then(|()| self.write_user_tags()) {
+            self.message = Some((e, true));
+        }
     }
 
     fn save_mod_tags(&mut self) {

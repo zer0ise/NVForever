@@ -101,6 +101,50 @@ pub fn same_tags(a: &[String], b: &[&str]) -> bool {
     a.len() == b.len() && a.iter().all(|tag| b.iter().any(|other| other.eq_ignore_ascii_case(tag)))
 }
 
+/// Whether `tag` is one the launcher has itself: a type, or one of [`OFFERED`].
+pub fn built_in(tag: &str) -> bool {
+    TYPES.iter().chain(OFFERED).chain(&["root", "ini", "engine"]).any(|t| t.eq_ignore_ascii_case(tag))
+}
+
+/// The player's own tags: the saved list (`text`, one a line) and any that a mod carries, by
+/// name, each once whatever its case.
+pub fn user_tags(text: &str, mods: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let saved = text.lines().map(|l| l.trim_start_matches('\u{feff}').trim());
+    for tag in saved.chain(mods.values().flatten().map(String::as_str)) {
+        if !tag.is_empty() && !built_in(tag) && !out.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+            out.push(tag.to_string());
+        }
+    }
+    out.sort_by_key(|t| t.to_lowercase());
+    out
+}
+
+/// Renames `from` to `to` in a list of tags, or takes it out when there is no `to`. A name the
+/// list has already is kept once. True when the list changed.
+pub fn retag(tags: &mut Vec<String>, from: &str, to: Option<&str>) -> bool {
+    let Some(at) = tags.iter().position(|t| t.eq_ignore_ascii_case(from)) else { return false };
+    tags.remove(at);
+    if let Some(to) = to {
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case(to)) {
+            tags.insert(at.min(tags.len()), to.to_string());
+        }
+    }
+    true
+}
+
+/// A tag as typed, or why it cannot be one: the files keep tags between commas and tabs.
+pub fn checked(tag: &str) -> Result<String, String> {
+    let tag = tag.trim();
+    if tag.is_empty() {
+        return Err("Type a name for the tag.".into());
+    }
+    if tag.contains([',', '\t', '\n', '\r']) {
+        return Err("A tag cannot have a comma in it.".into());
+    }
+    Ok(tag.to_string())
+}
+
 /// A tag's own colour, moved towards the theme's text until it reads on a row, plain or picked.
 /// A tag of the player's own wording is in the theme's dim text.
 fn colour(tag: &str, p: &Palette) -> Color32 {
@@ -186,6 +230,31 @@ mod tests {
         assert!(same_tags(&keys(&["Model", "texture"]), &["texture", "model"]));
         assert!(!same_tags(&keys(&["model", "weather"]), &["texture", "model"]));
         assert!(!same_tags(&keys(&["model"]), &["texture", "model"]));
+    }
+
+    #[test]
+    fn the_players_tags_are_the_saved_ones_and_those_in_use() {
+        let mods: HashMap<String, Vec<String>> = [("a".to_string(), keys(&["texture", "Weather", "Keepers", "zz top"])), ("b".to_string(), keys(&["keepers"]))].into();
+        assert_eq!(user_tags("\u{feff}Unused\n\nkeepers\nmodel\n", &mods), ["keepers", "Unused", "zz top"]);
+        assert!(user_tags("", &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_tag_is_renamed_or_taken_out_where_it_is() {
+        let mut tags = keys(&["model", "Old", "weather"]);
+        assert!(retag(&mut tags, "old", Some("New")));
+        assert_eq!(tags, ["model", "New", "weather"]);
+        // Onto a tag that is there: kept once.
+        assert!(retag(&mut tags, "New", Some("MODEL")));
+        assert_eq!(tags, ["model", "weather"]);
+        assert!(retag(&mut tags, "weather", None) && !retag(&mut tags, "weather", None));
+        assert_eq!(tags, ["model"]);
+    }
+
+    #[test]
+    fn a_tag_the_file_cannot_hold_is_refused() {
+        assert_eq!(checked("  my tag "), Ok("my tag".to_string()));
+        assert!(checked(" ").is_err() && checked("a,b").is_err() && checked("a\tb").is_err());
     }
 
     #[test]

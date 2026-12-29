@@ -221,7 +221,7 @@ impl App {
         let escape = ask_box(ctx, "box-rename", "Rename mod", 460.0, |ui| {
             ui.add(egui::Label::new(small(&current)).truncate());
             ui.add_space(4.0);
-            let enter = text_line(ui, "box-rename-text", &mut self.mod_rename_text, &current);
+            let enter = text_line(ui, "box-rename-text", &mut self.mod_rename_text, &current, f32::INFINITY);
             self.box_error_line(ui);
             answer = buttons(ui, "Rename", "Cancel");
             answer.0 |= enter;
@@ -248,41 +248,111 @@ impl App {
         }
     }
 
-    /// A mod's tags as typed, and the ones a click adds or takes out: what its files say, then
-    /// the tags files cannot tell.
+    /// A mod's tags, each turned on or off with a click: the types its files are read for, the
+    /// launcher's other tags, and the player's own, which can be renamed and deleted.
     fn tags_box(&mut self, ctx: &egui::Context) {
         let Some(name) = self.tags_for.clone() else { return };
+        // A question about one of the player's tags is in front, and has the keyboard.
+        let asking = self.tag_rename.is_some() || self.tag_delete.is_some();
         let mut answer = (false, false);
+        let mut add = false;
+        let mut defaults = crate::mod_types::TYPES.to_vec();
+        defaults.extend(self.tags_suggested.iter().filter(|t| !crate::mod_types::TYPES.contains(t)));
+        let user = self.user_tags.clone();
         let escape = ask_box(ctx, "box-tags", "Tags", 520.0, |ui| {
             ui.add(egui::Label::new(small(&name)).truncate());
-            ui.add_space(4.0);
-            let enter = text_line(ui, "box-tags-text", &mut self.tags_edit, "tag, tag");
-            for (heading, tags) in [("From its files", self.tags_suggested.as_slice()), ("Yours to say", crate::mod_types::OFFERED)] {
-                if tags.is_empty() {
-                    continue;
-                }
-                ui.add_space(8.0);
-                ui.label(small(heading));
-                ui.horizontal_wrapped(|ui| {
-                    for tag in tags {
-                        let mut typed = fnv_install::mod_tags::split_tags(&self.tags_edit);
-                        let at = typed.iter().position(|t| t.eq_ignore_ascii_case(tag));
-                        if ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(*tag).small())).clicked() {
-                            match at {
-                                Some(at) => drop(typed.remove(at)),
-                                None => typed.push(tag.to_string()),
-                            }
-                            self.tags_edit = typed.join(", ");
-                        }
-                    }
-                });
+            self.tag_group(ui, "Default", &defaults, false);
+            self.tag_group(ui, "NVF Tags", crate::mod_types::OFFERED, false);
+            egui::ScrollArea::vertical().max_height((fit_to_screen(ctx).y - 420.0).max(90.0)).show(ui, |ui| {
+                let user: Vec<&str> = user.iter().map(String::as_str).collect();
+                self.tag_group(ui, "User Tags", &user, true);
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let enter = text_line(ui, "box-tags-new", &mut self.tag_new, "New tag", 260.0);
+                add = ui.add_enabled(!self.tag_new.trim().is_empty(), theme::button(theme::Kind::Regular, "Add")).clicked() || (enter && !self.tag_new.trim().is_empty());
+            });
+            if !asking {
+                self.box_error_line(ui);
             }
-            self.box_error_line(ui);
             answer = buttons(ui, "Save", "Cancel");
+        });
+        // A tag typed but not added yet is meant too.
+        if add || (answer.0 && !self.tag_new.trim().is_empty()) {
+            answer.0 &= self.box_act(Self::add_user_tag);
+        }
+        if (answer.0 && self.box_act(Self::save_mod_tags)) || answer.1 || (escape && !asking) {
+            self.tags_for = None;
+        }
+        self.tag_rename_box(ctx);
+        self.tag_delete_box(ctx);
+    }
+
+    /// One heading of the Tags box and its tags. `own`: the player's, with a right-click menu.
+    fn tag_group(&mut self, ui: &mut egui::Ui, heading: &str, tags: &[&str], own: bool) {
+        ui.add_space(8.0);
+        ui.label(small(heading));
+        if tags.is_empty() {
+            ui.label(small("None yet. Type one below and press Add."));
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for tag in tags {
+                let mut on = fnv_install::mod_tags::split_tags(&self.tags_edit);
+                let at = on.iter().position(|t| t.eq_ignore_ascii_case(tag));
+                let button = ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(*tag).small()));
+                if button.clicked() {
+                    match at {
+                        Some(at) => drop(on.remove(at)),
+                        None => on.push(tag.to_string()),
+                    }
+                    self.tags_edit = on.join(", ");
+                }
+                if own {
+                    button.on_hover_text("Right-click to rename or delete it.").context_menu(|ui| {
+                        if ui.add(theme::button(theme::Kind::Regular, "Rename…")).clicked() {
+                            self.box_error = None;
+                            self.tag_rename = Some((tag.to_string(), tag.to_string()));
+                            ui.close();
+                        }
+                        if ui.add(theme::button(theme::Kind::Regular, "Delete…")).clicked() {
+                            self.box_error = None;
+                            self.tag_delete = Some(tag.to_string());
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    fn tag_rename_box(&mut self, ctx: &egui::Context) {
+        let Some((tag, mut typed)) = self.tag_rename.clone() else { return };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-tag-rename", "Rename tag", 340.0, |ui| {
+            ui.label(small(format!("{tag}, on {}.", mods(self.mods_with_tag(&tag)))));
+            ui.add_space(4.0);
+            let enter = text_line(ui, "box-tag-rename-text", &mut typed, &tag, f32::INFINITY);
+            self.box_error_line(ui);
+            answer = buttons(ui, "Rename", "Cancel");
             answer.0 |= enter;
         });
-        if (answer.0 && self.box_act(Self::save_mod_tags)) || answer.1 || escape {
-            self.tags_for = None;
+        let done = answer.0 && self.box_act(|app| app.change_user_tag(&tag, Some(&typed)));
+        self.tag_rename = (!done && !answer.1 && !escape).then_some((tag, typed));
+    }
+
+    fn tag_delete_box(&mut self, ctx: &egui::Context) {
+        let Some(tag) = self.tag_delete.clone() else { return };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-tag-delete", "Delete this tag?", 340.0, |ui| {
+            let n = self.mods_with_tag(&tag);
+            let what = if n == 0 { format!("{tag}. No mod has it.") } else { format!("{tag}. It comes off {}.", mods(n)) };
+            ui.add(egui::Label::new(what).wrap());
+            self.box_error_line(ui);
+            answer = buttons(ui, "Delete", "Cancel");
+        });
+        if (answer.0 && self.box_act(|app| app.change_user_tag(&tag, None))) || answer.1 || escape {
+            self.tag_delete = None;
         }
     }
 
@@ -324,14 +394,18 @@ impl App {
     }
 }
 
+fn mods(n: usize) -> String {
+    if n == 1 { "1 mod".into() } else { format!("{n} mods") }
+}
+
 /// A box's one-line text field, with the keyboard when the box opens. True on Enter.
-fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, hint: &str) -> bool {
+fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, hint: &str, width: f32) -> bool {
     let id = egui::Id::unique(id);
     let pass = ui.ctx().cumulative_pass_nr();
     // Not drawn in the last pass or two: the box has just opened.
     let last = ui.data_mut(|d| d.get_temp::<u64>(id));
     ui.data_mut(|d| d.insert_temp(id, pass));
-    let edit = ui.add(egui::TextEdit::singleline(text).id(id.with("text")).hint_text(hint).desired_width(f32::INFINITY));
+    let edit = ui.add(egui::TextEdit::singleline(text).id(id.with("text")).hint_text(hint).desired_width(width));
     if last.is_none_or(|last| pass > last + 2) {
         edit.request_focus();
     }
