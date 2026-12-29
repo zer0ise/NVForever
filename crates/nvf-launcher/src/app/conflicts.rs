@@ -101,6 +101,7 @@ impl App {
         self.sort_conflicts();
         self.read_acks();
         let acked = self.conflict_acks.take().unwrap_or_default();
+        let mut top_model = false;
         let hidden = self.conflict_groups.iter().flat_map(|(_, g)| g).flat_map(|g| &g.lines).filter(|l| acked.contains_key(&l.mark)).count();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Winner").small().color(theme::p().winner));
@@ -110,8 +111,9 @@ impl App {
                 self.conflict_folds.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Over the Top Model buttons, which stand this far in.
+                // Over the groups' buttons, which stand this far in.
                 ui.add_space(6.0);
+                top_model = ui.add(theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small()).on_hover_text("Every model and texture of your mods and of the game: look at them, and pick the ones the game uses.").clicked();
                 let words = if self.show_acks { format!("Hide acknowledged ({hidden})") } else { format!("Show acknowledged ({hidden})") };
                 let tip = "The conflicts you acknowledged. Right-click one to bring it back.";
                 if ui.add_enabled(hidden > 0, theme::button(theme::Kind::Regular, RichText::new(words).small()).small()).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
@@ -124,8 +126,7 @@ impl App {
         let show_acks = self.show_acks && hidden > 0;
         let mut ack: Option<(Vec<(u64, String)>, bool)> = None;
         let groups = self.conflict_groups.take();
-        let top_model = self.tools.iter().position(|t| t.name.to_ascii_lowercase().contains("top model"));
-        let mut run = None;
+        let mut compare: Option<(&'static str, compare::Only)> = None;
         let mut copied: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -149,10 +150,9 @@ impl App {
                 let button = matches!(group.kind, "model" | "texture");
                 let head = heading_row(ui, group.title, &said, Some(!open), |ui| {
                     if button {
-                        let open = ui.add_enabled(top_model.is_some(), theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small());
-                        let open = open.on_hover_text("Opens Top Model, to compare the copies side by side.").on_disabled_hover_text("Add Top Model in the Tools tab first.");
-                        if open.clicked() {
-                            run = top_model;
+                        let open = ui.add(theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small());
+                        if open.on_hover_text("Compare the copies side by side, and pick the one the game uses.").clicked() {
+                            compare = Some((group.kind, None));
                         }
                     }
                 });
@@ -175,6 +175,11 @@ impl App {
                             self.conflict_open.insert(id);
                         }
                         row.context_menu(|ui| {
+                            if button && ui.add(theme::button(theme::Kind::Regular, "Resolve…")).on_hover_text("Compares only these files side by side, to pick the one the game uses.").clicked() {
+                                let files = line.losers.iter().flat_map(|(_, files)| files.iter().cloned()).collect();
+                                compare = Some((group.kind, Some((files, line.words()))));
+                                ui.close();
+                            }
                             let (words, tip) = if done { ("Bring back", "Shows this conflict in the list again.") } else { ("Acknowledge", "Hides this conflict: you have seen it and it is fine. It comes back when its mods or files change.") };
                             if ui.add(theme::button(theme::Kind::Regular, words)).on_hover_text(tip).clicked() {
                                 ack = Some((vec![(line.mark, line.words())], !done));
@@ -204,8 +209,11 @@ impl App {
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
         }
-        if let Some(index) = run {
-            self.ask_or_run_tool(ui.ctx(), index);
+        if top_model {
+            self.open_compare(ui.ctx(), None, None);
+        }
+        if let Some((kind, only)) = compare {
+            self.open_compare(ui.ctx(), Some(kind), only);
         }
     }
 

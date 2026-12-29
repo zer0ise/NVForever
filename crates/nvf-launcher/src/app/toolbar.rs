@@ -80,6 +80,9 @@ impl App {
             let at = self.mod_rows.iter().position(|r| self.mod_selected.contains(&r.name)).unwrap_or(0);
             self.apply_mod_act(ModAct::Separator(at, true));
         }
+        if item(ui, true, "Top Model", "Compare models and textures side by side, and pick the ones the game uses.") {
+            self.open_compare(ui.ctx(), None, None);
+        }
         if item(ui, !running && self.game().is_some(), "Find new files…", "Looks for files that a tool or a mod's own installer left in the game's Data folder, and makes a mod from them.") {
             self.find_new_files();
         }

@@ -3159,6 +3159,7 @@ dependencies = [
  "egui_extras",
  "flate2",
  "fnv-bsa",
+ "fnv-dds",
  "fnv-install",
  "fnv-save",
  "fnv-util",

@@ -72,13 +72,16 @@ pub mod sorter;
 pub mod start;
 #[cfg(feature = "desktop")]
 mod system_dialog;
+mod texture_view;
 mod theme;
 #[cfg(feature = "desktop")]
 mod theme_picture;
 #[cfg(feature = "desktop")]
 mod tools;
 #[cfg(feature = "desktop")]
+mod top_model;
 mod update;
+pub mod viewer;
 pub mod watch;
 
 #[cfg(feature = "desktop")]

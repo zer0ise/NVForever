@@ -21,6 +21,7 @@ use crate::update::{self, Msg, Phase};
 mod ask_boxes;
 mod cleaner;
 mod columns;
+mod compare;
 mod compact;
 mod conflicts;
 mod deleting;
@@ -450,6 +451,8 @@ pub struct App {
     flag_box: Option<String>,
     upkeep: upkeep::Upkeep,
     sorting: sorting::Sorting,
+    /// Top Model's page, while it is open over the mod list.
+    compare: Option<compare::Compare>,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
     mods_split: f32,
     warning: mods_warning::Warning,
@@ -1250,6 +1253,7 @@ impl App {
             flag_box: None,
             upkeep: Default::default(),
             sorting: Default::default(),
+            compare: None,
             mods_split: MODS_SPLIT_DEFAULT,
             warning: Default::default(),
             find_focus: false,
@@ -1778,6 +1782,7 @@ impl App {
                     self.log_mod(&format!("the game closed after {} min {} s", played / 60, played % 60));
                     self.log_game_times();
                     self.reload_ini();
+                    self.offer_shaders();
                     self.find_newest_save();
                     // An error is said, with where the logs are (a lost graphics device in
                     // its own words); a clean exit only clears "The game is starting…" (#2938).
@@ -2985,6 +2990,12 @@ fn grip_cursor(row: &egui::Response) {
 /// drag still on is over, and its row stays where it was.
 fn drag_lost(ctx: &egui::Context) -> bool {
     ctx.input(|i| !i.pointer.any_down() && i.pointer.latest_pos().is_none())
+}
+
+/// The Mods page's tabs by name, for the help to cover.
+#[cfg(test)]
+pub(crate) fn mod_tab_names() -> Vec<&'static str> {
+    MOD_TABS.iter().map(|t| t.1).collect()
 }
 
 pub(crate) fn mod_file_keys(folder: &Path) -> Vec<String> {
@@ -4936,6 +4947,9 @@ impl App {
     }
 
     fn mods_page_body(&mut self, ui: &mut egui::Ui) {
+        if self.compare.is_some() {
+            return self.compare_page(ui);
+        }
         // From the last folder scan and the rows as they are now: no file is read here.
         self.origins = plugin_origins(&self.mod_rows, &self.row_plugins, &self.loose_plugins);
         if ui.is_enabled() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
@@ -5200,7 +5214,7 @@ impl App {
         });
         egui::ScrollArea::both().id_salt("overwrite-files").auto_shrink([false, false]).show(ui, |ui| {
             if files.is_empty() {
-                ui.label(RichText::new("Nothing here. The game and tools do not write here yet: a file put in this folder can be made into a mod.").small().color(theme::p().weak));
+                ui.label(RichText::new("Nothing here. Files you put in this folder can be made into a mod. For files that a tool left in the game's own Data folder, use Find new files.").small().color(theme::p().weak));
                 return;
             }
             egui::Grid::new("overwrite-grid").striped(true).num_columns(2).spacing([16.0, 2.0]).show(ui, |ui| {
