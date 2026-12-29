@@ -1,4 +1,4 @@
-//! "Built-in plugins", the first thing in the Mods page's Resources tab: the script extender
+//! "Built-in Plugins", the first thing in the Mods page's Resources tab: the script extender
 //! plugins of the original game that NVForever does the work of itself, so a player who reads
 //! "requires JIP LN" on a mod's page sees that there is nothing to install, and how much of
 //! each is built. The counts are made by build.rs from the function lists the engine's own
@@ -51,45 +51,90 @@ fn rows() -> &'static [(&'static str, &'static str, Count)] {
     ROWS.get_or_init(|| PLUGINS.iter().filter_map(|&(origin, name, what)| Some((name, what, parse(COUNTS, origin)?))).collect())
 }
 
+const INTRO: &str = "The plugins below are included in NVForever. The table tracks the number of functions currently replicated.";
+
+/// The table's headings, and what each says on hover.
+const HEADS: [(&str, &str); 5] = [
+    ("Plugin", ""),
+    ("Working", "Replicated in full"),
+    ("Partly", "Replicated with something missing: a mod that uses one may not work fully"),
+    ("Not yet", "Known, but does nothing: a mod that uses one may not work fully"),
+    ("Total", "Every function the plugin has. The ones in no other column are still being checked, or left out on purpose"),
+];
+
+/// Not script extender plugins, or no functions to count, and nothing to install either.
+const NATIVE: &[&str] = &["lStewieAl's Tweaks", "4GB Patcher", "NVAC", "NVTF"];
+
+/// A heading of the section: bold, two points over the text's size.
+fn title(text: &str) -> RichText {
+    RichText::new(text).font(crate::fonts::title(BODY_PLUS)).color(theme::p().accent_text)
+}
+
+/// The launcher's text size and two more.
+const BODY_PLUS: f32 = 17.0;
+
+/// One line of the table, `width` wide: the first cell at the left, the others centred in equal
+/// columns. The cells' rectangles come back for their hover text.
+fn line(ui: &mut egui::Ui, width: f32, name_w: f32, cells: [&str; 5], font: &egui::FontId, colour: egui::Color32, fill: Option<egui::Color32>) -> [egui::Response; 5] {
+    let height = ui.fonts_mut(|f| f.row_height(font)) + 6.0;
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    let each = (width - name_w) / 4.0;
+    std::array::from_fn(|i| {
+        let left = if i == 0 { rect.left() } else { rect.left() + name_w + each * (i as f32 - 1.0) };
+        let cell = egui::Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(if i == 0 { name_w } else { each }, height));
+        let (at, align) = if i == 0 { (cell.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER) } else { (cell.center(), egui::Align2::CENTER_CENTER) };
+        ui.painter().with_clip_rect(cell.intersect(ui.clip_rect())).text(at, align, cells[i], font.clone(), colour);
+        ui.interact(cell, row.id.with(i), egui::Sense::hover())
+    })
+}
+
+/// The least a number's column is wide, for its heading.
+const NUMBER_W: f32 = 58.0;
+
+/// The table, as wide as the sentence over it, but never narrower than its words need.
+fn table(ui: &mut egui::Ui, width: f32) {
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let longest = PLUGINS.iter().map(|(_, name, _)| ui.painter().layout_no_wrap(name.to_string(), body.clone(), theme::p().text).size().x).fold(0.0, f32::max) + 16.0;
+    let name_w = longest.max(width * 0.4);
+    let width = width.max(name_w + 4.0 * NUMBER_W);
+    let heads = line(ui, width, name_w, HEADS.map(|(name, _)| name), &small, ui.visuals().strong_text_color(), None);
+    for (head, (_, tip)) in heads.into_iter().zip(HEADS) {
+        if !tip.is_empty() {
+            head.on_hover_text(tip);
+        }
+    }
+    for (i, (name, what, n)) in rows().iter().enumerate() {
+        let numbers = [n.working, n.partly, n.not_yet, n.all].map(|v| v.to_string());
+        let cells = [*name, &numbers[0], &numbers[1], &numbers[2], &numbers[3]];
+        let [first, ..] = line(ui, width, name_w, cells, &body, theme::p().text, (i % 2 == 0).then_some(theme::p().card));
+        first.on_hover_text(*what);
+    }
+}
+
 /// The section, open or closed as `open` says. True when its heading was clicked.
 pub(crate) fn show(ui: &mut egui::Ui, open: bool) -> bool {
     let weak = |t: &str| RichText::new(t).small().color(theme::p().weak);
-    let title = RichText::new("Built-in plugins").color(theme::p().accent_text);
+    let heading = title("Built-in Plugins");
     if !open {
-        let head = egui::CollapsingHeader::new(title).id_salt("builtin-plugins").open(Some(false)).show(ui, |_| {});
+        let head = egui::CollapsingHeader::new(heading).id_salt("builtin-plugins").open(Some(false)).show(ui, |_| {});
         ui.label(weak(SUMMARY));
         return head.header_response.clicked();
     }
-    let head = egui::CollapsingHeader::new(title).id_salt("builtin-plugins").open(Some(true)).show(ui, |ui| {
-        ui.label(weak("You don't need to install these: NVForever does their work itself. The numbers are the script functions of each."));
+    let head = egui::CollapsingHeader::new(heading).id_salt("builtin-plugins").open(Some(true)).show(ui, |ui| {
+        let room = ui.available_width();
+        let width = ui.label(weak(INTRO)).rect.width().min(room);
         ui.add_space(4.0);
-        egui::Grid::new("builtin-plugins-grid").striped(true).num_columns(5).spacing([16.0, 4.0]).show(ui, |ui| {
-            for (name, tip) in [
-                ("Plugin", ""),
-                ("Working", "Built"),
-                ("Partly", "Built, with something missing"),
-                ("Not yet", "Known, but does nothing"),
-                ("All", "The rest are still being checked, or left out on purpose"),
-            ] {
-                let l = ui.label(RichText::new(name).small().strong());
-                if !tip.is_empty() {
-                    l.on_hover_text(tip);
-                }
-            }
-            ui.end_row();
-            for (name, what, n) in rows() {
-                // One line each: the grid would squeeze a name that wraps into its narrowest shape.
-                ui.add(egui::Label::new(*name).extend()).on_hover_text(*what);
-                for v in [n.working, n.partly, n.not_yet, n.all] {
-                    ui.label(v.to_string());
-                }
-                ui.end_row();
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(weak("lStewieAl's Tweaks: options rather than functions. The ones NVForever has are in Settings, under Tweaks."));
-        ui.label(weak("4GB Patcher, NVAC and NVTF: not needed either. They fix the original game's program, which NVForever does not run."));
-        ui.label(weak("A mod that uses a function marked Partly or Not yet may not work fully."));
+        egui::ScrollArea::horizontal().id_salt("builtin-table").show(ui, |ui| table(ui, width));
+        ui.add_space(12.0);
+        ui.label(title("Additionally Native to NVForever"));
+        for name in NATIVE {
+            ui.label(*name);
+        }
     });
     head.header_response.clicked()
 }
@@ -114,7 +159,7 @@ mod tests {
         // Several frames: the heading opens over a moment.
         for i in 0..30 {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 1400.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 1400.0))),
                 time: Some(i as f64 * 0.1),
                 ..Default::default()
             };
@@ -148,12 +193,15 @@ mod tests {
     #[test]
     fn closed_it_says_nothing_needs_installing_and_open_it_lists_them() {
         let closed = drawn(false);
-        assert!(closed.contains("Built-in plugins") && closed.contains(SUMMARY), "{closed}");
+        assert!(closed.contains("Built-in Plugins") && closed.contains(SUMMARY), "{closed}");
         assert!(!closed.contains("Working"), "{closed}");
         let open = drawn(true);
         for (_, name, _) in PLUGINS {
             assert!(open.contains(name), "{name} is missing:\n{open}");
         }
-        assert!(open.contains("Working") && open.contains("Not yet"), "{open}");
+        assert!(open.contains("Working") && open.contains("Not yet") && open.contains(INTRO), "{open}");
+        for name in NATIVE {
+            assert!(open.contains(name), "{name} is missing:\n{open}");
+        }
     }
 }
