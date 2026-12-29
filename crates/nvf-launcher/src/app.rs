@@ -1224,6 +1224,12 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
+            // `mods:<tab>`: that tab of the Mods page.
+            Ok(p) if p.starts_with("mods:") => {
+                let tab = &p["mods:".len()..];
+                app.right_tab = MOD_TABS.iter().find(|(_, label, _)| label.eq_ignore_ascii_case(tab)).map_or(0, |t| t.0);
+                Page::Mods
+            }
             // `codemods:installed` and `codemods:details:<id>`: that tab, or that mod.
             Ok(p) if p == "codemods" || p.starts_with("codemods:") => {
                 app.code_mods.aid(p.strip_prefix("codemods:").unwrap_or_default());
@@ -4781,9 +4787,28 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
             TAB_FAQ => coming_tab(ui, "Short answers about the mod list, load order and installs."),
-            TAB_RESOURCES => coming_tab(ui, "Links to guides and tools for New Vegas mods."),
+            TAB_RESOURCES => self.resources_tab(ui),
             _ => self.plugin_column(ui),
         }
+    }
+
+    /// The Resources tab: the built-in plugins first (`crate::builtin`, open or closed as the
+    /// player left it, `[Launcher] BuiltinPlugins`), then the guides and tools to come (#6708).
+    fn resources_tab(&mut self, ui: &mut egui::Ui) {
+        let open = ini_get(&self.ini_text, LAUNCHER, "BuiltinPlugins").is_some_and(|v| v == "1");
+        egui::ScrollArea::vertical().id_salt("resources-tab").auto_shrink([false, false]).show(ui, |ui| {
+            if crate::builtin::show(ui, open) {
+                // As `save_theme_key`: no reload, which would drop the Settings page's unsaved edits.
+                let v = if open { "0" } else { "1" };
+                match self.write_ini(|t| ini_set(&t, LAUNCHER, "BuiltinPlugins", v)) {
+                    Ok(()) => self.ini_text = ini_set(&self.ini_text, LAUNCHER, "BuiltinPlugins", v),
+                    Err(e) => self.message = Some((e, true)),
+                }
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            coming_tab(ui, "Links to guides and tools for New Vegas mods.");
+        });
     }
 
     /// Which mod wins each loose file both it and another enabled mod have. A lower mod wins.

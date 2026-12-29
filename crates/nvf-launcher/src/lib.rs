@@ -7,6 +7,8 @@ pub mod protocol;
 pub mod bench;
 pub mod catalog;
 #[cfg(feature = "desktop")]
+mod builtin;
+#[cfg(feature = "desktop")]
 mod button_look;
 #[cfg(feature = "desktop")]
 mod channel;
