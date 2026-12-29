@@ -14,6 +14,8 @@ use crate::theme;
 use crate::tools::{self, Tool};
 use crate::update::{self, Msg, Phase};
 
+mod ask_boxes;
+mod log_tab;
 mod mods_warning;
 mod parts;
 pub(crate) mod pictures;
@@ -373,7 +375,7 @@ pub struct App {
     /// Ctrl+F asked for the mod search box this frame.
     find_focus: bool,
     /// The Log tab's text, read from `mods.log` when the tab opens or Reload is pressed.
-    mod_log: Option<String>,
+    mod_log: Option<log_tab::Log>,
     /// The Overwrite tab's files, as paths below the folder and their sizes, read when the tab
     /// opens or Reload is pressed.
     overwrite_list: Option<Vec<(String, u64)>>,
@@ -473,11 +475,13 @@ pub struct App {
     /// Each mod's tags, by name without case, from the home's `mod-tags.txt` (the same in
     /// every profile).
     mod_tags: HashMap<String, Vec<String>>,
+    /// Why the open question box's button did nothing, said in the box (`ask_boxes`).
+    box_error: Option<String>,
     /// The mod whose tags are being edited.
     tags_for: Option<String>,
-    /// The tags the Tags window edits, as typed.
+    /// The tags the Tags box edits, as typed.
     tags_edit: String,
-    /// The tags the open mod's files suggest, for a click in the Tags window.
+    /// The tags the open mod's files suggest, for a click in the Tags box.
     tags_suggested: Vec<&'static str>,
     /// The separator whose colour is being picked, by name (no case).
     sep_colour_for: Option<String>,
@@ -1146,6 +1150,7 @@ impl App {
             separator_edit: None,
             separator_name: String::new(),
             mod_tags: HashMap::new(),
+            box_error: None,
             tags_for: None,
             tags_edit: String::new(),
             tags_suggested: Vec::new(),
@@ -2220,6 +2225,9 @@ impl eframe::App for App {
             self.backup_cut_window(ctx);
         }
         self.master_ask_window(ctx);
+        if self.page == Page::Mods && !pending {
+            self.ask_boxes(ctx);
+        }
         if !pending || self.warning.waiting_for(mods_warning::Dialog::Tool) {
             self.tool_edit_window(ctx);
         }
@@ -4586,57 +4594,9 @@ impl App {
     }
 
     fn mods_page(&mut self, ui: &mut egui::Ui) {
-        // While an install runs, the strip shows it and the rest of the page waits.
-        self.install_strip(ui);
+        // While an install runs, its box shows it (`install_box`) and the page waits.
         let busy = self.install_running();
         ui.add_enabled_ui(!busy, |ui| self.mods_page_body(ui));
-    }
-
-    /// The strip above the Mods page while an install runs off the UI thread: what it is, how far
-    /// (a bar), and Stop.
-    fn install_strip(&mut self, ui: &mut egui::Ui) {
-        let Some(job) = &self.install_job else { return };
-        let p = &job.progress;
-        let stopping = p.stop.load(Ordering::Relaxed);
-        let phase = p.phase.load(Ordering::Relaxed);
-        let doing = if stopping {
-            "Stopping…"
-        } else {
-            match phase {
-                crate::fomod::PHASE_INNER => "Unpacking the archive inside",
-                crate::fomod::PHASE_COPY => "Copying into the mods folder",
-                _ => "Unpacking",
-            }
-        };
-        let done = p.done.load(Ordering::Relaxed);
-        let total = p.total.load(Ordering::Relaxed);
-        let file = if phase == crate::fomod::PHASE_COPY { p.file.lock().map(|f| f.clone()).unwrap_or_default() } else { String::new() };
-        let mut stop = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Installing {}", job.label)).strong());
-            ui.label(RichText::new(doing).small().color(theme::p().weak));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!stopping, theme::button(theme::Kind::Regular, "Stop")).on_hover_text("Ends the install. What it copied so far is removed, and a mod it was replacing is put back.").clicked() {
-                    stop = true;
-                }
-            });
-        });
-        let bar = if total > 0 {
-            let fraction = (done.min(total) as f64 / total as f64) as f32;
-            egui::ProgressBar::new(fraction).text(format!("{} of {}", byte_size(done.min(total)), byte_size(total)))
-        } else if done > 0 {
-            egui::ProgressBar::new(0.0).animate(true).text(format!("{} so far", byte_size(done)))
-        } else {
-            egui::ProgressBar::new(0.0).animate(true)
-        };
-        ui.add(bar.desired_width(ui.available_width()));
-        if !file.is_empty() {
-            ui.add(egui::Label::new(RichText::new(file).small().color(theme::p().weak)).truncate());
-        }
-        ui.separator();
-        if stop {
-            p.stop.store(true, Ordering::Relaxed);
-        }
     }
 
     fn mods_page_body(&mut self, ui: &mut egui::Ui) {
@@ -4646,11 +4606,7 @@ impl App {
             self.find_focus = true;
         }
         self.mods_toolbar(ui);
-        self.install_warn_row(ui);
         self.mod_overlap_row(ui);
-        self.root_ask_row(ui);
-        self.mod_note_row(ui);
-        self.mod_tags_row(ui);
         ui.separator();
         let buttons_h = 32.0;
         let list_h = (ui.available_height() - buttons_h - ui.spacing().item_spacing.y).max(48.0);
@@ -4888,33 +4844,6 @@ impl App {
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
         }
-    }
-
-    /// The mod manager's log (`mods.log` in the logs folder), newest last.
-    fn log_tab(&mut self, ui: &mut egui::Ui) {
-        if self.mod_log.is_none() {
-            let text = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.logs().join("mods.log")).ok()).unwrap_or_default();
-            self.mod_log = Some(log_tail(&text, LOG_LINES));
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Mod manager log").small().color(theme::p().accent_text)).on_hover_text("Installs, removals and other changes this page made.");
-            if ui.add(theme::button(theme::Kind::Regular, "Reload").small()).clicked() {
-                self.mod_log = None;
-            }
-            if let Some(h) = &self.home {
-                if ui.add(theme::button(theme::Kind::Regular, "Open logs folder").small()).clicked() {
-                    launch::open_folder(&h.logs());
-                }
-            }
-        });
-        let text = self.mod_log.clone().unwrap_or_default();
-        egui::ScrollArea::both().id_salt("mod-log").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            if text.is_empty() {
-                ui.label(RichText::new("Nothing logged yet.").small().color(theme::p().weak));
-            } else {
-                ui.label(RichText::new(text).small().monospace());
-            }
-        });
     }
 
     /// The overwrite folder: loose files the game or a tool wrote, outside any mod.
@@ -5869,9 +5798,6 @@ impl App {
                 .response
                 .on_hover_text("Which mods the list shows.");
         });
-        self.mod_rename_line(ui);
-        self.mod_recycle_line(ui);
-        self.sep_colour_line(ui);
         let mod_find = self.mod_find.trim().to_ascii_lowercase();
         // The mod the picked plugin's origin names (the Origin column), on or off.
         let marked = self.picked_plugin.clone().and_then(|key| {
@@ -6440,7 +6366,7 @@ impl App {
 
     /// Add a folder, a loose plugin, or an archive. An installer that needs a choice opens a window.
     fn installer_window(&mut self, ctx: &egui::Context) {
-        // While the wizard's copy runs, the strip above the list shows it; the window comes back
+        // While the wizard's copy runs, the its box shows it; the window comes back
         // if the copy fails.
         if self.install_running() {
             return;
@@ -7578,78 +7504,6 @@ impl App {
         }
     }
 
-    fn mod_rename_line(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.mod_rename else { return };
-        let Some(current) = self.mod_rows.get(index).map(|r| r.name.clone()) else {
-            self.mod_rename = None;
-            return;
-        };
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.mod_rename_text).hint_text(&current).desired_width(ui.available_width() - 150.0));
-            if ui.add(theme::button(theme::Kind::Regular, "Rename")).clicked() {
-                self.rename_mod_at(index);
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
-                self.mod_rename = None;
-            }
-        });
-    }
-
-    /// The colour picker for a separator, open from its Colour… menu item. A change takes
-    /// effect on the row at once and is saved with the list.
-    fn sep_colour_line(&mut self, ui: &mut egui::Ui) {
-        let Some(name) = self.sep_colour_for.clone() else { return };
-        let Some(index) = self.mod_rows.iter().position(|r| r.separator && r.name.eq_ignore_ascii_case(&name)) else {
-            self.sep_colour_for = None;
-            return;
-        };
-        let mut default = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Colour for {name}")).small().color(theme::p().weak));
-            if ui.color_edit_button_srgb(&mut self.sep_colour_edit).changed() {
-                self.mod_rows[index].colour = Some(self.sep_colour_edit);
-                self.mods_dirty = true;
-            }
-            default = ui.add(theme::button(theme::Kind::Regular, "Default colour")).on_hover_text("Back to the page's gold.").clicked();
-            if ui.add(theme::button(theme::Kind::Regular, "Close")).clicked() {
-                self.sep_colour_for = None;
-            }
-        });
-        if default {
-            self.mod_rows[index].colour = None;
-            let [red, green, blue, _] = theme::p().separator.to_srgba_unmultiplied();
-            self.sep_colour_edit = [red, green, blue];
-            self.mods_dirty = true;
-        }
-    }
-
-    fn mod_recycle_line(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.mod_recycle else { return };
-        let Some(name) = self.mod_rows.get(index).map(|r| r.name.clone()) else {
-            self.mod_recycle = None;
-            return;
-        };
-        ui.horizontal(|ui| {
-            let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
-            if many {
-                ui.label(RichText::new(format!("Move {} selected mods to {BIN}?", self.mod_selected.len())).small().color(theme::p().bad));
-                if ui.add(theme::button(theme::Kind::Regular, "Move")).clicked() {
-                    self.remove_selected_mods();
-                }
-            } else {
-                let gone = self.mod_missing.contains(&name.to_ascii_lowercase());
-                let question = if gone { format!("Remove {name} from the list?") } else { format!("Move {name} to {BIN}?") };
-                ui.label(RichText::new(question).small().color(theme::p().bad));
-                if ui.add(theme::button(theme::Kind::Regular, if gone { "Remove" } else { "Move" })).clicked() {
-                    self.recycle_mod_at(index);
-                }
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
-                self.mod_recycle = None;
-            }
-        });
-    }
-
     fn rename_mod_at(&mut self, index: usize) {
         let Some(from) = self.mod_rows.get(index).map(|r| r.name.clone()) else { return };
         let to = match Self::one_name(&self.mod_rename_text) {
@@ -8646,25 +8500,6 @@ impl App {
         self.mod_recycle = None;
     }
 
-    fn install_warn_row(&mut self, ui: &mut egui::Ui) {
-        if self.install_warn.is_empty() {
-            return;
-        }
-        ui.label(RichText::new("These loose files are already in a ticked mod. The lower mod would win.").small().color(theme::p().bad));
-        for line in self.install_warn.iter().take(8) {
-            ui.label(RichText::new(line).small().color(theme::p().weak));
-        }
-        ui.horizontal(|ui| {
-            if ui.add(theme::button(theme::Kind::Regular, "Install anyway")).clicked() {
-                self.confirm_held();
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Cancel install")).clicked() {
-                self.clear_held();
-                self.message = Some(("Install cancelled. Nothing was copied.".into(), false));
-            }
-        });
-    }
-
     /// Above the lists: each enabled plugin that does what an NVForever feature that is on does
     /// (#8682). A warning only: nothing is turned off.
     fn mod_overlap_row(&mut self, ui: &mut egui::Ui) {
@@ -8676,36 +8511,6 @@ impl App {
         for f in &found {
             ui.add(egui::Label::new(RichText::new(f.line()).small().color(theme::p().bad)).wrap()).on_hover_text(tip);
         }
-    }
-
-    fn root_ask_row(&mut self, ui: &mut egui::Ui) {
-        let Some(ask) = &self.root_ask else { return };
-        let labels: Vec<String> = ask.roots.iter().map(|p| p.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string()).collect();
-        ui.label(RichText::new("Which folder holds the plugin or the meshes?").small().color(theme::p().weak));
-        ui.horizontal_wrapped(|ui| {
-            for (i, label) in labels.iter().enumerate() {
-                if ui.add(theme::button(theme::Kind::Regular, label)).clicked() {
-                    self.pick_root(i);
-                }
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
-                self.cancel_root();
-            }
-        });
-    }
-
-    fn mod_note_row(&mut self, ui: &mut egui::Ui) {
-        let Some(name) = self.mod_note_for.clone() else { return };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Note for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.mod_note).desired_width((ui.available_width() - 140.0).max(80.0)));
-            if ui.add(theme::button(theme::Kind::Regular, "Save note")).clicked() {
-                self.save_mod_note();
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Close")).clicked() {
-                self.mod_note_for = None;
-            }
-        });
     }
 
     fn clear_held(&mut self) {
@@ -8732,7 +8537,6 @@ impl App {
             self.install_warn = warn;
             self.install_ready = Some(source.clone());
             self.held = Some(HeldInstall::Tree { name, from, temp, source });
-            self.message = Some(("Those loose files are already in a ticked mod. Install anyway to copy them, or cancel.".into(), true));
             Ok(())
         }
     }
@@ -8745,7 +8549,6 @@ impl App {
             self.install_warn = warn;
             self.install_ready = Some(source.clone());
             self.held = Some(HeldInstall::Plan { plan, source });
-            self.message = Some(("Those loose files are already in a ticked mod. Install anyway to copy them, or cancel.".into(), true));
             Ok(())
         }
     }
@@ -8864,39 +8667,6 @@ impl App {
             return None;
         }
         Some(self.home.as_ref()?.root.join("mod-meta").join(name).join("note.txt"))
-    }
-
-    /// The Tags window of a mod: its tags as typed, and the ones a click adds or takes out.
-    fn mod_tags_row(&mut self, ui: &mut egui::Ui) {
-        let Some(name) = self.tags_for.clone() else { return };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Tags for {name}")).small().color(theme::p().weak));
-            ui.add(egui::TextEdit::singleline(&mut self.tags_edit).hint_text("tag, tag").desired_width((ui.available_width() - 220.0).max(80.0)));
-            if ui.add(theme::button(theme::Kind::Regular, "Save tags")).clicked() {
-                self.save_mod_tags();
-            }
-            if ui.add(theme::button(theme::Kind::Regular, "Close")).clicked() {
-                self.tags_for = None;
-            }
-        });
-        // One click puts a tag in the box, or takes it out: what the files say, then the tags
-        // files cannot tell.
-        let offered: Vec<&'static str> = self.tags_suggested.iter().copied().chain(crate::mod_types::OFFERED.iter().copied()).collect();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Click to add or remove:").small().color(theme::p().weak));
-            for (i, tag) in offered.into_iter().enumerate() {
-                let mut tags = fnv_install::mod_tags::split_tags(&self.tags_edit);
-                let at = tags.iter().position(|t| t.eq_ignore_ascii_case(tag));
-                let why = if i < self.tags_suggested.len() { "This mod's files say so." } else { "Files cannot tell this one, so it is yours to say." };
-                if ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(tag).small())).on_hover_text(why).clicked() {
-                    match at {
-                        Some(at) => drop(tags.remove(at)),
-                        None => tags.push(tag.to_string()),
-                    }
-                    self.tags_edit = tags.join(", ");
-                }
-            }
-        });
     }
 
     /// Writes the whole tags file, since one file holds every mod's tags: a temporary file
@@ -11884,13 +11654,6 @@ mod tests {
         assert_eq!(conflict_counts(&[]), (0, 0, 0, 0));
     }
 
-    #[test]
-    fn the_log_tail_keeps_the_newest_lines() {
-        assert_eq!(log_tail("a\nb\nc", 2), "b\nc");
-        assert_eq!(log_tail("a\nb\nc", 10), "a\nb\nc");
-        assert_eq!(log_tail("", 3), "");
-        assert_eq!(log_tail("a\nb", 0), "");
-    }
 }
 
 #[allow(clippy::items_after_test_module)]
@@ -11910,12 +11673,6 @@ fn split_from_ini(value: Option<&str>) -> f32 {
 fn split_width(total: f32, split: f32) -> f32 {
     let floor = 240.0_f32.min(total * 0.5);
     (total * split).clamp(floor, (total - floor).max(floor))
-}
-
-/// The last `n` lines of `text`, in order.
-fn log_tail(text: &str, n: usize) -> String {
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// A tab whose feature has not landed yet: what it will hold, and that it is coming.

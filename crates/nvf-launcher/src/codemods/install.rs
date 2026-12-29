@@ -364,7 +364,7 @@ pub(super) fn read_saved(home: &EngineHome, repo: &Repo) -> Result<Option<Saved>
 }
 
 /// The UTC day of a Unix time, as `YYYY-MM-DD`.
-pub(super) fn civil_date(seconds: u64) -> String {
+pub(crate) fn civil_date(seconds: u64) -> String {
     // Days since 1970-01-01 to a calendar date (the proleptic Gregorian one).
     let days = (seconds / 86_400) as i64 + 719_468;
     let era = days.div_euclid(146_097);

@@ -1,0 +1,339 @@
+//! The Mods page's small questions, each in a box over the page: rename, remove, note, tags, a
+//! separator's colour, which folder of an archive to install, files another mod already has, and
+//! how far an install is. The page behind waits, so nothing moves under the question.
+
+use super::*;
+
+/// A box over the page with `title` as its heading. True when Escape was pressed.
+fn ask_box(ctx: &egui::Context, id: &'static str, title: &str, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    egui::Modal::new(egui::Id::unique(id)).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(20, 16))).show(ctx, |ui| {
+        ui.set_width(width.min(fit_to_screen(ctx).x - 40.0));
+        ui.add(egui::Label::new(RichText::new(title).font(crate::fonts::title(17.0)).color(theme::p().accent_text)).wrap());
+        ui.add_space(8.0);
+        add(ui);
+    });
+    ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+fn small(text: impl Into<String>) -> RichText {
+    RichText::new(text).small().color(theme::p().weak)
+}
+
+/// The box's two buttons at the bottom right: `yes` first from the left, then `no`.
+fn buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
+    ui.add_space(12.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let no = ui.add(theme::button(theme::Kind::Regular, no)).clicked();
+        (ui.add(gold_button(yes, true)).clicked(), no)
+    })
+    .inner
+}
+
+impl App {
+    /// Draws the open question, one at a time, or the running install.
+    pub(super) fn ask_boxes(&mut self, ctx: &egui::Context) {
+        if self.install_job.is_some() {
+            self.install_box(ctx);
+        } else if self.root_ask.is_some() {
+            self.root_box(ctx);
+        } else if !self.install_warn.is_empty() {
+            self.install_warn_box(ctx);
+        } else if self.mod_recycle.is_some() {
+            self.recycle_box(ctx);
+        } else if self.mod_rename.is_some() {
+            self.rename_box(ctx);
+        } else if self.tags_for.is_some() {
+            self.tags_box(ctx);
+        } else if self.mod_note_for.is_some() {
+            self.note_box(ctx);
+        } else if self.sep_colour_for.is_some() {
+            self.colour_box(ctx);
+        } else {
+            self.box_error = None;
+        }
+    }
+
+    /// Runs a box's button. What it says went wrong stays in the box, where the player looks;
+    /// true when it worked.
+    fn box_act(&mut self, act: impl FnOnce(&mut Self)) -> bool {
+        self.message = None;
+        act(self);
+        self.box_error = match &self.message {
+            Some((said, true)) => Some(said.clone()),
+            _ => None,
+        };
+        self.box_error.is_none()
+    }
+
+    fn box_error_line(&self, ui: &mut egui::Ui) {
+        if let Some(error) = &self.box_error {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(error).small().color(theme::p().bad)).wrap());
+        }
+    }
+
+    /// How far a running install is, with Stop. It can be moved, and the other pages still work.
+    fn install_box(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.install_job else { return };
+        let p = &job.progress;
+        let stopping = p.stop.load(Ordering::Relaxed);
+        let phase = p.phase.load(Ordering::Relaxed);
+        let doing = match phase {
+            _ if stopping => "Stopping…",
+            crate::fomod::PHASE_INNER => "Unpacking the archive inside",
+            crate::fomod::PHASE_COPY => "Copying into the mods folder",
+            _ => "Unpacking",
+        };
+        let done = p.done.load(Ordering::Relaxed);
+        let total = p.total.load(Ordering::Relaxed);
+        let file = if phase == crate::fomod::PHASE_COPY { p.file.lock().map(|f| f.clone()).unwrap_or_default() } else { String::new() };
+        let mut stop = false;
+        egui::Window::new("Installing")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .constrain(true)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.viewport_rect().center())
+            .show(ctx, |ui| {
+                ui.set_width(460.0_f32.min(fit_to_screen(ctx).x - 40.0));
+                ui.label(RichText::new("Installing").font(crate::fonts::title(17.0)).color(theme::p().accent_text));
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(&job.label).strong()).truncate());
+                ui.label(small(doing));
+                ui.add_space(4.0);
+                let bar = if total > 0 {
+                    let fraction = (done.min(total) as f64 / total as f64) as f32;
+                    egui::ProgressBar::new(fraction).text(format!("{} of {}", byte_size(done.min(total)), byte_size(total)))
+                } else if done > 0 {
+                    egui::ProgressBar::new(0.0).animate(true).text(format!("{} so far", byte_size(done)))
+                } else {
+                    egui::ProgressBar::new(0.0).animate(true)
+                };
+                ui.add(bar.desired_width(ui.available_width()));
+                // Always a line, so the box keeps its height when the copy starts.
+                ui.add(egui::Label::new(small(if file.is_empty() { " " } else { &file })).truncate());
+                ui.add_space(4.0);
+                // In a row of its own height: a window has no height to fill yet.
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!stopping, theme::button(theme::Kind::Regular, "Stop")).on_hover_text("Ends the install. What it copied so far is removed, and a mod it was replacing is put back.").clicked() {
+                            stop = true;
+                        }
+                    });
+                });
+            });
+        if stop {
+            p.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// An archive with more than one folder that could be the mod. Escape does nothing: the
+    /// archive is already unpacked.
+    fn root_box(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.root_ask else { return };
+        let name = ask.name.clone();
+        let labels: Vec<String> = ask.roots.iter().map(|p| p.file_name().and_then(|n| n.to_str()).unwrap_or("folder").to_string()).collect();
+        let mut pick = None;
+        let mut cancel = false;
+        ask_box(ctx, "box-root", "Which folder is the mod?", 460.0, |ui| {
+            ui.label(small(format!("{name} holds more than one. Pick the one with the plugin, the meshes or the textures.")));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (i, label) in labels.iter().enumerate() {
+                    if ui.add(theme::button(theme::Kind::Regular, label)).clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| cancel = ui.add(theme::button(theme::Kind::Regular, "Cancel install")).clicked());
+        });
+        if let Some(i) = pick {
+            self.pick_root(i);
+        } else if cancel {
+            self.cancel_root();
+        }
+    }
+
+    /// Files of the mod being installed that a mod that is on has too. Escape does nothing: the
+    /// archive is already unpacked.
+    fn install_warn_box(&mut self, ctx: &egui::Context) {
+        let n = self.install_warn.len();
+        let title = if n == 1 { "Another mod has one of these files".to_string() } else { format!("Other mods have {n} of these files") };
+        let mut answer = (false, false);
+        ask_box(ctx, "box-clash", &title, 520.0, |ui| {
+            ui.label(small("Nothing is overwritten: whichever mod is lower in the list wins. That is normal for a patch or a replacer."));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show_rows(ui, ui.text_style_height(&egui::TextStyle::Small), n, |ui, rows| {
+                for line in &self.install_warn[rows] {
+                    ui.add(egui::Label::new(small(line)).truncate()).on_hover_text(line);
+                }
+            });
+            answer = buttons(ui, "Install", "Cancel install");
+        });
+        if answer.0 {
+            self.confirm_held();
+        } else if answer.1 {
+            self.clear_held();
+            self.message = Some(("Install cancelled. Nothing was copied.".into(), false));
+        }
+    }
+
+    fn recycle_box(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.mod_recycle else { return };
+        let Some(name) = self.mod_rows.get(index).map(|r| r.name.clone()) else {
+            self.mod_recycle = None;
+            return;
+        };
+        let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
+        let gone = self.mod_missing.contains(&name.to_ascii_lowercase());
+        let separator = self.mod_rows[index].separator;
+        let (title, what, yes) = if many {
+            (format!("Remove {} mods?", self.mod_selected.len()), format!("Their folders go to {BIN}."), "Remove")
+        } else if separator {
+            ("Remove this separator?".to_string(), format!("{name}. The mods under it stay."), "Remove")
+        } else if gone {
+            ("Remove from the list?".to_string(), format!("{name}. Its folder is already gone."), "Remove")
+        } else {
+            ("Remove this mod?".to_string(), format!("{name}. Its folder goes to {BIN}."), "Remove")
+        };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-remove", &title, 420.0, |ui| {
+            ui.add(egui::Label::new(what).wrap());
+            self.box_error_line(ui);
+            answer = buttons(ui, yes, "Cancel");
+        });
+        if answer.0 {
+            self.box_act(|app| if many { app.remove_selected_mods() } else { app.recycle_mod_at(index) });
+        } else if answer.1 || escape {
+            self.mod_recycle = None;
+        }
+    }
+
+    fn rename_box(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.mod_rename else { return };
+        let Some(current) = self.mod_rows.get(index).map(|r| r.name.clone()) else {
+            self.mod_rename = None;
+            return;
+        };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-rename", "Rename mod", 460.0, |ui| {
+            ui.add(egui::Label::new(small(&current)).truncate());
+            ui.add_space(4.0);
+            let enter = text_line(ui, "box-rename-text", &mut self.mod_rename_text, &current);
+            self.box_error_line(ui);
+            answer = buttons(ui, "Rename", "Cancel");
+            answer.0 |= enter;
+        });
+        if answer.0 {
+            self.box_act(|app| app.rename_mod_at(index));
+        } else if answer.1 || escape {
+            self.mod_rename = None;
+        }
+    }
+
+    fn note_box(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.mod_note_for.clone() else { return };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-note", "Note", 480.0, |ui| {
+            ui.add(egui::Label::new(small(&name)).truncate());
+            ui.add_space(4.0);
+            ui.add(egui::TextEdit::multiline(&mut self.mod_note).hint_text("Kept by the launcher, not inside the mod").desired_rows(5).desired_width(f32::INFINITY));
+            self.box_error_line(ui);
+            answer = buttons(ui, "Save", "Cancel");
+        });
+        if (answer.0 && self.box_act(Self::save_mod_note)) || answer.1 || escape {
+            self.mod_note_for = None;
+        }
+    }
+
+    /// A mod's tags as typed, and the ones a click adds or takes out: what its files say, then
+    /// the tags files cannot tell.
+    fn tags_box(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.tags_for.clone() else { return };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-tags", "Tags", 520.0, |ui| {
+            ui.add(egui::Label::new(small(&name)).truncate());
+            ui.add_space(4.0);
+            let enter = text_line(ui, "box-tags-text", &mut self.tags_edit, "tag, tag");
+            for (heading, tags) in [("From its files", self.tags_suggested.as_slice()), ("Yours to say", crate::mod_types::OFFERED)] {
+                if tags.is_empty() {
+                    continue;
+                }
+                ui.add_space(8.0);
+                ui.label(small(heading));
+                ui.horizontal_wrapped(|ui| {
+                    for tag in tags {
+                        let mut typed = fnv_install::mod_tags::split_tags(&self.tags_edit);
+                        let at = typed.iter().position(|t| t.eq_ignore_ascii_case(tag));
+                        if ui.add(theme::selectable(theme::Kind::Regular, at.is_some(), RichText::new(*tag).small())).clicked() {
+                            match at {
+                                Some(at) => drop(typed.remove(at)),
+                                None => typed.push(tag.to_string()),
+                            }
+                            self.tags_edit = typed.join(", ");
+                        }
+                    }
+                });
+            }
+            self.box_error_line(ui);
+            answer = buttons(ui, "Save", "Cancel");
+            answer.0 |= enter;
+        });
+        if (answer.0 && self.box_act(Self::save_mod_tags)) || answer.1 || escape {
+            self.tags_for = None;
+        }
+    }
+
+    /// A separator's colour. A change shows on the row at once and is saved with the list.
+    fn colour_box(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.sep_colour_for.clone() else { return };
+        let Some(index) = self.mod_rows.iter().position(|r| r.separator && r.name.eq_ignore_ascii_case(&name)) else {
+            self.sep_colour_for = None;
+            return;
+        };
+        let mut picked = None;
+        let mut done = false;
+        let escape = ask_box(ctx, "box-colour", "Separator colour", 300.0, |ui| {
+            let [red, green, blue] = self.sep_colour_edit;
+            let mut colour = Color32::from_rgb(red, green, blue);
+            ui.add(egui::Label::new(RichText::new(format!("— {name}")).color(colour)).truncate());
+            ui.add_space(4.0);
+            if egui::color_picker::color_picker_color32(ui, &mut colour, egui::color_picker::Alpha::Opaque) {
+                self.sep_colour_edit = [colour.r(), colour.g(), colour.b()];
+                picked = Some(Some(self.sep_colour_edit));
+            }
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                done = ui.add(gold_button("Done", true)).clicked();
+                if ui.add(theme::button(theme::Kind::Regular, "Default colour")).on_hover_text("Back to the page's gold.").clicked() {
+                    let [red, green, blue, _] = theme::p().separator.to_srgba_unmultiplied();
+                    self.sep_colour_edit = [red, green, blue];
+                    picked = Some(None);
+                }
+            });
+        });
+        if let Some(colour) = picked {
+            self.mod_rows[index].colour = colour;
+            self.mods_dirty = true;
+        }
+        if done || escape {
+            self.sep_colour_for = None;
+        }
+    }
+}
+
+/// A box's one-line text field, with the keyboard when the box opens. True on Enter.
+fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, hint: &str) -> bool {
+    let id = egui::Id::unique(id);
+    let pass = ui.ctx().cumulative_pass_nr();
+    // Not drawn in the last pass or two: the box has just opened.
+    let last = ui.data_mut(|d| d.get_temp::<u64>(id));
+    ui.data_mut(|d| d.insert_temp(id, pass));
+    let edit = ui.add(egui::TextEdit::singleline(text).id(id.with("text")).hint_text(hint).desired_width(f32::INFINITY));
+    if last.is_none_or(|last| pass > last + 2) {
+        edit.request_focus();
+    }
+    edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}

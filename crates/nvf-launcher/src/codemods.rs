@@ -4,7 +4,7 @@ mod developer;
 mod install;
 mod needs;
 pub(crate) use developer::launch_args;
-pub(crate) use install::{has_package_manifests, lock as lock_home, metadata as checked_metadata};
+pub(crate) use install::{civil_date, has_package_manifests, lock as lock_home, metadata as checked_metadata};
 mod version;
 pub(crate) mod view;
 
