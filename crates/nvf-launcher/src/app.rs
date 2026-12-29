@@ -6443,6 +6443,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Load order").small().color(theme::p().accent_text)).on_hover_text("Right-click a plugin. An ESM is a master and should sit above the plugins that need it.");
             ui.label(RichText::new(active.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins that are enabled.");
+            if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
+                self.open_sort(false);
+            }
             if left_out > 0 {
                 warn_mark(ui, theme::p().bad);
                 ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))

@@ -173,7 +173,9 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn open_sort(&mut self) {
+    /// Opens the box. `mods`: with the mod list ticked too, not only the plugins.
+    pub(super) fn open_sort(&mut self, mods: bool) {
+        let with_mods = mods;
         self.ensure_master_checks();
         let mods = self.home.as_ref().map(|h| h.mods());
         let paths = master_sources(mods.as_deref(), &self.mod_rows, &self.data_plugins);
@@ -202,7 +204,7 @@ impl App {
         // A list with separators has an order of the player's own.
         let kinds = !self.mod_rows.iter().any(|r| r.separator || r.locked);
         self.box_error = None;
-        let mut open = Open { mods: true, plugins: true, kinds, all_moves: false, ticked: HashSet::new(), editing: None, seen: Seen { clashes, plugin_clashes, facts }, plan: Plan::default() };
+        let mut open = Open { mods: with_mods, plugins: true, kinds, all_moves: false, ticked: HashSet::new(), editing: None, seen: Seen { clashes, plugin_clashes, facts }, plan: Plan::default() };
         open.plan = self.sort_plan(&open);
         self.sorting.open = Some(open);
     }

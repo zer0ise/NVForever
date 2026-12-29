@@ -48,7 +48,7 @@ const TOPICS: &[Topic] = &[
             ("Refresh", "Looks at the mods folder again. Use it after you put something there by hand."),
             ("Tools", "Everything you do to the list: install, make an empty mod or a separator, fold the groups, turn every mod on or off, look for updates, open Top Model, and save the list as a spreadsheet."),
             ("Folders", "Opens one of the folders: mods, downloads, saves, screenshots, logs, settings, the game's and NVForever's own."),
-            ("Sort", "Puts mods and plugins in order by what they are. It has a topic of its own below."),
+            ("Sort", "Puts mods and plugins in order by what they are. The one in the Plugins tab does only the plugins. It has a topic of its own below."),
             ("Back up and Restore", "Back up keeps a dated copy of the mod list and the load order. Restore goes back to one, and sets how many are kept. The mods' files aren't copied."),
             ("Clear shader cache", "Throws away the shaders the game keeps, so it makes them again. See When something goes wrong."),
             ("Colour tags", "Shows each kind of tag in a colour. Right-click a tag in the Tags box to change its colour."),

@@ -54,7 +54,7 @@ impl App {
             drop_button(ui, "Folders", |ui| self.folders_menu(ui)).on_hover_text("Open one of the game's or the launcher's folders.");
             let listed = !self.mod_rows.is_empty();
             if ui.add_enabled(listed, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts mods and plugins in order by what they are. Shows what would change, and why, before anything moves.").clicked() {
-                self.open_sort();
+                self.open_sort(true);
             }
             let some = self.mods.is_some() || !self.mod_rows.is_empty();
             if ui.add_enabled(some, theme::button(theme::Kind::Regular, RichText::new("Back up").small())).on_hover_text("Keeps a dated copy of the mod list and the load order. The mods' files are not copied.").clicked() {
