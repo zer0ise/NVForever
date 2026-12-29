@@ -50,6 +50,7 @@ pub enum Word {
     Partly,
     Unknown,
     BuiltIn,
+    Working,
 }
 
 impl Word {
@@ -59,6 +60,7 @@ impl Word {
             Word::Partly => "Partly",
             Word::Unknown => "Unknown",
             Word::BuiltIn => "Built in",
+            Word::Working => "Working",
         }
     }
 }
@@ -67,27 +69,25 @@ impl Word {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Flag {
     pub word: Option<Word>,
-    /// The extender functions its scripts call, and how many of them do something here.
-    pub used: usize,
-    pub works: usize,
     pub why: String,
     /// The mod is not needed at all: the engine does it, and nothing else is in it.
     pub spare: bool,
 }
 
 impl Flag {
-    pub fn label(&self) -> String {
-        let count = (self.used > 0).then(|| format!("{} of {}", self.works, self.used));
-        match (self.word, count) {
-            (Some(word), Some(count)) => format!("{} · {count}", word.text()),
-            (Some(word), None) => word.text().into(),
-            (None, count) => count.unwrap_or_default(),
-        }
+    /// One word, always from the same few. The numbers are in `why`.
+    pub fn label(&self) -> &'static str {
+        self.word.map_or("", Word::text)
+    }
+
+    /// Something of the mod does not work, or may not.
+    pub fn issue(&self) -> bool {
+        matches!(self.word, Some(Word::Nothing | Word::Partly | Word::Unknown))
     }
 
     /// Worth a word right after the install: a mod that is all there is not.
     pub fn tell(&self) -> bool {
-        matches!(self.word, Some(Word::Nothing | Word::Partly | Word::Unknown)) || self.spare
+        self.issue() || self.spare
     }
 }
 
@@ -114,7 +114,7 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
     }
     let status = functions();
     let with = |c: u8| calls.iter().copied().filter(|n| status.get(*n) == Some(&c)).collect::<Vec<_>>();
-    let (none, part) = (with(b'n'), with(b'p'));
+    let (none, part, unsure) = (with(b'n'), with(b'p'), with(b'r'));
     // Its own settings count: they are read by an engine that does the DLL's work.
     let rest = keys.iter().any(|k| !k.ends_with(".dll") && !not_for_the_game(k));
     let works_alone = keys.iter().any(|k| file_type(k).is_some()) || keys.iter().any(|k| k.ends_with(".bsa"));
@@ -126,8 +126,10 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
         Some(Word::Unknown)
     } else if !none.is_empty() {
         Some(Word::Partly)
+    } else if !have.is_empty() {
+        Some(Word::BuiltIn)
     } else {
-        (!have.is_empty()).then_some(Word::BuiltIn)
+        (!calls.is_empty()).then_some(Word::Working)
     };
     let mut why: Vec<String> = Vec::new();
     if !lost.is_empty() {
@@ -146,16 +148,17 @@ pub fn flag(keys: &[String], calls: &BTreeSet<&'static str>) -> Flag {
         let shown = names.iter().take(12).copied().collect::<Vec<_>>().join(", ");
         if more > 0 { format!("{shown} and {more} more") } else { shown }
     };
+    // The headings of the Built-in Plugins table (src/builtin.rs), so a word means one thing.
     if !calls.is_empty() {
-        why.push(format!("Script extender functions its scripts call: {} of {} work.", calls.len() - none.len(), calls.len()));
+        why.push(format!("Script extender functions it uses: {}", calls.len()));
+        why.push(format!("Working: {}", calls.len() - none.len() - part.len() - unsure.len()));
+        for (what, names) in [("Partly", &part), ("Not yet", &none), ("Still being checked", &unsure)] {
+            if !names.is_empty() {
+                why.push(format!("{what}: {} ({})", names.len(), list(names)));
+            }
+        }
     }
-    if !none.is_empty() {
-        why.push(format!("Not built yet: {}.", list(&none)));
-    }
-    if !part.is_empty() {
-        why.push(format!("Work, but not in every detail: {}.", list(&part)));
-    }
-    Flag { word, used: calls.len(), works: calls.len() - none.len(), spare: word == Some(Word::BuiltIn) && !rest, why: why.join("\n") }
+    Flag { word, spare: word == Some(Word::BuiltIn) && !rest, why: why.join("\n") }
 }
 
 fn functions() -> &'static HashMap<&'static str, u8> {
@@ -500,10 +503,11 @@ mod tests {
     fn calls_are_counted_and_only_those_that_do_nothing_flag_the_mod() {
         let (yes, part, none) = (one_with(b'y'), one_with(b'p'), one_with(b'n'));
         let fine = flag(&keys(&["a.esp"]), &BTreeSet::from([yes, part]));
-        assert_eq!((fine.word, fine.label().as_str()), (None, "2 of 2"));
+        assert_eq!((fine.word, fine.label(), fine.issue()), (Some(Word::Working), "Working", false));
         assert!(fine.why.contains(part), "{}", fine.why);
         let short = flag(&keys(&["a.esp"]), &BTreeSet::from([yes, part, none]));
-        assert_eq!((short.word, short.label().as_str()), (Some(Word::Partly), "Partly · 2 of 3"));
+        assert_eq!((short.word, short.label(), short.issue()), (Some(Word::Partly), "Partly", true));
+        assert!(short.why.contains("Working: 1") && short.why.contains("Partly: 1") && short.why.contains("Not yet: 1"), "{}", short.why);
         assert!(short.why.contains(none), "{}", short.why);
     }
 

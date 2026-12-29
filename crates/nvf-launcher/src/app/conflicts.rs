@@ -317,7 +317,7 @@ impl App {
 
     fn make_flags(&mut self) {
         let none = std::collections::BTreeSet::new();
-        self.mod_flags = self.folder_files.iter().map(|(name, files)| (name.clone(), mod_flags::flag(files, self.mod_facts.get(name).map_or(&none, |f| &f.calls)))).filter(|(_, f)| f.word.is_some() || f.used > 0).collect();
+        self.mod_flags = self.folder_files.iter().map(|(name, files)| (name.clone(), mod_flags::flag(files, self.mod_facts.get(name).map_or(&none, |f| &f.calls)))).filter(|(_, f)| f.word.is_some()).collect();
     }
 }
 
@@ -327,7 +327,7 @@ pub(super) fn flag_ink(word: Option<Word>) -> Color32 {
     match word {
         Some(Word::Nothing) => p.bad,
         Some(Word::Partly | Word::Unknown) => p.gold,
-        Some(Word::BuiltIn) => p.good,
+        Some(Word::BuiltIn | Word::Working) => p.good,
         None => p.weak,
     }
 }

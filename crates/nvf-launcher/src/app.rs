@@ -789,7 +789,7 @@ const LOG_LINES: usize = 500;
 /// The Overwrite tab lists at most this many files; the header counts them all.
 const OVERWRITE_LINES: usize = 500;
 /// What the mod list's filter shows, in `mod_filter`'s order.
-const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin", "Flagged"];
+const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin", "Function issues"];
 /// The mod table's columns, in points. The name column takes the room that is left.
 const MOD_COL_GRIP: f32 = 14.0;
 const MOD_COL_BOX: f32 = 20.0;
@@ -4977,10 +4977,22 @@ impl App {
     }
 
     /// The Resources tab: the built-in plugins first (`crate::builtin`, open or closed as the
-    /// player left it, `[Launcher] BuiltinPlugins`), then the guides and tools to come (#6708).
+    /// player left it, `[Launcher] BuiltinPlugins`), under links to the project's own pages (#6708).
     fn resources_tab(&mut self, ui: &mut egui::Ui) {
         let open = ini_get(&self.ini_text, LAUNCHER, "BuiltinPlugins").is_some_and(|v| v == "1");
         egui::ScrollArea::vertical().id_salt("resources-tab").auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(crate::builtin::title("Links"));
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for (name, page, tip) in [("Report a bug", "/issues/new/choose", "Opens the bug forms on NVForever's GitHub page. You need a GitHub account."), ("Readme", "/blob/main/README.md", "Opens NVForever's readme on GitHub.")] {
+                    let url = format!("{REPO}{page}");
+                    if ui.add(theme::button(theme::Kind::Regular, name)).on_hover_text(format!("{tip}\n{url}")).clicked() {
+                        launch::open_url(&url);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
             if crate::builtin::show(ui, open) {
                 // As `save_theme_key`: no reload, which would drop the Settings page's unsaved edits.
                 let v = if open { "0" } else { "1" };
@@ -4989,9 +5001,6 @@ impl App {
                     Err(e) => self.message = Some((e, true)),
                 }
             }
-            ui.add_space(8.0);
-            ui.separator();
-            coming_tab(ui, "Links to guides and tools for New Vegas mods.");
         });
     }
 
@@ -6391,7 +6400,7 @@ impl App {
                 // Two lists in one: the masters, which load first, and the plugins that build on them.
                 if !sorted && !std::mem::replace(&mut headed[usize::from(is_esm[i])], true) {
                     let count = is_esm.iter().filter(|esm| **esm == is_esm[i]).count();
-                    let (title, tip) = if is_esm[i] { ("ESM Load Order", "Masters. They load first, and other plugins build on them.") } else { ("ESP Load Order", "Plugins. They load after every master, and a lower one wins.") };
+                    let (title, tip) = if is_esm[i] { ("ESM Load Order", "Masters. Other plugins build on them, so they go above.") } else { ("ESP Load Order", "Plugins. They go below the masters they need. A lower one wins.") };
                     ui.scope(|ui| {
                         ui.set_max_width(view_w);
                         conflicts::heading_row(ui, title, &count.to_string(), None, |_| {}).on_hover_text(tip);
@@ -8748,7 +8757,7 @@ impl App {
             2 => !row.on,
             3 => self.clashes.contains_key(&row.name),
             4 => self.folder_counts.get(&row.name).copied().unwrap_or(0) > 0,
-            5 => self.mod_flags.get(&row.name).is_some_and(|f| f.word.is_some()),
+            5 => self.mod_flags.get(&row.name).is_some_and(crate::mod_flags::Flag::issue),
             _ => true,
         }
     }
@@ -12187,12 +12196,6 @@ fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         format!("{}: {e}", to.display())
     })
-}
-
-/// A tab whose feature has not landed yet: what it will hold, and that it is coming.
-fn coming_tab(ui: &mut egui::Ui, what: &str) {
-    ui.label(RichText::new(what).small().color(theme::p().weak));
-    ui.label(RichText::new("Not built yet.").small().color(theme::p().weak));
 }
 
 const BACKUP_MAX: &[u32] = &[1, 3, 5, 10, 20];

@@ -28,7 +28,7 @@ impl ModCol {
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
             ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
             ModCol::Priority => ("priority", "Load Order", 78.0, true, "A higher number sits lower and wins a loose-file conflict."),
-            ModCol::Functions => ("flags", "Functions", 118.0, true, "What of the mod does not work in NVForever, or is not needed. Two numbers: how many of the script extender functions it calls work."),
+            ModCol::Functions => ("flags", "Functions", 118.0, true, "Whether the mod's script extender functions and DLLs work in NVForever: Working, Partly, Does nothing, Unknown or Built in. Hover a word for the numbers. Empty: it uses none."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
@@ -247,7 +247,7 @@ impl App {
                 _ => String::new(),
             },
             ModCol::Priority => crate::modlist::priority(self.mod_rows.iter().take(i).filter(|r| !r.separator).count()).to_string(),
-            ModCol::Functions => self.mod_flags.get(name).map(|f| f.label()).unwrap_or_default(),
+            ModCol::Functions => self.mod_flags.get(name).map(|f| f.label().to_string()).unwrap_or_default(),
             ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
             ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
             ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
@@ -267,8 +267,8 @@ impl App {
             match col {
                 None => words(name.clone()),
                 Some(ModCol::Priority) => Some((vec![i as u64], String::new())),
-                // The worst first, then the ones that only have a count.
-                Some(ModCol::Functions) => self.mod_flags.get(name).map(|f| (vec![f.word.map_or(9, |w| w as u64)], f.label())),
+                // The worst first.
+                Some(ModCol::Functions) => self.mod_flags.get(name).and_then(|f| f.word).map(|w| (vec![w as u64], String::new())),
                 Some(ModCol::Plugins) => number(self.folder_counts.get(name).copied().unwrap_or(0)),
                 Some(ModCol::NexusId) => nexus_name(name).map(|(id, _)| (vec![u64::from(id)], String::new())),
                 Some(ModCol::Version) => nexus_name(name).filter(|(_, v)| !v.is_empty()).map(|(_, v)| version_key(&v)),
