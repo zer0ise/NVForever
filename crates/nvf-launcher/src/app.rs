@@ -378,6 +378,8 @@ pub struct App {
     col_drag: Option<(usize, f32, f32, columns::Columns)>,
     /// The columns picked in the heading, resized together; the one Shift counts from is last.
     col_picked: Vec<ModCol>,
+    /// The column whose heading is being dragged to another place.
+    col_move: Option<ModCol>,
     /// The same for the plugin list's edge: the pointer's place and Origin's width then.
     origin_drag: Option<(f32, f32)>,
     /// The toolbar's open question, and the text typed in it.
@@ -1149,6 +1151,7 @@ impl App {
             save_columns: false,
             col_drag: None,
             col_picked: Vec::new(),
+            col_move: None,
             origin_drag: None,
             list_ask: None,
             list_ask_text: String::new(),
@@ -6085,6 +6088,7 @@ impl App {
                 rects.push(resp.rect);
             }
             let end = end_room(ui);
+            let beside = columns::mod_runs(self.mod_rows.iter().map(|r| r.separator).zip(&rects));
             if drag_lost(ui.ctx()) {
                 self.mod_drag = None;
             }
@@ -6128,7 +6132,7 @@ impl App {
                     self.recompute_clashes();
                 }
             }
-            columns::column_lines(ui, &edges);
+            columns::column_lines(ui, &edges, &beside);
             end_of_list(ui, end);
             if let Some(act) = menu {
                 self.apply_mod_act(act);

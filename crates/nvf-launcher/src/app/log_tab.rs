@@ -71,6 +71,22 @@ impl Log {
     }
 }
 
+/// A stamp of the launcher's own (`backup_stamp`: `YYYY-MM-DD-HHMMSS`, UTC) as a date and a time
+/// in the system's zone, to the minute. Anything else comes back as it is.
+pub(super) fn local_time(stamp: &str) -> String {
+    let parts: Vec<&str> = stamp.split('-').collect();
+    let secs = match parts[..] {
+        [y, m, d, time] => crate::game_times::utc_secs(&format!("{y}{m}{d}"), time),
+        _ => None,
+    };
+    let Some(secs) = secs else { return stamp.to_string() };
+    let words = when(secs);
+    match words.rfind(':') {
+        Some(at) if !words.ends_with("UTC") => words[..at].to_string(),
+        _ => words,
+    }
+}
+
 /// `YYYY-MM-DD HH:MM:SS` in the system's time zone.
 #[cfg(windows)]
 fn when(secs: u64) -> String {
@@ -253,6 +269,16 @@ mod tests {
         assert_eq!(kinds(Some(LogKind::Error)).len(), 2);
         assert!(Log::read(text, 1, Some(LogKind::Time)).lines[0].ends_with("18.2 s"), "the last ones of the kind");
         assert_eq!(LogKind::Error.line(5, "a\r\n  b"), "5 [Error] a b");
+    }
+
+    #[test]
+    fn a_stamp_is_a_local_time() {
+        // Whatever the zone, the date is within a day and the raw form is gone.
+        let said = local_time("2026-12-27-024249");
+        assert!(said.starts_with("2026-12-2") && said.contains(' ') && said.contains(':') && !said.contains("024249"), "{said}");
+        for odd in ["", "yesterday", "2026-13-27-024249", "2026-12-27-0242"] {
+            assert_eq!(local_time(odd), odd);
+        }
     }
 
     #[test]

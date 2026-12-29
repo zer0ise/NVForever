@@ -1,5 +1,5 @@
 //! The mod table's columns: which are shown, how wide each is, and the heading that changes both
-//! (drag an edge, double-click one for the standard width, Ctrl or Shift+click headings to resize
+//! (drag a heading to move its column, drag an edge, double-click one for the standard width, Ctrl or Shift+click headings to resize
 //! several together, right-click to choose). Kept in `[Launcher] ModColumns`.
 
 use super::*;
@@ -19,7 +19,7 @@ pub(super) enum ModCol {
 }
 
 impl ModCol {
-    /// In the order they stand in the table.
+    /// In the order they stand in the table at first.
     pub(super) const ALL: [ModCol; 9] = [ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
 
     /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
@@ -47,39 +47,61 @@ const WIDEST: f32 = 600.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Columns {
+    /// By `ModCol as usize`, as `on` is.
     width: [f32; ModCol::ALL.len()],
     on: [bool; ModCol::ALL.len()],
+    /// Every column, in the order they stand, hidden ones too.
+    order: Vec<ModCol>,
 }
 
 impl Default for Columns {
     fn default() -> Self {
-        Self { width: ModCol::ALL.map(|c| c.about().2), on: ModCol::ALL.map(|c| c.about().3) }
+        Self { width: ModCol::ALL.map(|c| c.about().2), on: ModCol::ALL.map(|c| c.about().3), order: ModCol::ALL.to_vec() }
     }
 }
 
 impl Columns {
-    /// From `ModColumns`: `type:96,tags:108,-plugins:52`, a hidden column with a minus. What it
-    /// does not name, or what is not a number, stays as at first.
+    /// From `ModColumns`: `type:96,tags:108,-plugins:52`, in the columns' order, a hidden one with
+    /// a minus. What it does not name stands after the rest, as at first.
     pub(super) fn read(text: Option<&str>) -> Self {
         let mut out = Self::default();
+        let mut order: Vec<ModCol> = Vec::new();
         for part in text.unwrap_or("").split(',') {
             let (name, width) = part.trim().split_once(':').unwrap_or((part.trim(), ""));
             let on = !name.starts_with('-');
             let Some(i) = ModCol::ALL.iter().position(|c| c.about().0 == name.trim_start_matches('-')) else { continue };
             out.on[i] = on;
+            if !order.contains(&ModCol::ALL[i]) {
+                order.push(ModCol::ALL[i]);
+            }
             if let Some(w) = width.parse::<f32>().ok().filter(|w| w.is_finite()) {
                 out.width[i] = w.clamp(NARROWEST, WIDEST);
             }
         }
+        order.extend(ModCol::ALL.into_iter().filter(|c| !order.contains(c)).collect::<Vec<_>>());
+        out.order = order;
         out
     }
 
     pub(super) fn text(&self) -> String {
-        ModCol::ALL.iter().enumerate().map(|(i, c)| format!("{}{}:{:.0}", if self.on[i] { "" } else { "-" }, c.about().0, self.width[i])).collect::<Vec<_>>().join(",")
+        self.order.iter().map(|&c| format!("{}{}:{:.0}", if self.on[c as usize] { "" } else { "-" }, c.about().0, self.width(c))).collect::<Vec<_>>().join(",")
     }
 
     pub(super) fn shown(&self) -> Vec<ModCol> {
-        ModCol::ALL.into_iter().filter(|c| self.on[*c as usize]).collect()
+        self.order.iter().copied().filter(|c| self.on[*c as usize]).collect()
+    }
+
+    /// Puts `col` before shown column `gap`, or after the last one shown.
+    fn move_to(&mut self, col: ModCol, gap: usize) {
+        let before = self.shown().get(gap).copied();
+        if before == Some(col) {
+            return;
+        }
+        let last = self.shown().into_iter().rfind(|&c| c != col);
+        self.order.retain(|&c| c != col);
+        let at = |c: Option<ModCol>| c.and_then(|c| self.order.iter().position(|&o| o == c));
+        let at = at(before).or_else(|| at(last).map(|i| i + 1)).unwrap_or(0);
+        self.order.insert(at, col);
     }
 
     pub(super) fn width(&self, col: ModCol) -> f32 {
@@ -187,7 +209,7 @@ impl App {
             ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
             ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
             ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
-            ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| when.trim().to_string()).unwrap_or_default(),
+            ModCol::Installed => self.mod_sources.get(name).and_then(|s| s.rsplit_once(" · ")).map(|(_, when)| log_tab::local_time(when.trim())).unwrap_or_default(),
             ModCol::Notes => self.mod_notes.get(name).and_then(|n| n.lines().find(|l| !l.trim().is_empty())).map(|l| l.trim().to_string()).unwrap_or_default(),
         }
     }
@@ -228,7 +250,8 @@ impl App {
             });
         });
         let rect = head.response.rect;
-        let resp = ui.interact(rect, ui.scope_id().with("mod-heading"), Sense::click());
+        let resp = ui.interact(rect, ui.scope_id().with("mod-heading"), Sense::click_and_drag());
+        self.drag_heading(ui, &resp, &shown, &edges);
         if resp.clicked() {
             let at = resp.interact_pointer_pos().and_then(|p| edges.iter().rposition(|&x| p.x >= x));
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
@@ -263,6 +286,38 @@ impl App {
         edges
     }
 
+    /// A heading being dragged to another place: a gold line shows where it would stand.
+    fn drag_heading(&mut self, ui: &egui::Ui, heading: &egui::Response, shown: &[ModCol], edges: &[f32]) {
+        if heading.drag_started_by(egui::PointerButton::Primary) {
+            let from = ui.input(|i| i.pointer.press_origin()).and_then(|p| edges.iter().rposition(|&x| p.x >= x));
+            self.col_move = from.map(|i| shown[i]);
+        }
+        let Some(col) = self.col_move else { return };
+        let (down, pointer) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+        // The gap nearest the pointer: before each column, and after the last.
+        let ends: Vec<f32> = edges.iter().copied().chain(edges.last().map(|x| x + self.columns.width(shown[shown.len() - 1]) + MOD_COL_GAP)).collect();
+        let gap = pointer.and_then(|p| (0..ends.len()).min_by(|&a, &b| (ends[a] - p.x).abs().total_cmp(&(ends[b] - p.x).abs())));
+        if down {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            if let (Some(gap), Some(p)) = (gap, pointer) {
+                let ink = theme::p().gold;
+                ui.painter().vline(ends[gap], heading.rect.y_range(), Stroke::new(3.0, ink));
+                // Its name goes along with the pointer, over everything.
+                let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("mod-heading-drag")));
+                let words = over.layout_no_wrap(col.title().into(), egui::TextStyle::Small.resolve(ui.style()), ink);
+                let card = egui::Rect::from_min_size(p + Vec2::new(12.0, 10.0), words.size() + Vec2::new(12.0, 6.0));
+                over.rect(card, theme::p().radius(4), theme::p().card, Stroke::new(1.0, theme::p().gold_dim), egui::StrokeKind::Inside);
+                over.galley(card.min + Vec2::new(6.0, 3.0), words, ink);
+            }
+            return;
+        }
+        self.col_move = None;
+        if let Some(gap) = gap {
+            self.columns.move_to(col, gap);
+            self.save_columns = true;
+        }
+    }
+
     /// Follows an edge being dragged. Before the table is laid out, so its heading and its rows
     /// have the same widths in every frame; from where the drag began and in whole points, so
     /// the edge stays under the pointer and the text does not shiver.
@@ -284,7 +339,8 @@ impl App {
     /// The heading's right-click menu.
     fn mod_columns_menu(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Columns").small().color(theme::p().weak));
-        for col in ModCol::ALL {
+        ui.label(RichText::new("Drag a heading to move its column.").small().color(theme::p().weak));
+        for col in self.columns.order.clone() {
             let on = &mut self.columns.on[col as usize];
             self.save_columns |= ui.checkbox(on, col.title()).on_hover_text(col.about().4).changed();
         }
@@ -295,7 +351,7 @@ impl App {
             }
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Defaults")).on_hover_text("The columns and widths the launcher came with.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Defaults")).on_hover_text("The columns, order and widths the launcher came with.").clicked() {
             self.columns = Columns::default();
             self.save_columns = true;
             ui.close();
@@ -345,11 +401,29 @@ fn faint() -> Stroke {
     Stroke::new(1.0, theme::p().line.gamma_multiply(0.6))
 }
 
-/// Faint lines down a table at its columns' edges.
-pub(super) fn column_lines(ui: &egui::Ui, edges: &[f32]) {
-    let clip = ui.clip_rect();
-    for &x in edges {
-        ui.painter().vline(x, clip.y_range(), faint());
+/// Where mods stand under each other, from the first one's top to the last one's bottom, given
+/// whether each row is a separator and its place (`NOTHING` for a hidden one).
+pub(super) fn mod_runs<'a>(rows: impl Iterator<Item = (bool, &'a egui::Rect)>) -> Vec<egui::Rangef> {
+    let mut runs: Vec<egui::Rangef> = Vec::new();
+    let mut open = false;
+    for (separator, rect) in rows.filter(|(_, rect)| **rect != egui::Rect::NOTHING) {
+        match runs.last_mut().filter(|_| open && !separator) {
+            Some(run) => run.max = rect.bottom(),
+            None if !separator => runs.push(rect.y_range()),
+            None => {}
+        }
+        open = !separator;
+    }
+    runs
+}
+
+/// Faint lines at the columns' edges, beside the mods only.
+pub(super) fn column_lines(ui: &egui::Ui, edges: &[f32], beside: &[egui::Rangef]) {
+    let seen = ui.clip_rect().y_range();
+    for run in beside.iter().filter(|run| run.max >= seen.min && run.min <= seen.max) {
+        for &x in edges {
+            ui.painter().vline(x, run.intersection(seen), faint());
+        }
     }
 }
 
@@ -420,6 +494,37 @@ mod tests {
         assert!(p.contains(&Type) && p.last() == Some(&Tags));
         pick(&mut p, &shown, Some(2), false, false);
         assert!(p.is_empty());
+    }
+
+    #[test]
+    fn a_column_is_moved_and_the_order_kept() {
+        use ModCol::{Conflicts, Priority, Tags, Type};
+        let mut c = Columns::default();
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        c.move_to(Priority, 0);
+        assert_eq!(c.shown(), [Priority, Type, Tags, Conflicts]);
+        // To the end, and to its own place from either side, which changes nothing.
+        c.move_to(Priority, 4);
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        c.move_to(Tags, 1);
+        c.move_to(Tags, 2);
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        // Widths go with their columns, hidden ones keep a place, and the INI has it all.
+        c.move_to(Conflicts, 0);
+        assert_eq!((c.width(Conflicts), c.order.len()), (118.0, ModCol::ALL.len()));
+        assert_eq!(Columns::read(Some(&c.text())), c);
+        // An INI from before the order, or with a column twice, still has each once.
+        let odd = Columns::read(Some("notes:90,tags:80,notes:70"));
+        assert_eq!((odd.order.len(), odd.order[0], odd.order[1]), (ModCol::ALL.len(), ModCol::Notes, Tags));
+    }
+
+    #[test]
+    fn lines_run_beside_mods_and_stop_at_separators() {
+        let row = |y: f32| egui::Rect::from_min_size(egui::pos2(0.0, y), Vec2::new(100.0, 20.0));
+        // Separator, two mods, a separator, a hidden mod, a separator, one mod.
+        let rows = [(true, row(0.0)), (false, row(30.0)), (false, row(60.0)), (true, row(90.0)), (false, egui::Rect::NOTHING), (true, row(120.0)), (false, row(150.0))];
+        let runs = mod_runs(rows.iter().map(|(s, r)| (*s, r)));
+        assert_eq!(runs, [egui::Rangef::new(30.0, 80.0), egui::Rangef::new(150.0, 170.0)]);
     }
 
     #[test]

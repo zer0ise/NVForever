@@ -32,7 +32,11 @@ pub(crate) fn record(logs: &Path) -> usize {
 /// Seconds since 1970 of an event log's name, `events-YYYYMMDD-HHMMSS-<process>.jsonl` (UTC).
 fn began(name: &str) -> Option<u64> {
     let mut parts = name.strip_prefix("events-")?.split('-');
-    let (day, time) = (parts.next()?, parts.next()?);
+    utc_secs(parts.next()?, parts.next()?)
+}
+
+/// Seconds since 1970 of `YYYYMMDD` and `HHMMSS`, UTC.
+pub(crate) fn utc_secs(day: &str, time: &str) -> Option<u64> {
     if day.len() != 8 || time.len() != 6 {
         return None;
     }

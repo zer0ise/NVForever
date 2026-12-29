@@ -222,7 +222,7 @@ impl App {
             ListAsk::All(true) => (format!("Turn on all {}?", mods(n)), "Their plugins go on with them, as you last had them.".to_string(), "Turn on"),
             ListAsk::All(false) => (format!("Turn off all {}?", mods(n)), "Their plugins go off with them. The order is kept.".to_string(), "Turn off"),
             ListAsk::NewMod => ("New empty mod".to_string(), "A folder in the mods folder. It starts off, at the bottom of the list.".to_string(), "Make"),
-            ListAsk::Restore(label) => (format!("Restore the backup of {label}?"), format!("Its mod list and load order come onto the page as a profile named backup {label}. Changes on the page that you have not saved are lost. The mods' files are not touched."), "Restore"),
+            ListAsk::Restore(label) => (format!("Restore the backup of {}?", log_tab::local_time(label)), format!("Its mod list and load order come onto the page as a profile named backup {label}. Changes on the page that you have not saved are lost. The mods' files are not touched."), "Restore"),
         };
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-list", &title, 440.0, |ui| {

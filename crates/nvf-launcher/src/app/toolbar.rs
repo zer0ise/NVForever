@@ -141,7 +141,7 @@ impl App {
         // Newest first.
         for path in files.iter().rev() {
             let label = backup_label(path);
-            if item(ui, true, &label, "Asks first.") {
+            if item(ui, true, &log_tab::local_time(&label), "Asks first.") {
                 self.list_ask = Some(ListAsk::Restore(label));
             }
         }
