@@ -14,7 +14,7 @@ use std::time::SystemTime;
 pub const TYPES: &[&str] = &["model", "texture", "animation", "sound", "ui", "script", "video", "plugin"];
 
 /// Tags a mod's files cannot tell, offered in the Tags window for one click.
-pub const OFFERED: &[&str] = &["weather", "lighting", "patch", "place", "gameplay", "weapon", "armour", "people", "creature"];
+pub const OFFERED: &[&str] = &["fixes", "weather", "lighting", "patch", "place", "gameplay", "weapon", "armour", "people", "creature"];
 
 /// The type of one file, by its path below Data (either slash, any case), or `None` for a file
 /// that says nothing about the mod (a readme, a setting, a switched-off `.hidden` file).

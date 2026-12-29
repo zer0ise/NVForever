@@ -209,12 +209,12 @@ impl App {
         self.sorting.open = Some(open);
     }
 
-    /// The kind of plugin `key` in the rules. Only weather and lighting count: among the others the
+    /// The kind of plugin `key` in the rules. Only fixes, weather and lighting count: among the others the
     /// order is the player's own.
     fn plugin_kind(&self, rules: &Rules, key: &str, facts: Option<&plugin_facts::Facts>) -> usize {
         let own = self.plugin_home.get(key).and_then(|name| self.mod_tags.get(&name.to_ascii_lowercase()));
         rules.rank(match own {
-            Some(tags) => ["weather", "lighting"].into_iter().find(|t| tags.iter().any(|o| o.eq_ignore_ascii_case(t))),
+            Some(tags) => ["fixes", "weather", "lighting"].into_iter().find(|t| tags.iter().any(|o| o.eq_ignore_ascii_case(t))),
             None => facts.and_then(plugin_facts::Facts::kind).filter(|k| *k != "patch"),
         })
     }
@@ -459,8 +459,8 @@ impl App {
                 });
             }
             ui.checkbox(&mut rules.small, "Point out a much smaller mod that loses to a big one").on_hover_text("A mod for one gun is often meant to win over a pack for all of them. Sort shows these without a tick: you decide.");
-            ui.add(egui::Label::new(small("What a mod is for decides who wins: weather over textures, a patch over everything. What files it has only says where it goes, until you move those kinds yourself.")).wrap());
-            ui.add(egui::Label::new(small("For plugins only weather and lighting count: the rest keep your order. A plugin always stays below the ones it needs, whatever the rules say.")).wrap());
+            ui.add(egui::Label::new(small("What a mod is for decides who wins: weather over textures, a patch over everything, and everything over the big bug-fix patches. What files it has only says where it goes, until you move those kinds yourself.")).wrap());
+            ui.add(egui::Label::new(small("For plugins only fixes, weather and lighting count: the rest keep your order. A plugin always stays below the ones it needs, whatever the rules say.")).wrap());
             self.box_error_line(ui);
             ui.add_space(12.0);
             ui.horizontal(|ui| {

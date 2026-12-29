@@ -21,8 +21,11 @@ pub const FILE: &str = "sort-rules.txt";
 /// Stands for every mod with none of the tags in the rules.
 pub const OTHER: &str = "*";
 
+/// A big patch that mends the game itself. Every other mod is to win over it, whatever else it is.
+const FIXES: &str = "fixes";
+
 /// Top of the list to its bottom, where a mod wins.
-const DEFAULTS: &[&str] = &["script", OTHER, "ui", "sound", "video", "animation", "texture", "model", "gameplay", "creature", "people", "armour", "weapon", "place", "lighting", "weather", "patch"];
+const DEFAULTS: &[&str] = &[FIXES, "script", OTHER, "ui", "sound", "video", "animation", "texture", "model", "gameplay", "creature", "people", "armour", "weapon", "place", "lighting", "weather", "patch"];
 
 /// How many times smaller the smaller one is, at least, before it is pointed out.
 const MUCH: usize = 4;
@@ -68,8 +71,12 @@ impl Rules {
         self.tags.iter().position(|t| t.eq_ignore_ascii_case(tag))
     }
 
-    /// Where a mod with these tags goes: at its latest one.
+    /// Where a mod with these tags goes: at its latest one, but for one that fixes the game.
     pub fn rank<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> usize {
+        let tags: Vec<&str> = tags.into_iter().collect();
+        if let (true, Some(at)) = (tags.iter().any(|t| t.eq_ignore_ascii_case(FIXES)), self.place(FIXES)) {
+            return at;
+        }
         tags.into_iter().filter_map(|t| self.place(t)).max().or_else(|| self.place(OTHER)).unwrap_or(0)
     }
 }
@@ -182,6 +189,7 @@ mod tests {
         assert_eq!(r.rank(["Weather", "texture"]), r.rank(["weather"]));
         assert!(r.rank(["script"]) < r.rank(["texture"]) && r.rank(["texture"]) < r.rank(["patch"]));
         assert_eq!(r.rank(["my own tag"]), r.rank([]));
+        assert_eq!(r.rank(["texture", "fixes"]), 0);
         assert_eq!(r.rank([]), r.rank([OTHER]));
     }
 

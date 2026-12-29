@@ -29,6 +29,9 @@ pub struct Facts {
 /// brings a few of its own.
 const LIGHTING_FROM: usize = 10;
 
+/// From how many changed records a plugin that adds little is one that fixes the game all over.
+const FIXES_FROM: usize = 3000;
+
 impl Facts {
     /// The tag for what it does, when its records tell.
     pub fn kind(&self) -> Option<&'static str> {
@@ -38,8 +41,11 @@ impl Facts {
         if self.lighting >= LIGHTING_FROM {
             return Some("lighting");
         }
-        // Needs a mod, and nearly all it does is change what is there.
         let of_a_mod = self.masters.iter().any(|m| !fnv_install::plugins::is_base_game_plugin(m));
+        if !of_a_mod && self.changes.len() >= FIXES_FROM && self.over >= self.own * 4 {
+            return Some("fixes");
+        }
+        // Needs a mod, and nearly all it does is change what is there.
         (of_a_mod && self.over > 0 && self.over >= self.own * 4).then_some("patch")
     }
 }
@@ -188,6 +194,9 @@ pub(crate) mod tests {
         // A few weathers in a big lighting mod do not make it one about weather.
         assert_eq!(facts(&[base], &[some(b"WTHR", 5, 1), some(b"IMGS", 30, 9)].concat()).kind(), Some("lighting"));
         assert_eq!(facts(&[base], &some(b"LGTM", 2, 1)).kind(), None);
+        // A big one that only changes the game mends it; one that adds as much does not.
+        assert_eq!(facts(&[base], &some(b"WEAP", 3000, 1)).kind(), Some("fixes"));
+        assert_eq!(facts(&[base], &[some(b"WEAP", 3000, 1), some(b"WEAP", 3000, 0x0100_0001)].concat()).kind(), None);
         // A patch needs a mod, not only the game, and mostly changes what others made.
         assert_eq!(facts(&[base, "Guns.esp"], &some(b"WEAP", 5, 0x0100_0001)).kind(), Some("patch"));
         assert_eq!(facts(&[base], &some(b"WEAP", 5, 1)).kind(), None);

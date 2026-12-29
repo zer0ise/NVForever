@@ -235,8 +235,8 @@ const TOPICS: &[Topic] = &[
         "How it decides, what it leaves alone, and how to change its rules.",
         &[
             ("What does it do?", "It puts the mod list and the load order in order by what each mod is. Before anything moves you see which winners would change, and why. Untick one to leave it as it is."),
-            ("How does it know what a mod is?", "By its tags. The launcher works those out from the mod's files and plugins: texture, model, script, weather, lighting, patch. Right-click a mod, Tags, if it got one wrong. Yours always count over the launcher's."),
-            ("What decides who wins?", "What a mod is for. A patch beats what it patches, weather beats textures. Whether it holds textures or models doesn't, because either can be right."),
+            ("How does it know what a mod is?", "By its tags. The launcher works those out from the mod's files and plugins: texture, model, script, weather, lighting, patch, fixes. Right-click a mod, Tags, if it got one wrong. Yours always count over the launcher's."),
+            ("What decides who wins?", "What a mod is for. A patch beats what it patches, weather beats textures, and everything beats a big bug-fix patch such as YUP, which goes first so other mods can build on it. Whether it holds textures or models doesn't, because either can be right."),
             ("Which rule never bends?", "A plugin goes below every plugin it needs. The game leaves it out otherwise."),
             ("Why are some lines not ticked?", "A small mod loses to a much bigger one there. A mod for one gun is often meant to win over a pack for all of them, but only you know. Tick it if so."),
             ("Does it mess up my separators?", "No. Every mod stays under its own. If you have none, Group by kind makes one for each kind."),
