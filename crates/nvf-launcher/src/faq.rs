@@ -89,7 +89,7 @@ const TOPICS: &[Topic] = &[
     ),
     (
         "Load order: what goes where, and why",
-        "The order that works, with the reason for each step.",
+        "What goes where, with the reason for each.",
         &[
             ("Mods and plugins have separate orders.", "The mod list decides whose files are used: textures, models, sounds. The plugin list decides whose changes to the game's records are used. In both, lower wins."),
             ("Put a plugin below the ones it needs.", "Why? NVForever leaves out a plugin that loads before its master, or whose master is missing. This is the one rule you can't bend."),
@@ -98,7 +98,7 @@ const TOPICS: &[Topic] = &[
             ("Go from broad to specific.", "Why? The lower mod wins. Put a big texture pack first and a mod for one gun after it, and you get both. The other way round, the pack covers the gun."),
             ("Put a patch below every mod it patches.", "Why? A patch only works if it wins. That means below those mods, not always at the very bottom."),
             ("Put weather and lighting near the end of the plugin list.", "Why? Many mods carry old copies of the same weather and lighting records. If one of them loads later, it quietly undoes your weather. Only the weather's own patches go below it."),
-            ("The middle is up to you.", "Why? Guides disagree about it because it's mostly taste. If two mods don't touch the same thing, their order doesn't matter."),
+            ("The middle is up to you.", "Why? If two mods don't touch the same thing, their order doesn't matter. If they do, put the one you want to see lower."),
             ("Why no LOOT?", "Its rules for New Vegas are old, and it moves things without knowing what you wanted. Use the reasons above instead."),
         ],
     ),
