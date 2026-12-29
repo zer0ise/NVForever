@@ -11,6 +11,7 @@ pub(super) enum ModCol {
     Tags,
     Conflicts,
     Priority,
+    Flags,
     Plugins,
     Version,
     NexusId,
@@ -20,7 +21,7 @@ pub(super) enum ModCol {
 
 impl ModCol {
     /// In the order they stand in the table at first.
-    pub(super) const ALL: [ModCol; 9] = [ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
+    pub(super) const ALL: [ModCol; 10] = [ModCol::Type, ModCol::Tags, ModCol::Conflicts, ModCol::Priority, ModCol::Flags, ModCol::Plugins, ModCol::Version, ModCol::NexusId, ModCol::Installed, ModCol::Notes];
 
     /// Its name in the INI, its heading, its width and whether it shows at first, its tooltip.
     fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
@@ -29,6 +30,7 @@ impl ModCol {
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
             ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
             ModCol::Priority => ("priority", "Priority", 70.0, true, "A higher number sits lower and wins a loose-file conflict."),
+            ModCol::Flags => ("flags", "Flags", 118.0, true, "What of the mod does not work in NVForever, or is not needed. Two numbers: how many of the script extender functions it calls work."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),
             ModCol::NexusId => ("nexus", "Nexus ID", 93.0, false, "The mod's number on Nexus, from the name of its download."),
@@ -224,6 +226,18 @@ pub(super) fn nexus_name(folder: &str) -> Option<(u32, String)> {
     Some((number(parts[at])?, version.join(".")))
 }
 
+/// A mod's name without what Nexus put after it: the number, the version and the time.
+pub(super) fn short_name(folder: &str) -> &str {
+    let Some((id, _)) = nexus_name(folder) else { return folder };
+    let id = id.to_string();
+    let cut = folder.match_indices(&id).map(|(i, _)| i).find(|&i| {
+        let after = folder[i + id.len()..].chars().next();
+        folder[..i].ends_with([' ', '-']) && after.is_none_or(|c| matches!(c, ' ' | '-'))
+    });
+    let short = cut.map_or(folder, |i| folder[..i].trim_end_matches([' ', '-']));
+    if short.is_empty() { folder } else { short }
+}
+
 impl App {
     /// What a column says about row `i`, as plain text: for the table and to fit its width.
     pub(super) fn mod_col_text(&self, col: ModCol, i: usize) -> String {
@@ -236,6 +250,7 @@ impl App {
                 _ => String::new(),
             },
             ModCol::Priority => crate::modlist::priority(self.mod_rows.iter().take(i).filter(|r| !r.separator).count()).to_string(),
+            ModCol::Flags => self.mod_flags.get(name).map(|f| f.label()).unwrap_or_default(),
             ModCol::Plugins => self.folder_counts.get(name).filter(|n| **n > 0).map(ToString::to_string).unwrap_or_default(),
             ModCol::Version => nexus_name(name).map(|(_, v)| v).unwrap_or_default(),
             ModCol::NexusId => nexus_name(name).map(|(n, _)| n.to_string()).unwrap_or_default(),
@@ -255,6 +270,8 @@ impl App {
             match col {
                 None => words(name.clone()),
                 Some(ModCol::Priority) => Some((vec![i as u64], String::new())),
+                // The worst first, then the ones that only have a count.
+                Some(ModCol::Flags) => self.mod_flags.get(name).map(|f| (vec![f.word.map_or(9, |w| w as u64)], f.label())),
                 Some(ModCol::Plugins) => number(self.folder_counts.get(name).copied().unwrap_or(0)),
                 Some(ModCol::NexusId) => nexus_name(name).map(|(id, _)| (vec![u64::from(id)], String::new())),
                 Some(ModCol::Version) => nexus_name(name).filter(|(_, v)| !v.is_empty()).map(|(_, v)| version_key(&v)),
@@ -577,17 +594,19 @@ mod tests {
 
     #[test]
     fn a_column_is_moved_and_the_order_kept() {
-        use ModCol::{Conflicts, Priority, Tags, Type};
+        use ModCol::{Conflicts, Flags, Priority, Tags, Type};
         let mut c = Columns::default();
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
         c.move_to(Priority, 0);
-        assert_eq!(c.shown(), [Priority, Type, Tags, Conflicts]);
+        assert_eq!(c.shown(), [Priority, Type, Tags, Conflicts, Flags]);
         // To the end, and to its own place from either side, which changes nothing.
+        c.move_to(Flags, 0);
+        c.move_to(Flags, 5);
         c.move_to(Priority, 4);
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
         c.move_to(Tags, 1);
         c.move_to(Tags, 2);
-        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority]);
+        assert_eq!(c.shown(), [Type, Tags, Conflicts, Priority, Flags]);
         // Widths go with their columns, hidden ones keep a place, and the INI has it all.
         c.move_to(Conflicts, 0);
         assert_eq!((c.width(Conflicts), c.order.len()), (118.0, ModCol::ALL.len()));
@@ -627,6 +646,9 @@ mod tests {
         ok("Better Posture V1_0-50804-1-0", 50804, "1.0");
         ok("Too Many Companions 100798 0.9.2 2026-12-20T12-53Z LgBMRMoX", 100798, "0.9.2");
         ok("NVForever Menu 101179 1 2026-12-21T09-00Z abcdefgh", 101179, "1");
+        assert_eq!(short_name("B42 Optics-81641-0-21b-1707330650"), "B42 Optics");
+        assert_eq!(short_name("Too Many Companions 100798 0.9.2 2026-12-20T12-53Z LgBMRMoX"), "Too Many Companions");
+        assert_eq!(short_name("SIGMA walk - people only"), "SIGMA walk - people only");
         for none in ["SIGMA walk - people only", "No Indoor Dust - NVF", "My mod 2", "Real Time Settler ESM-36922", "", "é-é"] {
             assert_eq!(nexus_name(none), None, "{none}");
         }

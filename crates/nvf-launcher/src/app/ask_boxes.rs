@@ -50,6 +50,12 @@ impl App {
             self.colour_box(ctx);
         } else if self.list_ask.is_some() {
             self.list_box(ctx);
+        } else if self.profile_delete_ask {
+            self.profile_box(ctx);
+        } else if self.library_remove.is_some() {
+            self.download_box(ctx);
+        } else if self.flag_box.is_some() {
+            self.flag_box(ctx);
         } else {
             self.box_error = None;
         }
@@ -210,6 +216,63 @@ impl App {
             self.box_act(|app| if many { app.remove_selected_mods() } else { app.recycle_mod_at(index) });
         } else if answer.1 || escape {
             self.mod_recycle = None;
+        }
+    }
+
+    /// The Profile tab's Delete.
+    fn profile_box(&mut self, ctx: &egui::Context) {
+        let name = self.profile_pick.clone().unwrap_or_default();
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-profile", "Delete this profile?", 420.0, |ui| {
+            ui.add(egui::Label::new(format!("{name}. Its mod list and load order are deleted for good. The mods stay.")).wrap());
+            self.box_error_line(ui);
+            answer = buttons(ui, "Delete", "Cancel");
+        });
+        if answer.0 {
+            // What went wrong keeps the box open.
+            let done = self.box_act(Self::delete_picked_profile);
+            self.profile_delete_ask = !done;
+        } else if answer.1 || escape {
+            self.profile_delete_ask = false;
+        }
+    }
+
+    /// The Downloads tab's Remove.
+    fn download_box(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.library_remove.clone() else { return };
+        let Some(dir) = self.home.as_ref().map(|h| h.root.join(DOWNLOADS)) else { return };
+        let mut answer = (false, false);
+        let escape = ask_box(ctx, "box-download", "Remove this archive?", 420.0, |ui| {
+            ui.add(egui::Label::new(format!("{name}. It is deleted for good. Mods made from it stay.")).wrap());
+            self.box_error_line(ui);
+            answer = buttons(ui, "Remove", "Cancel");
+        });
+        if answer.0 {
+            if self.box_act(|app| app.remove_download(&dir, &name)) {
+                self.library_remove = None;
+            }
+        } else if answer.1 || escape {
+            self.library_remove = None;
+        }
+    }
+
+    /// What of a mod just installed will not work here. Nothing to decide: it is in and on.
+    fn flag_box(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.flag_box.clone() else { return };
+        let Some(flag) = self.mod_flags.get(&name) else {
+            self.flag_box = None;
+            return;
+        };
+        let mut ok = false;
+        let escape = ask_box(ctx, "box-flag", &format!("Installed: {}", flag.label()), 460.0, |ui| {
+            ui.add(egui::Label::new(RichText::new(&name).strong()).wrap());
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(&flag.why).wrap());
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ok = ui.add(gold_button("OK", true)).clicked());
+        });
+        if ok || escape {
+            self.flag_box = None;
         }
     }
 

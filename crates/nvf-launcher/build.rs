@@ -31,6 +31,22 @@ fn builtin_counts() {
             Some((f.next()?.to_ascii_lowercase(), f.nth(1)?))
         })
         .collect();
+    // Each function by itself, for the flags on the mod list (src/mod_flags.rs).
+    let mut each: Vec<String> = status
+        .iter()
+        .map(|(name, status)| {
+            let c = match *status {
+                "partial" => 'p',
+                "stub" => 'n',
+                "review" => 'r',
+                _ => 'y',
+            };
+            format!("{name}\t{c}\n")
+        })
+        .collect();
+    each.sort();
+    let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out_dir.join("extender_functions.tsv"), each.concat()).expect("extender_functions.tsv");
     let list: serde_json::Value = serde_json::from_str(&read(FUNCTIONS)).expect(FUNCTIONS);
     let mut counts: BTreeMap<&str, [u32; 4]> = BTreeMap::new();
     for f in list["functions"].as_array().expect("functions") {

@@ -66,7 +66,7 @@ const HEADS: [(&str, &str); 5] = [
 const NATIVE: &[&str] = &["lStewieAl's Tweaks", "4GB Patcher", "NVAC", "NVTF"];
 
 /// A heading of the section: bold, two points over the text's size.
-fn title(text: &str) -> RichText {
+pub(crate) fn title(text: &str) -> RichText {
     RichText::new(text).font(crate::fonts::title(BODY_PLUS)).color(theme::p().accent_text)
 }
 

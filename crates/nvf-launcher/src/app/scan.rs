@@ -350,7 +350,9 @@ impl App {
         self.master_cache.clear();
         self.notes_gen = self.notes_gen.wrapping_add(1);
         self.scan_print = s.print;
+        self.overwrite_list = None;
         self.recompute_clashes();
+        self.read_facts();
     }
 
     /// Gives every plugin in `present` a line, and drops the lines of plugins whose files are

@@ -19,6 +19,7 @@ use crate::update::{self, Msg, Phase};
 mod ask_boxes;
 mod columns;
 mod compact;
+mod conflicts;
 mod log_tab;
 mod mods_warning;
 mod parts;
@@ -401,6 +402,22 @@ pub struct App {
     mod_jump: bool,
     /// The Conflicts tab shows only the selected mods' conflicts.
     conflicts_selected_only: bool,
+    /// The Conflicts tab's groups, and what they were made for (`sort_conflicts`).
+    conflict_groups: Option<(u64, Vec<conflicts::Group>)>,
+    /// The kinds folded the other way than they start.
+    conflict_folds: HashSet<&'static str>,
+    /// The lines open to their files, by `Line::id`.
+    conflict_open: HashSet<u64>,
+    /// Goes up each time the clashes may have changed.
+    clash_gen: u64,
+    /// What of each mod does not work here, for its row.
+    mod_flags: HashMap<String, crate::mod_flags::Flag>,
+    /// What was read from each mod's scripts and kNVSE files, and the thread reading them.
+    mod_facts: HashMap<String, crate::mod_flags::Facts>,
+    facts_job: Option<Receiver<HashMap<String, crate::mod_flags::Facts>>>,
+    /// A mod just installed, until its flag is known, and the one whose flag is being told.
+    flag_new: Option<String>,
+    flag_box: Option<String>,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
     mods_split: f32,
     warning: mods_warning::Warning,
@@ -746,7 +763,7 @@ const MOD_TABS: &[(u8, &str, &str)] = &[
     (TAB_SAVES, "Saves", "Pick the save Continue uses."),
     (TAB_TOOLS, "Tools", "Outside programs."),
     (TAB_PROFILE, "Profile", "Switch, add, duplicate and back up profiles."),
-    (TAB_FAQ, "FAQ", "Short answers."),
+    (TAB_FAQ, "FAQ", "How things work here, and why."),
     (TAB_RESOURCES, "Resources", "Guides and tools."),
     (TAB_LOG, "Log", "What this page changed."),
 ];
@@ -759,7 +776,7 @@ const LOG_LINES: usize = 500;
 /// The Overwrite tab lists at most this many files; the header counts them all.
 const OVERWRITE_LINES: usize = 500;
 /// What the mod list's filter shows, in `mod_filter`'s order.
-const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin"];
+const MOD_FILTERS: &[&str] = &["All", "On", "Off", "Conflicts", "Has plugin", "Flagged"];
 /// The mod table's columns, in points. The name column takes the room that is left.
 const MOD_COL_GRIP: f32 = 14.0;
 const MOD_COL_BOX: f32 = 20.0;
@@ -1165,6 +1182,15 @@ impl App {
             picked_plugin: None,
             mod_jump: false,
             conflicts_selected_only: false,
+            conflict_groups: None,
+            conflict_folds: HashSet::new(),
+            conflict_open: HashSet::new(),
+            clash_gen: 0,
+            mod_flags: HashMap::new(),
+            mod_facts: HashMap::new(),
+            facts_job: None,
+            flag_new: None,
+            flag_box: None,
             mods_split: MODS_SPLIT_DEFAULT,
             warning: Default::default(),
             find_focus: false,
@@ -2189,6 +2215,7 @@ impl eframe::App for App {
         self.poll_keeps(ctx);
         self.poll_install(ctx);
         self.auto_refresh(ctx);
+        self.poll_facts(ctx);
         #[cfg(windows)]
         self.poll_ffx();
         let running = self.running();
@@ -2396,6 +2423,9 @@ impl App {
     fn test_shot(&mut self, ctx: &egui::Context) {
         let loading = self.pictures.loading();
         let sources = self.page == Page::CodeMods && self.code_mods.loading();
+        if self.facts_job.is_some() {
+            return;
+        }
         let Some((path, frames)) = &mut self.shot else { return };
         // A background picture or code-mod source/picture must settle before the shot; one that
         // never loads fails it once both the frame cap and wall-clock deadline have elapsed.
@@ -3254,7 +3284,7 @@ pub(crate) fn clash_notes(rows: &[(String, bool)], files: &HashMap<String, Vec<S
     }
     // By (winner, loser): the files the winner's copy is used for.
     let mut grouped: HashMap<(usize, usize), Vec<&str>> = HashMap::new();
-    for (file, who) in more {
+    for (file, who) in more.into_iter().filter(|(file, _)| !crate::mod_flags::not_for_the_game(file)) {
         if let Some((&winner, losers)) = who.split_last() {
             for &loser in losers {
                 grouped.entry((winner, loser)).or_default().push(file);
@@ -4666,6 +4696,7 @@ impl App {
         let rows: Vec<(String, bool)> = self.mod_rows.iter().map(|r| (r.name.clone(), r.on)).collect();
         self.clashes = clash_notes(&rows, &self.folder_files);
         self.clash_counts = self.clashes.iter().map(|(name, notes)| (name.clone(), conflict_counts(notes))).collect();
+        self.clash_gen += 1;
     }
 
     /// What the plugin files of the check come from: the folder scan and the mod folders'
@@ -4917,7 +4948,7 @@ impl App {
             TAB_PROFILE => {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
-            TAB_FAQ => coming_tab(ui, "Short answers about the mod list, load order and installs."),
+            TAB_FAQ => crate::faq::show(ui),
             TAB_RESOURCES => self.resources_tab(ui),
             _ => self.plugin_column(ui),
         }
@@ -4942,61 +4973,20 @@ impl App {
         });
     }
 
-    /// Which mod wins each loose file both it and another enabled mod have. A lower mod wins.
-    fn conflicts_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Winner").small().color(theme::p().winner));
-            ui.label(RichText::new("beats").small().color(theme::p().weak)).on_hover_text("A lower mod in the list wins a loose file it shares with a higher one. Expand a line for the files.");
-            ui.label(RichText::new("losers").small().color(theme::p().loser));
-            ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).");
-        });
-        let order: Vec<&str> = self.mod_rows.iter().map(|r| r.name.as_str()).collect();
-        let place = |m: &str| order.iter().position(|n| *n == m).unwrap_or(usize::MAX);
-        let mut winners: Vec<&String> = self.clashes.iter().filter(|(_, notes)| notes.iter().any(|n| n.wins)).map(|(name, _)| name).collect();
-        winners.sort_by_key(|m| place(m));
-        let only: Option<HashSet<String>> = self.conflicts_selected_only.then(|| {
-            self.mod_selected.selected.clone()
-        });
-        let mut copied: Option<String> = None;
-        egui::ScrollArea::both().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {
-            let mut shown = 0usize;
-            for winner in winners {
-                let notes = &self.clashes[winner];
-                let losers: Vec<&Clash> = {
-                    let mut l: Vec<_> = notes.iter().filter(|n| n.wins).collect();
-                    l.sort_by_key(|n| place(&n.other));
-                    l
-                };
-                if let Some(only) = &only {
-                    if !only.contains(winner) && !losers.iter().any(|n| only.contains(&n.other)) {
-                        continue;
-                    }
-                }
-                shown += 1;
-                let names: Vec<&str> = losers.iter().map(|n| n.other.as_str()).collect();
-                let files: usize = losers.iter().flat_map(|n| n.files.iter()).collect::<HashSet<_>>().len();
-                let title = RichText::new(format!("{winner}  beats  {}", names.join(", "))).color(theme::p().winner);
-                let head = egui::CollapsingHeader::new(title).id_salt(("conflict", winner)).show(ui, |ui| {
-                    for n in &losers {
-                        for f in &n.files {
-                            ui.label(RichText::new(format!("{f}  (also in {})", n.other)).small().color(theme::p().weak));
-                        }
-                    }
-                });
-                head.header_response.on_hover_text(format!("{files} shared files. The copies in {} are not used.", names.join(", "))).context_menu(|ui| {
-                    if ui.add(theme::button(theme::Kind::Regular, "Copy file paths")).clicked() {
-                        let paths: Vec<String> = losers.iter().flat_map(|n| n.files.iter().cloned()).collect();
-                        copied = Some(paths.join("\n"));
-                        ui.close();
-                    }
-                });
-            }
-            if shown == 0 {
-                ui.label(RichText::new("No conflicts between enabled mods.").small().color(theme::p().weak));
-            }
-        });
-        if let Some(text) = copied {
-            ui.ctx().copy_text(text);
+    /// Overwrite, under the last mod: what is in it, and a click opens its tab.
+    fn overwrite_row(&mut self, ui: &mut egui::Ui) {
+        let Some(dir) = self.overwrite_dir() else { return };
+        let count = self.overwrite_list.get_or_insert_with(|| overwrite_files(&dir)).len();
+        let said = match count {
+            0 => "empty".to_string(),
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        let row = conflicts::heading_row(ui, "Overwrite", &said, None, |_| {});
+        let row = ui.interact(row.rect, ui.scope_id().with("overwrite-row"), Sense::click());
+        if row.on_hover_text("Loose files that belong to no mod. The game does not load them until you make a mod from them. Click to open the tab.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.right_tab = TAB_OVERWRITE;
+            self.overwrite_list = None;
         }
     }
 
@@ -5482,7 +5472,7 @@ impl App {
         }
         // A mod's own record names the archive it came from (`note_install`).
         let installed: Vec<(String, String)> = self.mod_sources.iter().map(|(name, source)| (name.clone(), source.clone())).collect();
-        let mut act: Option<(String, bool)> = None;
+        let mut act: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("downloads-list").auto_shrink([false, false]).show(ui, |ui| {
             for (name, size) in &files {
                 ui.horizontal_wrapped(|ui| {
@@ -5498,30 +5488,21 @@ impl App {
                         }
                     }
                     if ui.add_enabled(!self.running(), theme::button(theme::Kind::Regular, "Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").clicked() {
-                        act = Some((name.clone(), false));
+                        act = Some(name.clone());
                     }
-                    if self.library_remove.as_deref() == Some(name.as_str()) {
-                        if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Remove it?")).on_hover_text("Deletes this archive from the downloads folder. Mods made from it stay.").on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
-                            act = Some((name.clone(), true));
-                        }
-                        if ui.add(theme::button(theme::Kind::Regular, "Cancel").small()).clicked() {
-                            self.library_remove = None;
-                        }
-                    } else if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Remove")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
+                    if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Remove…")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
                         self.library_remove = Some(name.clone());
                     }
                 });
                 ui.separator();
             }
         });
-        match act {
-            Some((name, true)) => self.remove_download(&dir, &name),
-            Some((name, false)) => self.begin_install(dir.join(&name)),
-            None => {}
+        if let Some(name) = act {
+            self.begin_install(dir.join(&name));
         }
     }
 
-    /// Deletes one kept archive, after the row asked twice. Mods made from it are not touched.
+    /// Deletes one kept archive, after its box asked. Mods made from it are not touched.
     fn remove_download(&mut self, dir: &Path, name: &str) {
         let path = dir.join(name);
         if self.keep_jobs.iter().any(|job| job.dest == path) {
@@ -6048,6 +6029,10 @@ impl App {
                                                 if loses > 0 { theme::p().loser } else { theme::p().winner },
                                                 &format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."),
                                             ),
+                                            ModCol::Flags => {
+                                                let flag = self.mod_flags.get(&name);
+                                                plain(ui, conflicts::flag_ink(flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
+                                            }
                                             ModCol::Priority => {
                                                 ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Priority. A higher number sits lower and wins a loose-file conflict.");
                                             }
@@ -6099,6 +6084,9 @@ impl App {
                 }
                 self.mod_row_h[usize::from(separator)] = resp.rect.height();
                 rects.push(resp.rect);
+            }
+            if !sorted && mod_find.is_empty() && self.mods_unfiltered() {
+                self.overwrite_row(ui);
             }
             let end = end_room(ui);
             let beside = columns::mod_runs(view.iter().map(|&i| self.mod_rows[i].separator).zip(&rects));
@@ -6292,7 +6280,7 @@ impl App {
                 self.plugin_row_w = width;
                 self.plugin_row_h.clear();
             }
-            let mut last_esm = false;
+            let mut headed = [false; 2];
             let mut stripe = true;
             let mut toggled = false;
             for &i in &view {
@@ -6309,10 +6297,16 @@ impl App {
                         continue;
                     }
                 }
-                if !sorted && last_esm && !is_esm[i] {
-                    ui.separator();
+                // Two lists in one: the masters, which load first, and the plugins that build on them.
+                if !sorted && !std::mem::replace(&mut headed[usize::from(is_esm[i])], true) {
+                    let count = is_esm.iter().filter(|esm| **esm == is_esm[i]).count();
+                    let (title, tip) = if is_esm[i] { ("ESM Load Order", "Masters. They load first, and other plugins build on them.") } else { ("ESP Load Order", "Plugins. They load after every master, and a lower one wins.") };
+                    ui.scope(|ui| {
+                        ui.set_max_width(view_w);
+                        conflicts::heading_row(ui, title, &count.to_string(), None, |_| {}).on_hover_text(tip);
+                    });
+                    stripe = true;
                 }
-                last_esm = is_esm[i];
                 stripe = !stripe;
                 let base = is_base[i];
                 let dragged = self.mods_drag == Some(i);
@@ -6499,6 +6493,7 @@ impl App {
                 let rows: Vec<(String, bool)> = self.mod_rows.iter().map(|r| (r.name.clone(), r.on)).collect();
                 self.clashes = clash_notes(&rows, &self.folder_files);
                 self.clash_counts = self.clashes.iter().map(|(name, notes)| (name.clone(), conflict_counts(notes))).collect();
+                self.clash_gen += 1;
             }
             if drag_lost(ui.ctx()) {
                 self.mods_drag = None;
@@ -7151,6 +7146,7 @@ impl App {
         }
         self.log_mod(&format!("installed {name}"));
         self.finish_import(Ok(name.to_string()));
+        self.flag_new = Some(name.to_string());
     }
 
     fn manual_window(&mut self, ctx: &egui::Context) {
@@ -7580,6 +7576,7 @@ impl App {
             ModAct::Overwrites => {
                 self.right_tab = TAB_CONFLICTS;
                 self.conflicts_selected_only = true;
+                self.conflict_folds.clear();
             }
             ModAct::Copied(n) => self.message = Some((format!("Copied {n} conflict paths."), false)),
             ModAct::Rename(index) => {
@@ -8146,18 +8143,6 @@ impl App {
             if let Some(act) = act.take() {
                 self.run_profile_act(act);
             }
-            if self.profile_delete_ask {
-                let name = self.profile_pick.clone().unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Delete profile {name}?")).small().color(theme::p().bad));
-                    if ui.add(theme::button(theme::Kind::Regular, "Delete")).clicked() {
-                        self.delete_picked_profile();
-                    }
-                    if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
-                        self.profile_delete_ask = false;
-                    }
-                });
-            }
         });
         self.profile_rect = block.response.rect;
     }
@@ -8672,6 +8657,7 @@ impl App {
             2 => !row.on,
             3 => self.clashes.contains_key(&row.name),
             4 => self.folder_counts.get(&row.name).copied().unwrap_or(0) > 0,
+            5 => self.mod_flags.get(&row.name).is_some_and(|f| f.word.is_some()),
             _ => true,
         }
     }

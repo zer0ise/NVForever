@@ -20,6 +20,7 @@ mod custom_theme;
 #[cfg(feature = "desktop")]
 mod dlss;
 #[cfg(feature = "desktop")]
+mod faq;
 mod fomod;
 #[cfg(feature = "desktop")]
 mod fonts;
@@ -35,6 +36,7 @@ mod intro;
 pub mod launch;
 #[cfg(any(feature = "desktop", feature = "mobile"))]
 mod mod_archive;
+mod mod_flags;
 #[cfg(feature = "desktop")]
 mod mod_select;
 #[cfg(feature = "desktop")]
