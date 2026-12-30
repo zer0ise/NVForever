@@ -1177,6 +1177,10 @@ struct PlayerOverrides {
     paths: Vec<String>,
     active: Overrides,
     pending: Option<Overrides>,
+    /// The weapon in hand when `paths` came, when `active` did, and when the rig took it.
+    weapon: Option<FormId>,
+    active_weapon: Option<FormId>,
+    taken_weapon: Option<FormId>,
 }
 
 impl PlayerOverrides {
@@ -1184,9 +1188,55 @@ impl PlayerOverrides {
         if let Some(pending) = &self.pending {
             if self.paths.iter().all(|path| ready(path)) {
                 self.active = pending.clone();
+                self.active_weapon = self.weapon;
                 self.pending = None;
             }
         }
+    }
+
+    /// Whether the rig keeps the files it has: `busy` with an animation they gave it, for
+    /// the weapon still in hand. A new weapon's files are taken at once, or its draw would
+    /// play the last one's.
+    fn keeps(&self, busy: bool, weapon: Option<FormId>) -> bool {
+        busy && self.taken_weapon == weapon
+    }
+}
+
+/// What of the player's weapon animations was going on last frame, to tell when one ends
+/// ([`apply_anim_overrides`]).
+#[derive(Default)]
+struct WeaponClips {
+    busy: bool,
+    attacks: u32,
+    /// The held pose's file in the rig, and how far into it.
+    hold: Option<(String, f32)>,
+}
+
+impl WeaponClips {
+    /// Whether a draw, a holster or a reload plays.
+    fn busy(hands: &WeaponHands, rig: Option<&Rig>) -> bool {
+        matches!(hands.phase, WeaponPhase::Drawing | WeaponPhase::Holstering) || rig.is_some_and(|r| r.animator.layers.iter().any(|l| l.tag == TAG_RELOAD && !l.finished() && !l.is_leaving()))
+    }
+
+    /// The held pose of a rig: its file under meshes, and how far into it.
+    fn hold(rig: Option<&Rig>) -> Option<(String, f32)> {
+        let rig = rig?;
+        let l = rig.animator.layers.iter().find(|l| l.tag == TAG_AIM && !l.is_leaving())?;
+        let path = path_of(&rig.clip_info_by_path, &rig.clips, &l.clip)?;
+        let len = l.clip.length();
+        Some((crate::anim_state::strip_meshes(path).to_string(), if len > 0.0 { l.time / len } else { 0.0 }))
+    }
+
+    /// The animation that ended since the last frame: `Some(None)` when it is one of the
+    /// weapon's, `Some(Some(file))` when it is a held pose that came round.
+    fn ended(&mut self, busy: bool, attacks: u32, hold: Option<(String, f32)>) -> Option<Option<String>> {
+        let whole = (self.busy && !busy) || self.attacks != attacks;
+        let round = match (&self.hold, &hold) {
+            (Some((was, then)), Some((is, now))) if was == is && now.floor() > then.floor() => Some(is.clone()),
+            _ => None,
+        };
+        (self.busy, self.attacks, self.hold) = (busy, attacks, hold);
+        if whole { Some(None) } else { round.map(Some) }
     }
 }
 
@@ -3825,6 +3875,9 @@ fn ensure_body(
     m.weapon_mods = weapon_mods;
     m.weapon_models = drawn.map(|d| d.map(str::to_string));
     m.prefix = w.and_then(|w| w.anim_type.as_deref()).and_then(AnimType::from_name).map_or(UNARMED, AnimType::prefix);
+    // Its own replacement clips from its first frame on, not from the next time they are
+    // looked at ([`apply_anim_overrides`]).
+    state.force_anim_refresh = true;
     m.grip = w.and_then(|w| w.grip);
     info!("player weapon: {}, animations {}", weapon.map_or("none (fists)".to_string(), |w| w.to_string()), m.prefix);
     if weapon.is_some() {
@@ -6851,6 +6904,13 @@ fn lying_frame(last: &mut Option<LyingView>, settled: &mut bool, frame: Quat, he
 /// now, conditions run (`Game::anim_overrides_now`); when that changes, each rig takes
 /// the new files once their prefetches settle and forgets the clips it chose. Until
 /// then the last complete selection keeps playing [design].
+///
+/// A draw, a holster or a reload keeps the files it started with to its end: a condition
+/// that turns while one plays (by chance, or the magazine filling) is for the next one
+/// [hypothesis: the original asks as an animation starts]. Taken at once, a revolver's
+/// put-away jumped between two clips several times on its way [observed: a player's
+/// report and log, 2026-12-30]. As one ends, the conditions asked once for each animation
+/// are due again (`Game::anim_folder_ended`).
 fn apply_anim_overrides(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     sim: Option<ResMut<nvf_play::sim::SimState>>,
@@ -6858,6 +6918,7 @@ fn apply_anim_overrides(
     mut parts: Option<ResMut<ActorParts>>,
     data: Option<Res<nvf_assets::GameData>>,
     mut current: Local<[PlayerOverrides; 2]>,
+    mut clips: Local<WeaponClips>,
 ) {
     let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     let forced = rt.game.take_player_anim_refresh() || std::mem::take(&mut state.force_anim_refresh);
@@ -6865,7 +6926,15 @@ fn apply_anim_overrides(
     if empty && !forced {
         return;
     }
+    let weapon = state.motion.weapon;
+    // The rig in view times the weapon; the other plays the same animations.
+    let seen = state.body.as_ref().and_then(|b| b.first.as_ref().filter(|f| f.animator.layers.iter().any(|l| l.tag == TAG_AIM)).or(Some(&b.third)));
+    let busy = WeaponClips::busy(&state.motion.hands, seen);
+    let ended = clips.ended(busy, state.motion.attacks_seen, WeaponClips::hold(seen));
     let now = nvf_play::script::with_world(rt, &mut sim, |rt| {
+        if let Some(clip) = &ended {
+            rt.game.anim_folder_ended(FormId::PLAYER_REF, clip.as_deref());
+        }
         if forced {
             rt.game.refresh_anim_folders_for(FormId::PLAYER_REF);
         }
@@ -6885,6 +6954,7 @@ fn apply_anim_overrides(
             }
             info!("player {} rig: {} kNVSE replacement file(s){}", if i == 1 { "First" } else { "Third" }, paths.len(), if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) });
             current.paths = paths;
+            current.weapon = weapon;
             current.pending = Some(Arc::new(map));
         }
         current.activate_ready(|path| {
@@ -6895,8 +6965,10 @@ fn apply_anim_overrides(
     let rigs = [Some(&mut body.third), body.first.as_mut()];
     for (i, rig) in rigs.into_iter().enumerate() {
         let Some(rig) = rig else { continue };
-        if forced || !Arc::ptr_eq(&rig.overrides, &current[i].active) {
-            rig.overrides = current[i].active.clone();
+        let current = &mut current[i];
+        if forced || (!Arc::ptr_eq(&rig.overrides, &current.active) && !current.keeps(busy, weapon)) {
+            rig.overrides = current.active.clone();
+            current.taken_weapon = current.active_weapon;
             rig.clips.clear();
             rig.variants.clear();
         }

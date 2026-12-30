@@ -33,6 +33,20 @@ pub const ROOT: &str = "AnimGroupOverride";
 /// the `REFRESH_FRAMES` cadence and reuse their cached matches between full refreshes.
 const REFRESH_FRAMES: u64 = 15;
 
+/// Whether a condition is asked once for each animation instead of every
+/// [`REFRESH_FRAMES`]: one that goes by chance, or that changes something as it is asked.
+/// Asked four times a second, `GetRandomPercent < 20` on a revolver's put-away changed the
+/// clip several times while it played, and `(AuxVarGetFlt "x") == 0 && (AuxVarSetFlt "x" 1)`
+/// on a draw held for a quarter of a second [observed: NVForever 0.10.1, a player's log of
+/// 2026-12-30 with 444 changes on one revolver; the conditions of 767 entries in his mods].
+/// Such a condition only makes sense asked once [hypothesis: as the animation starts].
+fn once_per_animation(condition: &str) -> bool {
+    condition.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| {
+        let word = word.to_ascii_lowercase();
+        word == "getrandompercent" || word == "rand" || word == "random" || word.starts_with("auxvarset") || word.starts_with("auxiliaryvariableset") || matches!(word.as_str(), "setstage" | "setinifloat" | "setinistring" | "setgamesetting")
+    })
+}
+
 /// The frame of every [`REFRESH_FRAMES`] on which `actor`'s entries are evaluated: 1 for
 /// the player, the others spread by their form ID. All on one frame, the conditions of a
 /// crowd took 7 to 8 ms of it [observed: the Strip at 20:00 with 209 animation pack
@@ -647,6 +661,7 @@ pub trait NvseAnimFoldersGame {
     fn prefetch_anim_folders(&mut self);
     fn refresh_anim_folders(&mut self);
     fn refresh_anim_folders_for(&mut self, actor: FormId);
+    fn anim_folder_ended(&mut self, actor: FormId, clip: Option<&str>);
 }
 
 impl NvseAnimFoldersGame for Game<'_> {
@@ -744,6 +759,21 @@ impl NvseAnimFoldersGame for Game<'_> {
         self.anim_folders.entries = entries;
         self.anim_folders.cached_non_polled = cached_non_polled;
         self.anim_folders.active = active;
+    }
+
+    /// An animation of `actor` is over: the conditions asked once for each
+    /// ([`once_per_animation`]) are asked again at its next refresh. With `clip`, a file
+    /// under meshes, only the ones that gave that file (a held pose that came to its end).
+    fn anim_folder_ended(&mut self, actor: FormId, clip: Option<&str>) {
+        let folders = &mut self.anim_folders;
+        let Some(rolls) = folders.rolls.get_mut(&actor) else { return };
+        match clip {
+            None => rolls.held.clear(),
+            Some(clip) => rolls.held.retain(|&i, held| {
+                let gave = |e: &FolderEntry| e.first.iter().chain(&e.third).any(|f| f.eq_ignore_ascii_case(clip));
+                !*held || !folders.entries.entries.get(i).is_some_and(gave)
+            }),
+        }
     }
 }
 
@@ -959,9 +989,22 @@ impl NvseAnimFoldersOwn for Game<'_> {
         let forms = self.entry_forms_of(a, base, weapon);
         let mut non_polled_ids = Vec::new();
         let mut hold: Vec<&FolderEntry> = Vec::new();
+        let mut rolls = self.anim_folders.rolls.remove(&a).filter(|r| r.weapon == weapon).unwrap_or_default();
+        rolls.weapon = weapon;
         let mut evaluate = |idx: usize| {
             let e = &entries[idx];
-            if !self.folder_entry_holds(e, a, &forms) {
+            let once = !e.poll_condition && e.condition.as_deref().is_some_and(once_per_animation) && folder_entry_names(e, &forms);
+            let holds = match rolls.held.get(&idx).filter(|_| once) {
+                Some(&said) => said,
+                None => {
+                    let said = self.folder_entry_holds(e, a, &forms);
+                    if once {
+                        rolls.held.insert(idx, said);
+                    }
+                    said
+                }
+            };
+            if !holds {
                 return;
             }
             if !e.poll_condition {
@@ -977,6 +1020,9 @@ impl NvseAnimFoldersOwn for Game<'_> {
             for idx in 0..entries.len() {
                 evaluate(idx);
             }
+        }
+        if !rolls.held.is_empty() {
+            self.anim_folders.rolls.insert(a, rolls);
         }
         cached_non_polled.insert(a, non_polled_ids);
         self.write_active_for(a, weapon, weapon_mods, hold, active);
@@ -1026,6 +1072,7 @@ impl NvseAnimFoldersOwn for Game<'_> {
         if slot == refresh_slot(FormId::PLAYER_REF) {
             let drawn: HashSet<FormId> = actors.iter().copied().collect();
             self.anim_folders.picks.retain(|a, _| drawn.contains(a));
+            self.anim_folders.rolls.retain(|a, _| drawn.contains(a));
             cached_non_polled.retain(|a, _| drawn.contains(a));
             active.retain(|(a, _), _| drawn.contains(a));
         }
@@ -1062,6 +1109,54 @@ mod tests {
     use super::*;
     use rand_chacha::ChaCha8Rng;
     use rand_core::SeedableRng;
+
+    #[test]
+    fn a_condition_by_chance_or_that_sets_something_is_asked_once_for_each_animation() {
+        for c in ["GetRandomPercent < 20", "IsInCombat == 0 && getrandompercent < 50", r#"(AuxVarGetFlt "_Once") == 0 && (AuxVarSetFlt "_Once" 1)"#, "Rand(0, 1) > 0.5"] {
+            assert!(once_per_animation(c), "{c}");
+        }
+        for c in ["GetCurrentAmmoRounds == 0", r#"AuxVarGetFlt "_Once" == 0"#, "HasPerk Cowboy", "this.GetBrandedItem"] {
+            assert!(!once_per_animation(c), "{c}");
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let load_order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&load_order, &schema);
+        let refs = fnv_sim::RefTable::build(&load_order, &schema);
+        let path = root.join("script/functions.json");
+        let catalog = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let data = fnv_game::data::GameData::build(&load_order, &schema, table, &catalog, &refs);
+        let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        g.anim_folders.loaded = true;
+        let player = FormId::PLAYER_REF;
+        for (file, condition) in [("plain", None), ("fancy", Some("GetRandomPercent < 50")), ("aim", Some("GetRandomPercent < 200"))] {
+            g.anim_folders.entries.push(FolderEntry { forms: vec![player], first: vec![file.into()], condition: condition.map(str::to_owned), ..Default::default() });
+        }
+        let now = |g: &mut Game| {
+            g.refresh_anim_folders_for(player);
+            g.anim_overrides(player, true).contains(&"fancy".to_string())
+        };
+        // Asked over and over it says the same, and the game's own dice are left alone.
+        let first = now(&mut g);
+        let dice = g.rng.get_word_pos();
+        assert!((0..60).all(|_| now(&mut g) == first));
+        assert_eq!(g.rng.get_word_pos(), dice);
+        // After each animation it is asked again: over many, both come.
+        let mut seen = HashSet::from([first]);
+        for _ in 0..60 {
+            g.anim_folder_ended(player, None);
+            seen.insert(now(&mut g));
+        }
+        assert_eq!(seen.len(), 2);
+        // The end of one file asks its own condition only.
+        assert!(g.anim_folders.rolls[&player].held.len() == 2);
+        g.anim_folder_ended(player, Some("AIM"));
+        assert_eq!(g.anim_folders.rolls[&player].held.keys().collect::<Vec<_>>(), [&1]);
+        g.anim_folder_ended(player, Some("plain"));
+        assert_eq!(g.anim_folders.rolls[&player].held.len(), 1);
+    }
 
     #[test]
     fn immediate_refresh_matches_the_scan_in_authored_order() {

@@ -181,6 +181,19 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
     frame on intermediate ticks, while all non-polled entries remain strictly on the
     15-frame (`REFRESH_FRAMES`) cadence and reuse their cached matches between full
     refreshes.
+- **Once for each animation (2026-12-30):** a condition that goes by chance
+  (`GetRandomPercent < 20`) or that changes something as it is asked
+  (`(AuxVarGetFlt "x") == 0 && (AuxVarSetFlt "x" 1)`) is not asked every quarter second: its
+  answer is kept until a draw, a holster, a reload or an attack of the player's is over, a
+  held pose it gave has come round, or the weapon changes (`once_per_animation`,
+  `Game::anim_folder_ended`) [hypothesis: the original asks as the animation starts].
+  Asked four times a second, NVAO's 20 % put-away of the .357 revolver came and went while
+  it played, and its draws for the first time only held for a quarter of a second [observed:
+  a player's log, 444 changes on one revolver; 25 of the 767 entries in his mods have such a
+  condition]. An actor of the game keeps the answer as long as it is drawn with the weapon.
+- **An animation keeps its file:** the player's draw, holster or reload plays to its end
+  with the file it started with, whatever turns meanwhile (`PlayerOverrides::keeps`); a new
+  weapon's files are read as it is taken up, not at the next refresh [design].
 - **Which wins:** the holding entries in order of priority (none is 0), then of reading;
   within each entry, base files precede matching `Mod*` buckets in specificity order;
   their files are given in that order, and of two files of the same group the later wins

@@ -32,6 +32,10 @@ pub struct AnimFolders {
     /// Stable `chances.txt` picks per actor, retained until the actor's equipped weapon,
     /// weapon mods, or matching entry set changes [design]. Not saved.
     pub picks: HashMap<FormId, CachedActorPicks>,
+    /// What the conditions that are asked once for each animation (`once_per_animation`)
+    /// said, per actor: kept until its animation is over or its weapon changes [design].
+    /// Not saved.
+    pub rolls: HashMap<FormId, ActorRolls>,
     /// True strictly while evaluating a kNVSE `AnimGroupOverride` JSON condition so the
     /// `[design]` 1-arg `ref.HasKeyword "keyword"` compatibility form is scoped to kNVSE
     /// JSON conditions and never accepted in ordinary scripts (`nvse_jip2.rs`) [design].
@@ -44,6 +48,13 @@ pub struct AnimFolders {
 pub struct FolderEntries {
     pub entries: Vec<FolderEntry>,
     pub index: Option<FolderIndex>,
+}
+
+/// The answers of an actor's once-per-animation conditions, by the entry's index.
+#[derive(Debug, Clone, Default)]
+pub struct ActorRolls {
+    pub weapon: Option<FormId>,
+    pub held: HashMap<usize, bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -229,6 +240,7 @@ impl AnimFolders {
             warned: HashSet::new(),
             rng: ChaCha8Rng::seed_from_u64(seed ^ CHANCES_RNG_MIX),
             picks: HashMap::new(),
+            rolls: HashMap::new(),
             evaluating_condition: false,
         }
     }
