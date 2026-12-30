@@ -628,6 +628,25 @@ pub fn resolve(g: &Game, s: &str) -> Result<FormId, String> {
             .map(|p| p.id)
             .ok_or_else(|| format!("no placed reference number {n} runs {script}"));
     }
+    if let Some(cell) = s.strip_prefix("door-to:") {
+        // The load door nearest the player, in the player's own interior or worldspace, that
+        // leads into `cell` (a cell's EditorID or FormID): a scene can go through a door
+        // whose reference it does not name.
+        let to = resolve(g, cell)?;
+        let placed = &g.world.placed;
+        let space = |c: FormId| placed.cell_world.get(&c).copied().unwrap_or(c);
+        let me = g.world.peek(FormId::PLAYER_REF).ok_or("the player is not in the world")?;
+        let here = me.cell.map(space).ok_or("the player is in no cell")?;
+        let d2 = |p: [f32; 3]| (0..3).map(|i| (p[i] - me.pos[i]).powi(2)).sum::<f32>();
+        return placed
+            .refs
+            .values()
+            .filter(|p| p.cell.map(space) == Some(here))
+            .filter(|p| p.teleport.as_ref().and_then(|t| placed.teleport_cell(t)).is_some_and(|c| c == to || space(c) == to))
+            .min_by(|a, b| d2(a.pos).total_cmp(&d2(b.pos)).then(a.id.cmp(&b.id)))
+            .map(|p| p.id)
+            .ok_or_else(|| format!("no load door near the player leads into {cell}"));
+    }
     if let Some(base) = s.strip_prefix("placed:") {
         // The first placed reference (FormID order) of a base form.
         let b = resolve(g, base)?;
@@ -2201,6 +2220,8 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 p.pos = pos;
             }
             g.emit(EventKind::Moved { reference: FormId::PLAYER_REF, cell: Some(c), pos });
+            // coc lifts no fast-travel ban (`Game::player_entered`, #10423).
+            g.other.console_cell_move = true;
             g.player_entered(Some(c));
             g.settle_start_weather();
             // "Changing cells will teleport the teammate to the player" [documented: GECK

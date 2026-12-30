@@ -6,13 +6,14 @@
 use std::collections::BTreeSet;
 
 use bevy::prelude::*;
+use fnv_combat::damage::AttackKind;
 use fnv_combat::data::WeaponStats;
 use fnv_combat::CombatForms;
 use fnv_extender::traits::*;
 use fnv_script::vm::XVal;
 use fnv_sim::FormId;
 
-use super::Combat;
+use super::{Combat, WeaponAnim};
 use crate::script::ScriptState;
 
 #[cfg(test)]
@@ -24,13 +25,13 @@ const NAMED: usize = 5;
 
 /// Lay the scripts' weapon stats over the combat table when they changed. `reported`: the
 /// weapons a log line named or counted already.
-pub(super) fn sync(script: Option<Res<ScriptState>>, mut combat: ResMut<Combat>, mut reported: Local<BTreeSet<FormId>>) {
+pub(super) fn sync(script: Option<Res<ScriptState>>, mut combat: ResMut<Combat>, mut anim: ResMut<WeaponAnim>, mut reported: Local<BTreeSet<FormId>>) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
     if combat.forms.script_weapons_key() == Some(key(&rt.game)) {
         return;
     }
     let changed = apply(&rt.game, &mut combat.forms);
-    refresh_held(&mut combat);
+    refresh_held(&mut combat, &mut anim);
     let fresh: Vec<_> = changed.into_iter().filter(|(id, _)| reported.insert(*id)).collect();
     if !fresh.is_empty() {
         let mut parts: Vec<String> = fresh.iter().take(NAMED).map(|(_, line)| line.clone()).collect();
@@ -43,11 +44,15 @@ pub(super) fn sync(script: Option<Res<ScriptState>>, mut combat: ResMut<Combat>,
 
 /// The player's weapon in hand took its magazine and ammunition when it was equipped: bring
 /// them in step too. When it no longer takes the loaded ammunition, it is loaded anew as a
-/// weapon just equipped is ([`super::sync_equipment`]).
-fn refresh_held(c: &mut Combat) {
-    let Some(w) = c.weapon.and_then(|id| c.player_stats(id)) else { return };
+/// weapon just equipped is ([`super::sync_equipment`]); so is one whose new type makes a
+/// gun of a melee weapon or the other way round. Its clips are the new type's and
+/// animations' from the next attack or reload on.
+fn refresh_held(c: &mut Combat, anim: &mut WeaponAnim) {
+    let Some((id, w)) = c.weapon.and_then(|id| Some((id, c.player_stats(id)?))) else { return };
+    anim.name_clips(&w);
     let choices = c.forms.ammo_choices(&w);
-    if c.ammo.map_or(!choices.is_empty(), |a| !choices.contains(&a)) {
+    let melee = AttackKind::of(&w) != AttackKind::Gun && c.forms.chain_with(id, &w, c.ammo).projectile.is_none();
+    if c.melee != melee || c.ammo.map_or(!choices.is_empty(), |a| !choices.contains(&a)) {
         c.equipped = None;
     } else if let Some(cycle) = c.cycle.as_mut() {
         cycle.restat(&w);
@@ -150,6 +155,18 @@ fn scripted(game: &fnv_game::Game<'_>, forms: &CombatForms, id: FormId, base: &W
     float("DNAM/sight_usage", &mut w.sight_usage);
     float("DNAM/spread", &mut w.spread);
 
+    // The type and the animations by the name the record's code decodes to.
+    for (path, to) in [
+        ("animation_type", &mut w.anim_type),
+        ("attack_animation", &mut w.attack_anim),
+        ("reload_animation", &mut w.reload_anim),
+        ("reload_animation_mod", &mut w.reload_anim_mod),
+    ] {
+        if let Some(name) = game.weapon_enum_override(id, path) {
+            *to = Some(name.to_string());
+        }
+    }
+
     // The actor values by the name the record's code decodes to; -1 is None.
     let value_name = |key: &str, to: &mut Option<String>| {
         let Some(n) = num(key) else { return };
@@ -200,6 +217,11 @@ fn describe(id: FormId, was: &WeaponStats, now: &WeaponStats) -> Option<String> 
     part("critical damage", was.crit_damage as f32, now.crit_damage as f32);
     if was.skill != now.skill {
         parts.push(format!("skill {} -> {}", was.skill.as_deref().unwrap_or("None"), now.skill.as_deref().unwrap_or("None")));
+    }
+    for (name, a, b) in [("type", &was.anim_type, &now.anim_type), ("attack", &was.attack_anim, &now.attack_anim), ("reload", &was.reload_anim, &now.reload_anim)] {
+        if a != b {
+            parts.push(format!("{name} {} -> {}", a.as_deref().unwrap_or("None"), b.as_deref().unwrap_or("None")));
+        }
     }
     if parts.is_empty() {
         if format!("{was:?}") == format!("{now:?}") {

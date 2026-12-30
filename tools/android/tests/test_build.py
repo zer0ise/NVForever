@@ -101,7 +101,7 @@ class BuildProfileTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0], [
                 "cargo", "check", "--manifest-path", "engine/Cargo.toml", "-p", "nvforever",
-                "--lib", "--target", build.TARGET, "--locked", "--tests", *flags,
+                "-p", "nvf-touch", "--lib", "--target", build.TARGET, "--locked", "--tests", *flags,
             ])
 
 

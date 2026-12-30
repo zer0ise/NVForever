@@ -1150,7 +1150,7 @@ impl Game<'_> {
         let seen_by: Vec<FormId> = self.crime_witnesses().into_iter().filter(|&w| w != victim).collect();
         // The victim's allies and friends that ignore crime say MurderNoCrime (#974).
         for w in self.crime_ignorers() {
-            if w != victim && matches!(self.reaction_to(w, victim), ALLY | FRIEND) {
+            if w != victim && matches!(self.own_reaction(w, victim), ALLY | FRIEND) {
                 self.say_no_crime(w, Kind::Murder);
             }
         }
@@ -1158,7 +1158,7 @@ impl Game<'_> {
         // A witness who cares, turned now or a crime enemy already.
         let mut cared = false;
         for &w in &seen_by {
-            if matches!(self.reaction_to(w, victim), ALLY | FRIEND) {
+            if matches!(self.own_reaction(w, victim), ALLY | FRIEND) {
                 cared = true;
                 if self.turn_on_player(w, Kind::Murder) {
                     hostile.push(w);

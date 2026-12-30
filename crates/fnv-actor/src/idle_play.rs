@@ -139,6 +139,12 @@ impl IdlePlay {
         IdlePlay { keys, t: 0.0, age: 0.0, passes: passes.map(|n| n.max(1)), out: None, hold: 0.0, clamp: false, stopped: false, whole: false, cut: None }
     }
 
+    /// Start at the first loop key without spending any of the fade-in or a pass.
+    /// Without loop keys the whole clip repeats from zero.
+    pub fn from_loop_start(keys: IdleKeys, passes: u32) -> Self {
+        Self { t: keys.looped().0, ..Self::new(keys, Some(passes)) }
+    }
+
     /// An idle record's: it holds its clip's first pose while it fades in, then plays the
     /// clip, then holds the last pose while it fades out, so it lasts all three [observed:
     /// p99a_idle_pose_during_fades_10179, p99b_idle_pose_during_fades_10179: `PlayIdle` on

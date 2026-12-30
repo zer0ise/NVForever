@@ -23,7 +23,7 @@
 //! Log lines start `drink stage:`.
 
 use bevy::prelude::*;
-use nvf_play::drink_world::DrinkWorld;
+use nvf_minigames::drink_world::DrinkWorld;
 use nvf_play::{space, PlayerCamera};
 
 /// The fill light's full brightness (a LIGH fade) and reach (game units) [design: under the

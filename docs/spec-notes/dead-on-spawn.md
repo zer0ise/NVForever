@@ -323,7 +323,8 @@ owner's screenshot of the original shows one lying on the floor.
   and the same entries as the drawing (`fnv_world::xrgd`), so the two cannot part.
   The posed bodies are held where they lie (keyframed, `hold_jointed`) like any jointed
   clutter: the game's constraints are not modelled [hypothesis that the original keeps
-  them at rest until touched; not checked]. Such a reference has no drawn-floor
+  them at rest until touched; not checked: observer check
+  9288-clutter-skeletons-touched]. Such a reference has no drawn-floor
   surfaces (`DrawnFloors`, read from the file's unposed geometry). Tallied
   `xrgd_posed` in the physics loader, which logs `phys: 0x… <model>: collision posed from
   XRGD (N bodies)` for each. When the entries do not fit (count or a body without

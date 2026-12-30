@@ -515,7 +515,8 @@ fn arm_creatures(
         if !force_weapon && arms.is_some_and(|a| a.weapon == weapon && a.weapon_mods == mods) {
             continue;
         }
-        commands.entity(entity).insert(CreatureArms { weapon, weapon_mods: mods });
+        // `try_`: the creature's body can go in the frame it is armed in (#10440).
+        commands.entity(entity).try_insert(CreatureArms { weapon, weapon_mods: mods });
         if !force_weapon && arms.is_none() && weapon.is_none() {
             continue;
         }
@@ -527,7 +528,7 @@ fn arm_creatures(
             for (e, _) in muzzles.iter().filter(|(_, m)| m.reference == rig.reference) {
                 commands.entity(e).despawn();
             }
-            commands.entity(entity).remove::<WeaponHold>();
+            commands.entity(entity).try_remove::<WeaponHold>();
             (p.layers[2], p.layers[3]) = (None, None);
             info!("creature weapons: {:08X}: weapon {} no longer held", rig.reference, before.map_or(String::new(), |w| w.to_string()));
         }
@@ -540,7 +541,7 @@ fn arm_creatures(
         match crate::actors::arm_weapon(&mut commands, &spawned, &rig.skel, &rig.skeleton, Some(w), mods, rig.reference, &world, &mut ctx, p, &mut st) {
             Some(hold) => {
                 // Its unarmed alert look gives way to the weapon's draw cycle.
-                commands.entity(entity).remove::<crate::creature_stance::CreatureStance>().insert(hold);
+                commands.entity(entity).try_remove::<crate::creature_stance::CreatureStance>().try_insert(hold);
                 stats.creatures_armed += 1;
                 info!("creature weapons: {:08X} ({}) holds {name} {w} ({kind}): put in its holster", rig.reference, rig.skeleton);
             }
@@ -628,6 +629,7 @@ pub(crate) mod tests {
             weapon_test: None, anims: Default::default(), rolls: Default::default(),
             changes: Default::default(), looks: Default::default(), levels: Default::default(), faces: Default::default(), face_bases: Default::default(), creature_models: Default::default(),
             creature_models_stamp: Default::default(),
+            eye_meshes: Default::default(),
             pinned_picks: Default::default(), drawn_picks: Default::default(), picks_epoch: Default::default(),
         }
     }
@@ -865,7 +867,7 @@ pub(crate) mod tests {
         (app, dir)
     }
 
-    fn spawn_fixture(dead: bool) -> (App, Entity, TestFiles) {
+    pub(crate) fn spawn_fixture(dead: bool) -> (App, Entity, TestFiles) {
         spawn_fixture_as(dead, |_| {})
     }
 
@@ -1703,6 +1705,23 @@ pub(crate) mod tests {
         assert_eq!(shape, Transform::IDENTITY);
         let muzzle = *w.query_filtered::<&Transform, With<Muzzle>>().single(w).unwrap();
         assert_eq!(muzzle, Transform::from_translation(Vec3::from(MUZZLE_PLACE)));
+    }
+
+    /// #10440: a creature whose body goes in the frame it is armed in (despawned by a
+    /// system whose commands apply first) is no error: the insert is `try_insert`. A
+    /// plain `insert` fails there, which Bevy's default handler, the tests' one, panics on.
+    #[test]
+    fn a_creature_gone_in_the_frame_it_is_armed_is_no_error() {
+        let (mut app, creature, _, _files) = creature_arm_fixture();
+        // No sync point between the two: both systems' commands apply at the end, the
+        // despawn first, as in a frame where another system takes the body.
+        app.edit_schedule(Update, |s| {
+            s.set_build_settings(bevy::ecs::schedule::ScheduleBuildSettings { auto_insert_apply_deferred: false, ..Default::default() });
+        });
+        app.add_systems(Update, (move |mut commands: Commands| commands.entity(creature).try_despawn()).before(arm_creatures));
+        app.update();
+        assert!(app.world().get_entity(creature).is_err());
+        assert_eq!(app.world().resource::<OutfitStats>().creatures_armed, 1, "armed in that frame, as before");
     }
 
     #[test]

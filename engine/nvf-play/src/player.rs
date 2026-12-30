@@ -439,14 +439,16 @@ pub struct SneakBoundingBox(pub bool);
 
 /// Keep [`PhysState::sneak_bounding_box_fix`] and crouching human companions'
 /// [`crate::phys::NpcBody::sneak_crouch`] aligned with the live [`SneakBoundingBox`]
-/// setting so toggling it from the pause menu takes effect immediately.
+/// setting and any `SetOptionalPatch "bSneakBoundingBoxFix"` script override so toggling
+/// either takes effect immediately.
 pub(crate) fn sync_sneak_bounding_box(
     setting: Option<Res<SneakBoundingBox>>,
-    script: Option<Res<crate::script::ScriptState>>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
     mut phys: Option<ResMut<PhysState>>,
 ) {
     let Some(p) = phys.as_deref_mut() else { return };
-    let enabled = setting.as_deref().is_some_and(|s| s.0);
+    let setting_on = setting.as_deref().is_some_and(|s| s.0);
+    let enabled = crate::script::optional_patch_setting(&mut script, "bSneakBoundingBoxFix", setting_on);
     if p.sneak_bounding_box_fix != enabled {
         p.sneak_bounding_box_fix = enabled;
     }
@@ -517,7 +519,7 @@ impl MoveStep {
     /// Puts this step between [`PlaySet::Input`] and [`PlaySet::Physics`]: done by each
     /// plugin that adds a system to it, so the system keeps that place in apps built
     /// without [`PlayerPlugin`] (tests), which chains the steps.
-    pub(crate) fn configure(self, app: &mut App) {
+    pub fn configure(self, app: &mut App) {
         app.configure_sets(Update, self.after(PlaySet::Input).before(PlaySet::Physics));
     }
 }
@@ -680,8 +682,10 @@ impl Plugin for PlayerPlugin {
         // The detached camera's switch and its 360-degree movement rows (`crate::control`).
         crate::control::add_detached_camera(app);
         crate::control::add_aim_mode(app);
-        // Sprint's Hold or Toggle (Controls › Movement, after its control; #6634).
+        // Sprint's Hold or Toggle (Controls › Movement, after its control; #6634) and
+        // Sprint customization rows (NVF Features › Gameplay, after Sprint).
         crate::sprint::add_sprint_mode(app);
+        crate::sprint::add_sprint_settings(app);
         // The holstered and the aiming camera spots and where they are: each slider greyed
         // while its switch is off (`settings_layout::NEEDS`) [design: owner 2026-12-07 and
         // 2026-12-08, #6536].
@@ -876,16 +880,16 @@ fn grab_cursor(
         Option<Res<crate::dialogue_menu::DialogueMenu>>,
         Option<Res<crate::tweaks::TweakSettings>>,
         Option<Res<crate::vats_mode::VatsMode>>,
-        Option<Res<crate::photo_mode::PhotoMode>>,
+        Option<Res<crate::camera_hooks::PhotoModeState>>,
     ),
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut wanted_before: Local<Option<(bool, bool)>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     pad_pointer: Option<Res<crate::pad::pointer::PadPointer>>,
-    (glance, phase3f, phase3g): (
+    (glance, modals, terminal): (
         Option<Res<crate::pipboy::glance::Glance>>,
-        Option<Res<crate::codemod_p3f::Phase3fBridge>>,
-        Option<Res<crate::codemod_p3g::Phase3gBridge>>,
+        Option<Res<crate::codemod_hooks::CodemodModalHooks>>,
+        crate::terminal::PointerWait,
     ),
     #[cfg(target_os = "ios")] mut ios_capture: ResMut<IosMouseCapture>,
 ) {
@@ -894,8 +898,7 @@ fn grab_cursor(
     // the view does not turn with the mouse then, the walk goes on.
     let glanced = glance.is_some_and(|g| g.open());
     // A modal API 0.3 `ui-menus` panel or the Code Mod DevTools panel unlocks the cursor cleanly.
-    let codemod_modal = phase3f.is_some_and(|b| b.has_modal_open())
-        || phase3g.is_some_and(|b| b.is_devtools_open());
+    let codemod_modal = modals.is_some_and(|b| b.any_open());
     // A script's HUD cursor (ToggleHUDCursor, `crate::script_switches`): the pointer shows
     // over the world, free.
     let hud_cursor = switches.is_some_and(|s| s.hud_cursor) && *state.get() == PlayState::Playing;
@@ -955,6 +958,8 @@ fn grab_cursor(
     let message_box = tweaks.as_ref().is_some_and(|t| t.no_pointer_in_message_box) && panel.is_some_and(|p| p.view.is_some()) && window.focused && !driven;
     let message_box = message_box || (tweaks.as_ref().is_some_and(|t| t.no_pointer_in_dialogue) && talk.is_some_and(|t| t.view.is_some()) && window.focused && !driven);
     let visible = (cfg!(target_os = "android") || (!grab && (wanted || driven || !window.focused || hud_cursor) && !over_lock.is_some_and(|o| o.0))) && !message_box;
+    // Nor is it shown before the view has come to a terminal's own screen.
+    let visible = visible && !(terminal.waits() && window.focused && !driven);
     if !cfg!(target_os = "android") && (cursor.grab_mode != mode || cursor.visible != visible) {
         cursor.grab_mode = mode;
         cursor.visible = visible;
@@ -970,9 +975,8 @@ type MovementContext<'w> = (
 
 type MoveGateContext<'w> = (
     Option<Res<'w, ViewDriven>>,
-    Option<Res<'w, crate::codemod_p2b::CameraLayerState>>,
-    Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
-    Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
+    Option<Res<'w, crate::codemod_hooks::CameraLayerState>>,
+    Option<Res<'w, crate::codemod_hooks::CodemodModalHooks>>,
 );
 
 /// The movement controls: Forward, Back, Slide Left and Right; running unless Run is held
@@ -984,7 +988,7 @@ pub fn read_input(
     mut control: ResMut<PlayerControl>,
     mut intent: ResMut<MoveIntent>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
-    (driven, cam_layers, phase3f, phase3g): MoveGateContext<'_>,
+    (driven, cam_layers, modals): MoveGateContext<'_>,
     (held_sneak, touch_switch, touch_move, tweaks): MovementContext<'_>,
 ) {
     // All early-return paths publish neutral Jump, including a loading/arm cover.
@@ -995,8 +999,7 @@ pub fn read_input(
     }
     if driven.is_some_and(|d| d.0)
         || cam_layers.as_deref().is_some_and(|c| c.locks_player_movement())
-        || phase3f.as_deref().is_some_and(|b| b.has_modal_open())
-        || phase3g.as_deref().is_some_and(|b| b.is_devtools_open())
+        || modals.as_deref().is_some_and(|b| b.any_open())
     {
         // An animation has the view: the player stays where it plays it.
         control.auto_move = false;
@@ -1189,17 +1192,16 @@ impl Default for ReloadPace {
 /// What takes the mouse look away from the player: the free camera, Photo Mode and a live tool.
 type LookHolds<'w> = (
     Option<Res<'w, crate::free_cam::FreeCam>>,
-    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::camera_hooks::PhotoModeState>>,
     Option<Res<'w, crate::live_tool::LiveTool>>,
-    Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
-    Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
+    Option<Res<'w, crate::codemod_hooks::CodemodModalHooks>>,
 );
 /// The seat, landings, code-mod movement hooks and code-mod root motion (Code Mods 0.4).
 type StepHooks<'w> = (
     ResMut<'w, crate::furniture::PlayerSeat>,
     MessageWriter<'w, crate::rumble::Landed>,
-    Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
-    Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
+    Option<ResMut<'w, crate::codemod_hooks::Phase2bEventQueue>>,
+    Option<Res<'w, crate::codemod_hooks::RootMotionOverride>>,
 );
 
 /// The step's blocks, collision switch and inertia, and what VATS holds (#8919).
@@ -1411,7 +1413,7 @@ type LookClocks<'w, 's> = (crate::pad::ActionPads<'w, 's>, Res<'w, Time>, Option
 /// [documented: GECK wiki DisablePlayerControls, LookingFlag], the input's turn still told
 /// to GetCameraMovement ([`LookTurn`], #8451).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn mouse_look(
+pub fn mouse_look(
     motion: Res<AccumulatedMouseMotion>,
     (pads, time, vats, real): LookClocks<'_, '_>,
     state: Res<State<PlayState>>,
@@ -1426,8 +1428,8 @@ pub(crate) fn mouse_look(
     mut player: ResMut<Player>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
     driven: Option<Res<ViewDriven>>,
-    (free_cam, photo, live_tool, phase3f, phase3g): LookHolds<'_>,
-    kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    (free_cam, photo, live_tool, modals): LookHolds<'_>,
+    kill_cam: Option<Res<crate::camera_hooks::KillCamState>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
     (tweaks, mut smooth, without_focus, vanity, mut turned): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>, Option<Res<crate::split_screen::PlayerTwo>>, Option<Res<crate::vanity::Vanity>>, Option<ResMut<LookTurn>>),
@@ -1465,12 +1467,12 @@ pub(crate) fn mouse_look(
         return;
     }
     // The console's free camera takes the mouse (`crate::free_cam`), and so do photo mode
-    // (`crate::photo_mode`) and the weapon wheel while it is open (`crate::weapon_wheel`);
-    // a playing kill camera holds it (`crate::kill_cam`). A script's HUD cursor has the
+    // (`nvf_play_photo::photo_mode`) and the weapon wheel while it is open (`crate::weapon_wheel`);
+    // a playing kill camera holds it (`nvf_play_photo::kill_cam`). A script's HUD cursor has the
     // mouse too (ToggleHUDCursor, `crate::script_switches`), a live tool its panel
     // (`crate::live_tool`; the right stick does not turn the view either), an open
-    // modal `ui-menus` panel (`crate::codemod_p3f`), and the Code Mod DevTools
-    // panel (`crate::codemod_p3g`).
+    // modal `ui-menus` panel (`crate::codemod_hooks::CodemodModalHooks`), and the Code Mod DevTools
+    // panel (`crate::codemod_hooks::CodemodModalHooks`).
     if driven.is_some_and(|d| d.0)
         || free_cam.is_some_and(|f| f.on)
         || photo.is_some_and(|p| p.on)
@@ -1478,8 +1480,7 @@ pub(crate) fn mouse_look(
         || control.wheel
         || kill_cam.is_some_and(|k| k.active())
         || switches.as_deref().is_some_and(|s| s.hud_cursor)
-        || phase3f.as_deref().is_some_and(|b| b.has_modal_open())
-        || phase3g.as_deref().is_some_and(|b| b.is_devtools_open())
+        || modals.as_deref().is_some_and(|b| b.any_open())
     {
         return;
     }
@@ -1622,7 +1623,7 @@ pub(crate) fn mouse_look(
 /// the window backend applies capture asynchronously [design, #2254; grab_cursor and
 /// Bevy bevy_winit::system::changed_cursor_options]. This is a guard, not a measured artifact.
 #[derive(Default)]
-pub(crate) struct DialogueMouseGuard {
+pub struct DialogueMouseGuard {
     active: bool,
     settling: u8,
 }
@@ -2099,11 +2100,11 @@ fn move_player_with_tracking(
     world: &mut fnv_phys::PhysWorld,
     character: &mut fnv_phys::Character,
     input: CharacterInput,
-    hooks: Option<&crate::codemod_p2b::Phase2bEventQueue>,
+    hooks: Option<&crate::codemod_hooks::Phase2bEventQueue>,
 ) -> fnv_phys::CharacterStep {
     let wants = hooks.is_some_and(|q| {
-        q.wants(crate::codemod_p2b::Phase2bHook::MovementTick)
-            || q.wants(crate::codemod_p2b::Phase2bHook::Footstep)
+        q.wants(crate::codemod_hooks::Phase2bHook::MovementTick)
+            || q.wants(crate::codemod_hooks::Phase2bHook::Footstep)
     });
     character.set_track_ground_info(wants);
     world.move_character(character, input)
@@ -2566,6 +2567,9 @@ fn step(
             b.steps_pushing[2] += u64::from(pushed != [0.0, 0.0]);
             b.pushes.extend(pushes);
             block_go = [block_go[0] + pushed[0] / dt, block_go[1] + pushed[1] / dt];
+            // Code mods' walls stop the player only (#8670): listed after the actors'
+            // clip, gone again with the truncate below.
+            all.extend(b.player_walls.iter().copied());
             let (asked, before) = (block_go, b.pushes.len());
             let clipped = clip(PLAYER, block_go, c.feet, c.params.radius, c.params.height, dt, &mut all, &mut b.pushes);
             b.steps_blocked += u64::from(clipped != asked);
@@ -2728,7 +2732,7 @@ fn move_npcs(
     walking: Vec<([f32; 2], [Option<f32>; 2])>,
     mut falls: Option<&mut crate::falls::Falls>,
     fell: &mut MessageWriter<crate::falls::Fell>,
-    mut p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+    mut p2b_hooks: Option<&mut crate::codemod_hooks::Phase2bEventQueue>,
     dt: f32,
     jump_events: &mut jump_event::JumpEvents,
 ) {
@@ -2848,18 +2852,18 @@ fn step_npcs_alone(
 }
 
 fn record_p2b_step(
-    p2b: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+    p2b: Option<&mut crate::codemod_hooks::Phase2bEventQueue>,
     actor: FormId,
     dt: f32,
     c: &fnv_phys::Character,
     step: &fnv_phys::CharacterStep,
 ) {
     let Some(q) = p2b else { return };
-    if step.jump_started && q.wants(crate::codemod_p2b::Phase2bHook::Jump) {
-        q.push(crate::codemod_p2b::Phase2bEvent::Jump { actor, feet: step.feet });
+    if step.jump_started && q.wants(crate::codemod_hooks::Phase2bHook::Jump) {
+        q.push(crate::codemod_hooks::Phase2bEvent::Jump { actor, feet: step.feet });
     }
-    if q.wants(crate::codemod_p2b::Phase2bHook::MovementTick) {
-        q.push(crate::codemod_p2b::Phase2bEvent::MovementTick {
+    if q.wants(crate::codemod_hooks::Phase2bHook::MovementTick) {
+        q.push(crate::codemod_hooks::Phase2bEvent::MovementTick {
             actor,
             dt,
             feet: step.feet,
@@ -2985,6 +2989,32 @@ fn log_status(time: Res<Time>, phys: Res<PhysState>, player: Res<Player>, mut st
 mod tests {
     use super::*;
 
+    /// The pointer of a terminal used on its own screen shows once the view is there; the
+    /// monitor's shows at once, and an unfocused window leaves the desktop's alone.
+    #[test]
+    fn a_terminals_pointer_shows_once_the_view_is_at_its_screen() {
+        use crate::terminal::{Page, Session, TerminalScreen, WorldScreen, WorldScreenState};
+        use fnv_sim::FormId;
+        let mut app = App::new();
+        app.insert_resource(State::new(PlayState::Menu)).insert_resource(crate::script_draw::tests::play_over(&[])).add_systems(Update, grab_cursor);
+        let id = app.world_mut().spawn((PrimaryWindow, Window { focused: true, ..default() }, CursorOptions::default())).id();
+        let mut shown = |open: bool, screen: WorldScreen, focused: bool| {
+            let page = Page::LockedOut(Default::default());
+            app.insert_resource(TerminalScreen(open.then_some(Session { reference: FormId(1), base: FormId(2), page }))).insert_resource(screen);
+            app.world_mut().get_mut::<Window>(id).unwrap().focused = focused;
+            app.update();
+            app.world().get::<CursorOptions>(id).unwrap().visible
+        };
+        let real = |state, there| WorldScreen { enabled: true, state, there };
+        assert!(!shown(true, real(WorldScreenState::Undecided, false), true), "just opened");
+        assert!(!shown(true, real(WorldScreenState::On, false), true), "on the way");
+        assert!(shown(true, real(WorldScreenState::On, true), true), "there");
+        assert!(shown(true, real(WorldScreenState::On, false), false), "another window has the focus");
+        assert!(shown(true, real(WorldScreenState::Off, false), true), "the monitor");
+        assert!(shown(false, real(WorldScreenState::Undecided, false), true), "another menu");
+        assert!(shown(true, WorldScreen::default(), true), "the setting is off");
+    }
+
     /// The swim jump reads the load order's `fJumpSwimmingMult`, a run-time change before
     /// the plugins' value, and the built-in 2 without either (#7377 gap 5); the sync puts
     /// it on the player's character.
@@ -3017,7 +3047,7 @@ mod tests {
 
     #[test]
     fn player_ground_tracking_follows_live_subscriptions_on_move() {
-        use crate::codemod_p2b::{Phase2bEventQueue, Phase2bHook};
+        use crate::codemod_hooks::{Phase2bEventQueue, Phase2bHook};
         let mut world = fnv_phys::PhysWorld::new(fnv_phys::PhysParams::default());
         let mut player = world.add_character(0, fnv_phys::CharacterParams::default(), [0.0, 0.0, 1.0]);
         let mut hooks = Phase2bEventQueue::default();

@@ -1,8 +1,8 @@
 [[scenario]]
 name = "native-crash-in-page"
-source = "#9936, docs/design/player-reports.md section 3.2: a crash because a page of a file could not be read back from the disk (0xC0000006) is named in the run log, and no other program is blamed (engine/nvforever/src/crash.rs)"
+source = "#9936, docs/design/player-reports.md section 3.2: a crash because a page of a file could not be read back from the disk (0xC0000006) is named in the run log, and no other program is blamed (engine/nvf-platform/src/crash.rs)"
 areas = ["crash"]
-paths = ["engine/nvforever/src/native_crash.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/exit_watch.rs"]
+paths = ["engine/nvf-platform/src/native_crash.rs", "engine/nvf-platform/src/crash.rs", "engine/nvforever/src/exit_watch.rs"]
 # Windows only: the exception is Windows'.
 requires = ["WINDIR"]
 # A thread of its own raises the exception 5 s after the first frame; no file is involved.

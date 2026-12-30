@@ -22,7 +22,8 @@ pub struct WeaponModelsPlugin;
 
 impl Plugin for WeaponModelsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, sync_weapon_models.after(nvf_play::PlaySet::Activation));
+        // The weapon types and grips first: they give a copy of a weapon its record.
+        app.add_systems(Update, (crate::weapon_anims::sync_weapon_anims, sync_weapon_models).chain().after(nvf_play::PlaySet::Activation));
     }
 }
 
@@ -139,4 +140,4 @@ fn sync_weapon_models(script: Option<Res<ScriptState>>, actor_world: Option<ResM
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

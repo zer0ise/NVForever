@@ -142,6 +142,28 @@ fn an_unmaterialized_nonempty_original_clone_is_not_mistaken_for_an_empty_list()
 }
 
 #[test]
+fn an_untouched_populated_clone_matches_its_copied_member_only() {
+    let f = fixture(); let mut game = game(&f);
+    neighbor(&mut game);
+    register(&mut game, "selected", "let rFilter := TempCloneForm OwnedPopulatedList 0");
+    assert_eq!(fire(&mut game, ACTOR_A), 2);
+    assert_eq!(fire(&mut game, ACTOR_B), 1);
+    assert_eq!((calls(&game, "selected"), calls(&game, "neighbor")), (1.0, 2.0));
+    assert_clean(&game);
+}
+
+#[test]
+fn an_untouched_empty_clone_matches_every_actor_as_a_wildcard() {
+    let f = fixture(); let mut game = game(&f);
+    neighbor(&mut game);
+    register(&mut game, "selected", "let rFilter := TempCloneForm OwnedEmptyList 0");
+    assert_eq!(fire(&mut game, ACTOR_A), 2);
+    assert_eq!(fire(&mut game, ACTOR_B), 2);
+    assert_eq!((calls(&game, "selected"), calls(&game, "neighbor")), (2.0, 2.0));
+    assert_clean(&game);
+}
+
+#[test]
 fn a_cleared_wrong_type_clone_is_not_a_form_list_wildcard_and_neighbors_still_run() {
     let f = fixture(); let mut game = game(&f);
     neighbor(&mut game);

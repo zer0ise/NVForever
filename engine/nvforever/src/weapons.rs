@@ -309,7 +309,7 @@ fn holstered_off(clip: &nvf_assets::anim_play::Clip) -> Vec<String> {
 
 /// `clip` with only the track of the `Weapon` node (index `weapon_node`).
 pub fn weapon_track_only(clip: &BoundClip, weapon_node: usize) -> BoundClip {
-    BoundClip { clip: clip.clip.clone(), tracks: clip.tracks.iter().filter(|(i, ..)| *i == weapon_node).cloned().collect(), root: None, root_track: None, carried: None, hold_xy: None, unbound: Default::default() }
+    BoundClip { clip: clip.clip.clone(), tracks: clip.tracks.iter().filter(|(i, ..)| *i == weapon_node).cloned().collect(), root: None, root_track: None, carried: None, hold_xy: None, drifts: None, unbound: Default::default() }
 }
 
 /// Where `clip` leaves node `node` at its end (`bind` fills what the track leaves out);
@@ -352,6 +352,9 @@ pub struct WeaponHold {
     pub anim: WeaponAnim,
     /// Whether the weapon should be drawn.
     pub drawn: bool,
+    /// How many times its own speed a script plays the draw or holster clip
+    /// (`clip_edits.rs`); 1 without.
+    pub script_rate: f32,
     /// Keep the pose (`--actor-pose-time`).
     pub hold: bool,
     /// The node the `Weapon` node hangs from now.
@@ -386,7 +389,7 @@ pub struct WeaponHold {
 
 impl WeaponHold {
     pub fn new(stance: Arc<Stance>, drawn: bool, skel_parent: usize) -> WeaponHold {
-        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, hold: false, parent: skel_parent, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, prev_stance: None, logged: Vec::new(), body: false }
+        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, script_rate: 1.0, hold: false, parent: skel_parent, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, prev_stance: None, logged: Vec::new(), body: false }
     }
 
     /// Crouch with the weapon or stand up with it (the actor's locomotion sneaking,
@@ -487,6 +490,9 @@ impl WeaponHold {
             self.drawn = (*t / period.max(0.1)).floor() as i64 % 2 == 1;
         }
         let stage = self.anim.stage;
+        if matches!(stage, fnv_actor::weapon::Stage::Equipping | fnv_actor::weapon::Stage::Unequipping) {
+            self.anim.time += dt * (self.script_rate - 1.0);
+        }
         self.anim.step(self.drawn, dt, self.stance.facts_for(self.crouched));
         // A new stage: the clip fading out is of the posture the actor has now.
         if self.anim.stage != stage {
@@ -577,7 +583,7 @@ pub struct Muzzle {
 pub fn spawn_muzzle(commands: &mut Commands, actor: &SpawnedActor, weapon_node: usize, part: &PreparedPart, reference: u32) -> Option<Entity> {
     let at = part.muzzle?;
     let e = commands.spawn((Name::new("Muzzle"), Muzzle { reference }, Transform::from_matrix(Mat4::from(at)), Visibility::Inherited)).id();
-    commands.entity(actor.nodes[weapon_node]).add_child(e);
+    attach(commands, actor.nodes[weapon_node], e);
     Some(e)
 }
 
@@ -673,7 +679,7 @@ pub fn spawn_model(
         if let Some(n) = &s.name {
             commands.entity(e).insert((nvf_assets::actor::ShapeName(n.to_ascii_lowercase()), s.stored_look()));
         }
-        commands.entity(actor.nodes[bone.unwrap_or(weapon_node)]).add_child(e);
+        let node = actor.nodes[bone.unwrap_or(weapon_node)];
         if bone.is_some() {
             commands.entity(e).insert(OnBack);
             out.back.push(e);
@@ -691,9 +697,25 @@ pub fn spawn_model(
         if let Some(drawn) = bone.is_none().then(|| drawn_place(held, s)).flatten() {
             out.posed.push((e, tr, Transform::from_matrix(Mat4::from(drawn))));
         }
+        // Last, after the shape's own components: with the body gone it goes too.
+        attach(commands, node, e);
         out.all.push(e);
     }
     out
+}
+
+/// `child` under `parent` when the command applies. A body can go in the frame it is armed
+/// in (an actor's body despawned by a system whose commands apply first, #10440): then
+/// `child` goes too, and nothing is reported, as there is nothing wrong with the child.
+/// A plain `add_child` failed there, after the `CreatureArms` insert it came with.
+pub fn attach(commands: &mut Commands, parent: Entity, child: Entity) {
+    commands.queue(move |world: &mut World| {
+        if let Ok(mut p) = world.get_entity_mut(parent) {
+            p.add_child(child);
+        } else {
+            let _ = world.try_despawn(child);
+        }
+    });
 }
 
 /// Shape `s`'s place below the model's root with the weapon in the hand: each part above
@@ -1091,7 +1113,7 @@ pub(crate) mod tests {
         let clip = |stop: f32| {
             let mut c = nvf_assets::anim_play::Clip::from_controllers(Vec::new(), Vec::new(), Vec::new());
             c.stop = stop;
-            Arc::new(BoundClip { clip: Arc::new(c), tracks: Vec::new(), root: None, root_track: None, carried: None, hold_xy: None, unbound: Default::default() })
+            Arc::new(BoundClip { clip: Arc::new(c), tracks: Vec::new(), root: None, root_track: None, carried: None, hold_xy: None, drifts: None, unbound: Default::default() })
         };
         // As `1hp*.kf` and `sneak1hp*.kf`: crouched forms of the equip, aim and unequip
         // clips, none of the holster clip (actors.md §9.4).
@@ -1311,7 +1333,7 @@ pub(crate) mod tests {
             if !keys.is_empty() {
                 c.visibility.push(("##FlamerGun".into(), 0, BoolTrack { value: None, keys }));
             }
-            Arc::new(BoundClip { clip: Arc::new(c), tracks: Vec::new(), root: None, root_track: None, carried: None, hold_xy: None, unbound: Default::default() })
+            Arc::new(BoundClip { clip: Arc::new(c), tracks: Vec::new(), root: None, root_track: None, carried: None, hold_xy: None, drifts: None, unbound: Default::default() })
         };
         let mut st = Arc::try_unwrap(stance()).ok().expect("one owner");
         st.clips.insert(EquipClip::Holster, clip(0.1, vec![(0.0, false)]));

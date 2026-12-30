@@ -22,7 +22,7 @@ use nvf_assets::{
     actor::{LiveSkeleton, PartUse, SpawnedActor},
     bone_overrides::{BoneOverridePlugin, BoneOverrideSystems, BoneOverrides},
 };
-use nvf_play::codemods::host_api::{
+use nvf_codemods::codemods::host_api::{
     BoneRotation, BoneTransform, ErrorCode, GuestError, Host, NifDataHost, RaycastHit,
     VisualBonesHost, VisualSkeletonView, VisualVec3, WorldQueryHost,
 };
@@ -49,7 +49,7 @@ impl VisualRuntime {
     }
 }
 
-pub(crate) fn install(app: &mut App, launch: &mut nvf_play::codemods::Launch) {
+pub(crate) fn install(app: &mut App, launch: &mut nvf_codemods::codemods::Launch) {
     let Some((ordered_ids, budget)) = launch.visual_plan() else {
         return;
     };
@@ -120,7 +120,7 @@ fn prepare_frame(
     poses: (ResMut<BoneOverrides>, ResMut<BaseGlobals>),
 ) {
     let (mut overrides, mut globals) = poses;
-    let host = script.as_deref().and_then(nvf_play::codemods::visual_host);
+    let host = script.as_deref().and_then(nvf_codemods::codemods::visual_host);
 
     runtime.host = host.filter(|host| {
         let host = host.lock().unwrap();

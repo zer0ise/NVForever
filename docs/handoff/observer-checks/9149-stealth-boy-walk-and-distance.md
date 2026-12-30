@@ -3,15 +3,17 @@
 Priority: P3
 Needs: a save outdoors in daylight with one hostile NPC and nobody else about (one Powder
 Ganger, as in the captures of 2026-12-24), a Stealth Boy, a gun, unattended
-Spec: #9149, #9881, [actor-behaviour.md](../../spec-notes/actor-behaviour.md) §2.3
+Spec: #9149, #9881, #10085, [actor-behaviour.md](../../spec-notes/actor-behaviour.md) §2.3
 
-Known [observed: the captures of 2026-12-24, one hostile]: running, standing still, sneaking,
-a shot past the hostile and a Stealth Boy put on in a fight; no fight began in any of them.
-The table: [detection.md](../../design/detection.md) §9. The trials meant as
-a walk moved at the running speed.
+Known [observed, #10085]: a real enemy fights a cloaked player who stands within 1,000 units, and
+one put on in a fight does not end it. The captures of 2026-12-24 (one hostile, its standing to
+the player not recorded) saw no fight with one running, standing still, sneaking or shooting past
+it. The trials meant as a walk moved at the running speed. The tables:
+[detection.md](../../design/detection.md) §9.
 
-Ours [design, `Game::fights_cloaked`, `Game::knows_of`]: steps alone start nothing at any
-speed; a shot has the hostile search; a hit or a comrade's call has it fight [hypothesis].
+Ours [design, `fnv_game::awareness`, `cloaked_in_the_open`]: noticed in plain view and not
+sneaking, it is fought at any speed. **Record first that the hostile is the player's enemy**
+(`GetShouldAttack player`).
 
 In the original, reading GetDetected, GetDetectionValue, IsInCombat, GetCombatTarget and
 GetPCDetectionState four times a second, not sneaking, the Stealth Boy put on out of the

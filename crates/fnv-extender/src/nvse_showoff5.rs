@@ -224,20 +224,24 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // `[numPerks] [title]`: the menu on its perks page alone, no level gained; the
         // level's perks by default (1 at a perk level, else 0, which only browses); 0 when
         // no perk is left to take [documented: ShowPerkMenu]. Allowed when no menu is open
-        // or when SkillMenu / LevelUpMenu (`menus::LEVEL_UP`) is already open [observed:
-        // so_36_show_perk_menu_while_open: 1,1,1]; refused while any other menu is open so
-        // `Game::open_menu` does not overwrite another menu without firing its close event
-        // [hypothesis: other menus unprobed; design: preserve open-menu lifecycle]. Same-frame
-        // GetLevelUpMenuPoints 1 0 reads 0 [observed: so_26_levelup_perk_menu_points:
-        // 1,0,0,1,-1].
+        // or when a script-opened SkillMenu / PerkMenu (`menus::LEVEL_UP` with
+        // `script_opened`) is already open [observed: so_36_show_perk_menu_while_open:
+        // 1,1,1]; refused while a real player level-up or any other menu is open so a
+        // script cannot overwrite an active real level-up or another menu without firing
+        // its close event [hypothesis: other menus unprobed; design: protect real player
+        // level-ups and preserve open-menu lifecycle]. Same-frame GetLevelUpMenuPoints 1 0
+        // reads 0 [observed: so_26_levelup_perk_menu_points: 1,0,0,1,-1].
         "showperkmenu" => {
             let level = g.player_level() as i32;
             let sheet = fnv_game::levelup::PerkSheet::of_player(g, level);
-            if !sheet.available.contains(&true) || g.menu.is_some_and(|m| m != fnv_game::game::menus::LEVEL_UP) {
+            if !sheet.available.contains(&true)
+                || g.menu.is_some_and(|m| m != fnv_game::game::menus::LEVEL_UP || !g.showoff.b5.levelup.script_opened)
+            {
                 return Some(Ok(zero));
             }
             let n = num(args, 0, -1.0) as i32;
             let count = if n > -1 { n } else { i32::from(fnv_game::levelup::perk_due(g, level)) * fnv_game::levelup::PERKS_PER_LEVEL as i32 };
+            g.showoff.b5.levelup.script_opened = true;
             g.showoff.b5.levelup.open_as = Some(LevelUpOpen { perks_only: true, count: Some(count), title: text(args, 1) });
             g.showoff.b5.levelup.page = Some(1);
             g.showoff.b5.levelup.points = [0, 0, 0, 0];
@@ -246,17 +250,27 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // `[numSkills] [showDespiteNoPoints] [title]`: the skills page as the last page;
         // the level's points by default; with no points and showDespiteNoPoints 0 it does
-        // not open (0) [documented: ShowSkillMenu, alias ShowSkillsMenu].
+        // not open (0, closing an open script-opened LevelUpMenu); calling while a
+        // script-opened LevelUpMenu is already open updates points and returns 1, while a
+        // real player level-up or any other open menu refuses with 0 without mutating
+        // `open_as` or closing the menu [documented: ShowSkillMenu, alias ShowSkillsMenu;
+        // observed: `fix_so_01_showskillmenu`:
+        // `z0=0(m=0)|open=1(m=1027,p=0)|b3=1(m=1027,p=3)|b0=0(m=0,p=-1)|aft=0`;
+        // design: guard real player level-ups via `script_opened`].
         "showskillmenu" | "showskillsmenu" => {
-            if g.menu.is_some() {
+            if g.menu.is_some_and(|m| m != fnv_game::game::menus::LEVEL_UP || !g.showoff.b5.levelup.script_opened) {
                 return Some(Ok(zero));
             }
             let level = g.player_level() as i32;
             let n = num(args, 0, -1.0) as i32;
             let points = if n > -1 { n } else { fnv_game::levelup::points_for(g, level) };
             if points <= 0 && num(args, 1, 1.0) == 0.0 {
+                if g.menu == Some(fnv_game::game::menus::LEVEL_UP) {
+                    g.close_menu();
+                }
                 return Some(Ok(zero));
             }
+            g.showoff.b5.levelup.script_opened = true;
             g.showoff.b5.levelup.open_as = Some(LevelUpOpen { perks_only: false, count: Some(points), title: text(args, 2) });
             // The page and the points read at once, in the same script [observed 2026-11-08:
             // showoff5.levelup.skillmenu, ShowSkillMenu 3 then page 0, points 3, allotted 0,

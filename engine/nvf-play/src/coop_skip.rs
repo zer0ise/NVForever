@@ -642,7 +642,7 @@ fn draw(mut commands: Commands, skip: Res<CoopSkip>, tables: Res<Tables>, script
                 Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() },
                 Text::new(text),
                 TextFont { font_size: FontSize::Px(16.0), ..default() },
-                TextColor(crate::match_lobby::hud_text_colour()),
+                TextColor(crate::interface::amber(255.0)),
                 // Over the films (250) and the loading screens.
                 GlobalZIndex(260),
                 Name::new("co-op skip line"),

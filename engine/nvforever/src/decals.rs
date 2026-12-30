@@ -58,8 +58,10 @@
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::math::{Affine2, Affine3A};
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::pbr::decal::{ForwardDecal, ForwardDecalMaterial, ForwardDecalMaterialExt};
 use bevy::prelude::*;
+use fnv_combat::fx::{DecalData, TextureSet};
 use fnv_combat::rng::SplitMix;
 use fnv_sim::FormId;
 use nvf_assets::model::ModelCtx;
@@ -581,49 +583,17 @@ fn place(
             (None, None) => None,
         };
         let Some(diffuse) = set.diffuse.as_deref() else { continue };
-        let a = &mut models;
-        let Some(base) = a.textures.get(&texture_path(diffuse), true, &a.data, &mut a.images, a.formats.as_deref()) else {
+        let uv = quarter((st.rng.next_f32() * 4.0) as u32);
+        // A placed pool can have a thin physics volume above its bed. Its visible surface
+        // still refracts marks deeper than the volume [design].
+        let under_water = hit.actor.is_none() && phys.as_ref().and_then(|p| p.world.water_surface_at(point.x, point.y)).is_some_and(|height| point.z < height);
+        let Some(material) = mark_material(&mut models, set, data, hit.actor.is_some(), uv, under_water) else {
             if st.reported.insert(hit.impact) {
                 warn!("decals: {}: texture {diffuse} not found", impact.edid.as_deref().unwrap_or("?"));
             }
             continue;
         };
-        let normal = set.normal.as_deref().and_then(|n| a.textures.normal(&texture_path(n), &a.data, &mut a.images, a.formats.as_deref()));
-        let (normal, unmasked) = normal.map_or((None, false), |(h, no_alpha)| (Some(h), no_alpha));
-        // Specular as a NIF shape's: masked by the normal map's alpha unless it has none
-        // (nvf_assets::nif_spawn::specular); none with "No Specular Map".
-        let (reflectance, masked) = match (&normal, set.no_specular) {
-            (Some(_), false) if unmasked => (nvf_assets::nif_spawn::UNMASKED_SPECULAR, false),
-            (Some(_), false) => (2.0, true),
-            _ => (0.0, false),
-        };
-        let (reflectance, masked) = if grey_blood(diffuse, hit.actor.is_none()).is_some() && reflectance > 0.0 { (WORLD_BLOOD_REFLECTANCE, false) } else { (reflectance, masked) };
-        let material = materials.add(ForwardDecalMaterial {
-            base: StandardMaterial {
-                base_color: decal_tint(data.color, diffuse, hit.actor.is_none()),
-                base_color_texture: Some(base),
-                specular_texture: normal.clone().filter(|_| masked),
-                normal_map_texture: normal,
-                // As the NIF shapes' normal maps (nif_spawn::shape_material).
-                flip_normal_map_y: true,
-                perceptual_roughness: nvf_assets::nif_spawn::gloss_roughness(data.shininess),
-                metallic: 0.0,
-                reflectance,
-                uv_transform: quarter((st.rng.next_f32() * 4.0) as u32),
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            },
-            extension: ForwardDecalMaterialExt {
-                depth_fade_factor: if hit.actor.is_some() { data.depth.clamp(1.0, ACTOR_DEPTH) } else { data.depth.max(MIN_DEPTH) },
-                front_fade_factor: front_fade(hit.actor.is_some()),
-                // A body's marks are thin already and bend round a limb (module notes).
-                facing_limit: hit.actor.is_none(),
-                // A placed pool can have a thin physics volume above its bed. Its
-                // visible surface still refracts marks deeper than the volume [design].
-                before_transmission: hit.actor.is_none()
-                    && phys.as_ref().and_then(|p| p.world.water_surface_at(point.x, point.y)).is_some_and(|height| point.z < height),
-            },
-        });
+        let material = materials.add(material);
         let side = data.side(st.rng.next_f32());
         let side = if hit.actor.is_some() { side.min(ACTOR_MAX_SIDE) } else { side };
         let normal_dir = normal_game.normalize_or(Vec3::Z);
@@ -733,6 +703,54 @@ fn place(
         }
         st.peak = st.peak.max(st.live.len());
     }
+}
+
+/// The material of the mark `set` leaves; `None`: its base texture is not there. `uv`: the
+/// quarter of the texture it shows.
+fn mark_material(a: &mut ModelCtx, set: &TextureSet, data: DecalData, on_actor: bool, uv: Affine2, under_water: bool) -> Option<ForwardDecalMaterial<StandardMaterial>> {
+    let diffuse = set.diffuse.as_deref()?;
+    let base = a.textures.get(&texture_path(diffuse), true, &a.data, &mut a.images, a.formats.as_deref())?;
+    let normal = set.normal.as_deref().and_then(|n| a.textures.normal(&texture_path(n), &a.data, &mut a.images, a.formats.as_deref()));
+    let (normal, unmasked) = normal.map_or((None, false), |(h, no_alpha)| (Some(h), no_alpha));
+    // Specular as a NIF shape's: masked by the normal map's alpha unless it has none
+    // (nvf_assets::nif_spawn::specular); none with "No Specular Map".
+    let (reflectance, masked) = match (&normal, set.no_specular) {
+        (Some(_), false) if unmasked => (nvf_assets::nif_spawn::UNMASKED_SPECULAR, false),
+        (Some(_), false) => (2.0, true),
+        _ => (0.0, false),
+    };
+    let (reflectance, masked) = if grey_blood(diffuse, !on_actor).is_some() && reflectance > 0.0 { (WORLD_BLOOD_REFLECTANCE, false) } else { (reflectance, masked) };
+    Some(ForwardDecalMaterial {
+        base: StandardMaterial {
+            base_color: decal_tint(data.color, diffuse, !on_actor),
+            base_color_texture: Some(base),
+            specular_texture: normal.clone().filter(|_| masked),
+            normal_map_texture: normal,
+            // As the NIF shapes' normal maps (nif_spawn::shape_material).
+            flip_normal_map_y: true,
+            perceptual_roughness: nvf_assets::nif_spawn::gloss_roughness(data.shininess),
+            metallic: 0.0,
+            reflectance,
+            uv_transform: uv,
+            alpha_mode: AlphaMode::Blend,
+            ..default()
+        },
+        extension: ForwardDecalMaterialExt {
+            depth_fade_factor: if on_actor { data.depth.clamp(1.0, ACTOR_DEPTH) } else { data.depth.max(MIN_DEPTH) },
+            front_fade_factor: front_fade(on_actor),
+            // A body's marks are thin already and bend round a limb (module notes).
+            facing_limit: !on_actor,
+            before_transmission: under_water,
+        },
+    })
+}
+
+/// The mark `set` leaves on the world, put at `place` under `parent` for its textures and
+/// its pipeline to be ready before the first real one (`shot_fx`, "Ready before the first
+/// shot"); whoever asks takes it away again.
+pub fn unseen_mark(commands: &mut Commands, models: &mut ModelCtx, materials: &mut Assets<ForwardDecalMaterial<StandardMaterial>>, (set, data): (&TextureSet, DecalData), parent: Entity, place: Transform) -> Option<Entity> {
+    let material = materials.add(mark_material(models, set, data, false, quarter(0), false)?);
+    Some(commands.spawn((ForwardDecal, MeshMaterial3d(material), place, Visibility::default(), RenderLayers::layer(DECAL_LAYER), NoFrustumCulling, ChildOf(parent))).id())
 }
 
 /// Age the fading decals: fade them out over their last [`DECAL_FADE`] seconds, then remove

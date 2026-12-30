@@ -352,7 +352,8 @@ pub struct Applied {
     /// The same item's effect was active: this use lengthened it.
     pub extended: bool,
     /// Its conditions failed: it is listed inactive and changes nothing until they pass
-    /// (`Game::apply_magic_item_with`).
+    /// (`Game::apply_magic_item_with`). An extended effect that still waits for them is
+    /// inactive too.
     pub inactive: bool,
 }
 

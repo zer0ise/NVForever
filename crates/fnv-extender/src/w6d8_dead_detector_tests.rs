@@ -65,3 +65,16 @@ fn dead_detector_returns_zero_detection_level_and_no_detected_actors() {
     assert_eq!(q(&mut g, "SetFunctionValue (ScoutRef.GetDetectionValue Player)"), XVal::Num(-100.0));
     assert_eq!(q(&mut g, "SetFunctionValue (ar_Size (ScoutRef.GetDetectedActors))"), XVal::Num(-1.0));
 }
+
+#[test]
+fn the_detection_value_drops_its_fraction_towards_zero() {
+    // [observed: #9907]
+    let (data, forms, refs) = game_fixture();
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = Game::new(&data, world, GameConfig { strict: true, ..GameConfig::default() });
+    for (value, read) in [(12.75, 12.0), (12.25, 12.0), (-12.75, -12.0), (-12.25, -12.0), (0.75, 0.0), (-0.75, 0.0), (-7.0, -7.0)] {
+        let measured = Detection { value, ..Default::default() };
+        g.detection.pairs.insert((FormId(NPC_REF), FormId::PLAYER_REF), (measured, 0.0));
+        assert_eq!(q(&mut g, "SetFunctionValue (ScoutRef.GetDetectionValue Player)"), XVal::Num(read), "{value}");
+    }
+}

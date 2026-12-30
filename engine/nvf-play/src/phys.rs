@@ -224,7 +224,7 @@ pub struct PhysState {
     under_landscape: HashSet<u32>,
     pub stats: PhysStats,
     /// Feet before the last fixed step (the camera interpolates from it).
-    pub(crate) prev_feet: [f32; 3],
+    pub prev_feet: [f32; 3],
     /// The worldspace's persistent references by the grid square they stand in (shared
     /// with a staged place's state in the same worldspace, [`PhysState::staged_like`]).
     persistent_by_grid: Arc<HashMap<(i32, i32), Vec<u32>>>,
@@ -1523,8 +1523,8 @@ impl PhysState {
         game: &mut fnv_game::Game<'_>,
         target_ref: fnv_sim::FormId,
         enabled: bool,
-    ) -> Result<bool, crate::codemod_p2b::RagdollError> {
-        crate::codemod_p2b::set_ragdoll(sim, self, game, target_ref, enabled)
+    ) -> Result<bool, crate::codemod_hooks::RagdollError> {
+        crate::codemod_hooks::set_ragdoll(sim, self, game, target_ref, enabled)
     }
 
     /// Sweep a vertical capsule from feet `from` to feet `to` with optional excluded actor/ref.
@@ -2110,9 +2110,29 @@ impl PhysState {
 
     /// Bring a reference's collision in line with the simulation: removed when it is no
     /// longer present, added back when it is present again and its cell is loaded.
+    ///
+    /// Loose things asleep on a reference that was disabled stay where they are
+    /// [observed: job p66a_support_disabled_9337]; on one taken or deleted they fall, as
+    /// on one destroyed ([`Self::sync_ref_broken`]): neither was measured (physics.md
+    /// §4.3.1).
     pub fn sync_ref(&mut self, ctx: &LoadCtx, form_id: u32) {
+        self.sync_ref_broken(ctx, form_id, false);
+    }
+
+    /// Take reference `form_id`'s collision out: `disabled`, what lies asleep on it stays.
+    fn take_out(&mut self, form_id: u32, disabled: bool) -> bool {
+        if disabled {
+            self.world.remove_ref_leaving_rest(form_id)
+        } else {
+            self.world.remove_ref(form_id)
+        }
+    }
+
+    /// [`Self::sync_ref`], told whether damage destroyed the reference
+    /// (`fnv_game::Game::disabled_by_damage`): a stage's Disable is no script's.
+    pub fn sync_ref_broken(&mut self, ctx: &LoadCtx, form_id: u32, broken: bool) {
         if FormId(form_id).is_dynamic() {
-            self.sync_created(ctx, form_id);
+            self.sync_created(ctx, form_id, broken);
             return;
         }
         if !ctx.sim.present(form_id) {
@@ -2120,8 +2140,9 @@ impl PhysState {
             self.doors.remove(&form_id);
             self.animated.remove(&form_id);
             self.drawn.remove(&form_id);
-            if self.world.remove_ref(form_id) {
-                debug!("collision of {form_id:08X} removed");
+            let disabled = !broken && ctx.sim.world.is_enabled(FormId(form_id)).is_ok_and(|on| !on);
+            if self.take_out(form_id, disabled) {
+                debug!("collision of {form_id:08X} removed{}", if disabled { ": disabled, what rests on it stays" } else { "" });
             }
         } else if self.ref_cell.contains_key(&form_id) && ctx.sim.script_scale(form_id).is_some() {
             // A script set its scale (SetScale): built again at that scale.
@@ -2348,12 +2369,13 @@ impl PhysState {
     /// A created reference (dropped item): collision while it is present and the physics
     /// cell containing it is loaded, none otherwise; tracked in that cell so it unloads
     /// with it.
-    fn sync_created(&mut self, ctx: &LoadCtx, id: u32) {
+    fn sync_created(&mut self, ctx: &LoadCtx, id: u32, broken: bool) {
         let s = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s));
         let cell = s.and_then(|s| dropped::phys_cell(ctx.d.index, self.worldspace, self.space, s)).filter(|c| self.cells.contains_key(c));
         match cell {
             None => {
-                if self.world.remove_ref(id) {
+                let disabled = !broken && ctx.sim.world.peek(FormId(id)).is_some_and(|s| !s.enabled());
+                if self.take_out(id, disabled) {
                     debug!("collision of {id:08X} removed");
                 }
                 if self.created.remove(&id).is_some() {
@@ -2368,6 +2390,19 @@ impl PhysState {
                 }
             }
         }
+    }
+
+    /// Created reference `id` is gone and its number may be another's by now (a co-op host
+    /// that loaded a save gives its numbers again): the old one's collision goes, so the
+    /// next [`Self::sync_ref`] adds the new one's.
+    pub fn forget_created(&mut self, id: u32) {
+        self.static_piles.remove(&id);
+        self.pile_grounds.retain(|g| g.0 != id);
+        self.world.remove_ref(id);
+        if self.created.remove(&id).is_some() {
+            self.bump_ref_cell_or_created();
+        }
+        self.move_created(id, None);
     }
 
     /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership [design].
@@ -2464,6 +2499,14 @@ impl PhysState {
             )
         } else {
             objects
+        };
+        // A static made at run time never moves either, as a placed one (#8470).
+        let objects = match created_static_fixed(ctx.sim.forms.sig(original), &objects) {
+            Some(fixed) => {
+                *self.stats.counts.entry("created_static_fixed").or_default() += 1;
+                Arc::new(fixed)
+            }
+            None => objects,
         };
         let joined = one_dynamic_body(&objects).map(|o| (objects.len(), o));
         let objects = match &joined {
@@ -3198,6 +3241,12 @@ impl PhysState {
         }
     }
 
+    /// Place the player as in [`Self::place_player`] and return the resulting feet position.
+    pub fn place_player_feet(&mut self, feet: [f32; 3], up: f32, down: f32) -> [f32; 3] {
+        self.place_player(feet, up, down);
+        self.prev_feet
+    }
+
     /// Put the player's character (created on first use) with its feet on whatever is
     /// under `feet`, searching from `up` above to `down` below, on that support's contact
     /// shell (`CharacterParams::rest_gap`, where the controller keeps it and where
@@ -3614,7 +3663,7 @@ fn travel(
     mut player: ResMut<Player>,
     mut location: ResMut<Location>,
     mut seat: ResMut<crate::furniture::PlayerSeat>,
-    p3b: Option<Res<crate::codemod_p3b::Phase3bBridge>>,
+    p3b: Option<Res<crate::codemod_hooks::CodemodWorldHooks>>,
     mut beside: Option<ResMut<crate::player::beside::BesideHost>>,
 ) {
     let Some(t) = msgs.read().last().copied() else { return };
@@ -3647,16 +3696,16 @@ fn travel(
     let mut installed_shell_trimesh = false;
     let mut shell_default_spawn: Option<[f32; 3]> = None;
     if let Some(ref bridge3b) = p3b {
-        bridge3b.on_travel(to);
+        bridge3b.0.on_phys_travel(to);
         if let Some(int_id) = to.interior {
-            if let Some(cell) = bridge3b.interior_cell_by_form(int_id) {
-                shell_default_spawn = Some(cell.spec.default_spawn.pos);
-                if let Some(ref shell) = cell.spec.shell_asset {
-                    match bridge3b.get_prepared_shell_collision(&cell.owner.mod_id, shell) {
+            if let Some(cell) = bridge3b.0.interior_cell_by_form(int_id) {
+                shell_default_spawn = Some(cell.default_spawn_pos);
+                if let Some(ref shell) = cell.shell_asset {
+                    match bridge3b.0.prepared_shell_collision(&cell.owner_mod_id, shell) {
                         Ok(Some(coll)) => {
                             if !coll.indices.is_empty()
                                 && phys.world.add_static_trimesh(
-                                    crate::codemod_p3b::INTERIOR_SHELL_COLLIDER_FORM_ID,
+                                    crate::codemod_hooks::consts::INTERIOR_SHELL_COLLIDER_FORM_ID,
                                     &coll.verts,
                                     &coll.indices,
                                 )
@@ -3667,20 +3716,17 @@ fn travel(
                         Ok(None) => {}
                         Err(err) => {
                             warn!("world-builder: shell collision prep failed on travel to {int_id:08X} ({shell}): {err}");
-                            bridge3b.fail_travel_for_cell(
-                                int_id,
-                                crate::codemod_p3b::FailureReason::InvalidAsset,
-                            );
+                            bridge3b.0.fail_travel_invalid_asset(int_id);
                         }
                     }
                 }
                 // Only synthesize a legacy groundless floor slab when no valid shell trimesh was installed.
                 if !installed_shell_trimesh {
-                    let cx = (cell.spec.bounds_min[0] + cell.spec.bounds_max[0]) * 0.5;
-                    let cy = (cell.spec.bounds_min[1] + cell.spec.bounds_max[1]) * 0.5;
-                    let hx = ((cell.spec.bounds_max[0] - cell.spec.bounds_min[0]) * 0.5).max(128.0);
-                    let hy = ((cell.spec.bounds_max[1] - cell.spec.bounds_min[1]) * 0.5).max(128.0);
-                    let floor_top = cell.spec.default_spawn.pos[2].min(t.feet[2]);
+                    let cx = (cell.bounds_min[0] + cell.bounds_max[0]) * 0.5;
+                    let cy = (cell.bounds_min[1] + cell.bounds_max[1]) * 0.5;
+                    let hx = ((cell.bounds_max[0] - cell.bounds_min[0]) * 0.5).max(128.0);
+                    let hy = ((cell.bounds_max[1] - cell.bounds_min[1]) * 0.5).max(128.0);
+                    let floor_top = cell.default_spawn_pos[2].min(t.feet[2]);
                     phys.world.add_static_box(
                         int_id,
                         [cx, cy, floor_top - 16.0],
@@ -3702,7 +3748,7 @@ fn travel(
     let hit = arrival.support;
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     if let Some(ref bridge3b) = p3b {
-        bridge3b.confirm_travel_committed(to, feet, t.heading_deg);
+        bridge3b.0.confirm_phys_travel(to, feet, t.heading_deg);
     }
     player.feet = feet;
     player.placed = Some(feet);
@@ -3876,7 +3922,7 @@ fn ref_changed(
     (broken, mut broken_seen): (Option<Res<Messages<crate::combat::WeaponBroken>>>, Local<bevy::ecs::message::MessageCursor<crate::combat::WeaponBroken>>),
     d: Res<PlayWorld>,
     (sim, time): (Res<SimState>, Res<Time>),
-    data: Option<Res<GameData>>,
+    (data, script): (Option<Res<GameData>>, Option<Res<crate::script::ScriptState>>),
     (mut phys, mut staged): (ResMut<PhysState>, ResMut<StagedPhys>),
 ) {
     let mut ids: Vec<u32> = msgs.read().map(|m| m.form_id).collect();
@@ -3890,8 +3936,10 @@ fn ref_changed(
     }
     let now = time.elapsed_secs_f64();
     let ctx = LoadCtx { d: &d, sim: &sim, data: data.as_deref() };
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let broken = |id: u32| game.is_some_and(|g| g.disabled_by_damage(FormId(id)));
     for &id in &ids {
-        phys.sync_ref(&ctx, id);
+        phys.sync_ref_broken(&ctx, id, broken(id));
     }
     for &id in &moved {
         phys.repose_ref(&ctx, id, now);
@@ -3901,7 +3949,7 @@ fn ref_changed(
     if let Some(s) = staged {
         for id in ids {
             if s.holds(id) {
-                s.sync_ref(&ctx, id);
+                s.sync_ref_broken(&ctx, id, broken(id));
             }
         }
         for id in moved {
@@ -4247,6 +4295,16 @@ fn pose_doors(sim: Res<SimState>, mut doors: ResMut<crate::doors::Doors>, mut ph
             d.solid = Some(solid);
         }
     }
+}
+
+/// A created reference of a static (STAT or SCOL) base keeps its model's dynamic bodies
+/// fixed, as a placed one does ([`prepare::fix_static_base`]); `None` when nothing changes
+/// (#8470: a code mod's `1stPerson…` weapon static hung on a wall fell to the floor).
+fn created_static_fixed(base_sig: Option<[u8; 4]>, objects: &[fnv_collide::CollisionObject]) -> Option<Vec<fnv_collide::CollisionObject>> {
+    let mut fixed = objects.to_vec();
+    let mut tallies = Vec::new();
+    prepare::fix_static_base(base_sig, &mut fixed, &mut tallies);
+    (!tallies.is_empty()).then_some(fixed)
 }
 
 /// One dynamic body for a created reference's model whose collision is several dynamic

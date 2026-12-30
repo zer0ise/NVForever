@@ -57,6 +57,7 @@ pub trait NvseJip14Game<'a> {
     fn set_sequences(&mut self, r: FormId, names: Option<Vec<String>>);
     fn has_anim_frequencies(&self) -> bool;
     fn anim_frequency(&self, r: FormId, sequence: &str) -> Option<f32>;
+    fn anim_frequencies(&self, r: FormId) -> Vec<(String, f32)>;
 }
 
 impl<'a> NvseJip14Game<'a> for Game<'a> {
@@ -268,6 +269,20 @@ impl<'a> NvseJip14Game<'a> for Game<'a> {
         }
         wildcard
     }
+
+    /// Every frequency a script set on a reference's sequences, for the players of an
+    /// actor's own clips ([`clip_frequency`]).
+    fn anim_frequencies(&self, r: FormId) -> Vec<(String, f32)> {
+        let from = (r, String::new());
+        self.other.jip14.anim_freq.range(from..).take_while(|((id, _), _)| *id == r).filter_map(|((_, k), f)| Some((k.clone(), sanitize_anim_frequency(*f)?))).collect()
+    }
+}
+
+/// The frequency among `set` ([`NvseJip14Game::anim_frequencies`]) for a clip: the one for
+/// its file (a path under meshes) or its sequence's name, else the one for `"*"`.
+pub fn clip_frequency(set: &[(String, f32)], name: &str, path: &str) -> Option<f32> {
+    let of = |want: &str| set.iter().find(|(k, _)| crate::nvse_anim::same(k, want)).map(|(_, f)| *f);
+    of(path).or_else(|| of(name)).or_else(|| of("*"))
 }
 
 /// Sanitize an animation sequence frequency override: non-finite values (`NaN`,
@@ -515,18 +530,29 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             zero
         }
         // ---- models and textures ----
-        // The reference's own model (under meshes), the base's without one [documented];
-        // drawn when its 3D is made again [documented: "followed by a call to Update3D";
-        // NVForever's engine draws it at the next drawing of the reference].
+        // The reference's own model, the base's without one [documented; observed:
+        // fix_rmp_01_setrefrmodelpath]; `ref_model_raw` serves immediate `GetModelPath`
+        // readback before Update3D (preserving the exact string), while `ref_models`
+        // strips a leading `meshes\` for `nvforever::destroyed`. Empty string and omitted
+        // arg both restore the base path (`emp(r=0,rest=1)|omit(r=0,rest=1)`).
         "setrefrmodelpath" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
-            let m = text(args, 0).filter(|m| !m.is_empty()).map(|m| {
+            let raw = text(args, 0).filter(|m| !m.is_empty());
+            let m = raw.as_ref().map(|m| {
                 let m = m.replace('/', "\\");
                 match m.to_ascii_lowercase().strip_prefix("meshes\\") {
                     Some(_) => m[7..].to_string(),
                     None => m,
                 }
             });
+            match raw {
+                Some(raw) => {
+                    g.other.jip14.ref_model_raw.insert(r, raw);
+                }
+                None => {
+                    g.other.jip14.ref_model_raw.remove(&r);
+                }
+            }
             g.other.jip14.ref_models.insert(r, m);
             zero
         }
@@ -599,8 +625,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // The frequency a script set; else 1 for a sequence of the drawn model (see
         // docs/spec-notes/jip-last-14.md §4); -1 for a sequence the
         // model lacks [observed: jip14 seqfreq.doc]. Drawn object sequences are played at
-        // this frequency by `nvforever::object_anims` (actor `.kf` paths remain stored
-        // only [design]).
+        // this frequency by `nvforever::object_anims`, an actor's own clips by
+        // `nvforever::clip_edits`.
         // [decision: only drawn objects' sequences are told by the engine; an actor's
         // animation files are not, so an actor's unset sequence is -1]
         // "*" is a setter-only wildcard and is not a queryable sequence name: querying "*"

@@ -151,7 +151,7 @@ pub(crate) fn arm_given(
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct Stats {
+pub struct Stats {
     opened: u32,
     taken: u32,
     caught: u32,
@@ -236,7 +236,7 @@ fn results(mut done: MessageReader<Pickpocketed>, mut sim: ResMut<SimState>, mut
 }
 
 /// Planted explosives whose time is up go off where their victims stand.
-pub(crate) fn blasts(mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mut c: ResMut<Combat>, mut stats: ResMut<Stats>) {
+pub fn blasts(mut sim: ResMut<SimState>, mut script: Option<ResMut<ScriptState>>, mut c: ResMut<Combat>, mut stats: ResMut<Stats>) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     if rt.game.pickpocket.planted.is_empty() {
         return;

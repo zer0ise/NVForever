@@ -278,9 +278,9 @@ pub enum GetOn {
 ///   `GetSitting` condition, names one for every phase) [observed: the tree];
 /// - a work spot with only a loop is got onto by the loop, as the BarKeep's one clip
 ///   does both ways [design: The Pitt's `DLCPittSlaveDynamicIdle`, `GetSitting == 1`];
-/// - a work spot with neither is stepped onto [design: the original keeps its bartenders
-///   on their spots for hours, npc-behaviour-compare.md §15.8; how it gets them there is
-///   observer check 5550-work-spot-step-on];
+/// - a work spot with neither is stepped onto [design]. The AI sends nobody onto one since
+///   #7147 (`fnv_ai::furniture`): this is for who is put there otherwise (`--npc-sit`, a
+///   run without the facts), or whose clip this picker does not see;
 /// - anything else with no getting-on clip: `None`, refused.
 pub fn get_on_by(marker_id: u8, on: Option<Pick>, stay: Option<&Pick>) -> Option<GetOn> {
     match (on, stay) {
@@ -513,8 +513,31 @@ impl UseIdles {
     /// whoever gets on and whatever the game's state: only the conditions about the piece
     /// and the phase are asked, the others may hold.
     pub fn clips_for_getting_on(&self, marker_id: u8, base: FormId) -> Vec<&str> {
+        self.ways(state::GETTING_ON, marker_id, base).into_iter().filter_map(|w| self.nodes[*w.last()?].clip.as_deref()).collect()
+    }
+
+    /// The ways the tree has to a clip for a work spot of a furniture base, to get on it or
+    /// to stay on it ([`fnv_sim::furniture_facts::WorkSpot::ways`]), asked as
+    /// [`UseIdles::clips_for_getting_on`] does: what else a way's idles ask is for whoever
+    /// knows the actor.
+    pub fn spot_ways(&self, base: FormId) -> Vec<Vec<FormId>> {
+        let mut out: Vec<Vec<FormId>> = Vec::new();
+        for s in [state::GETTING_ON, state::LOOP] {
+            for way in self.ways(s, WORK_SPOT_MARKER, base) {
+                let way = way.into_iter().map(|n| self.nodes[n].id).collect();
+                if !out.contains(&way) {
+                    out.push(way);
+                }
+            }
+        }
+        out
+    }
+
+    /// The nodes with a clip whose conditions about the piece and the phase hold, theirs
+    /// and those above them: each as the nodes from the root down to it.
+    fn ways(&self, state: u8, marker_id: u8, base: FormId) -> Vec<Vec<usize>> {
         let user = User {
-            state: state::GETTING_ON,
+            state,
             marker_id,
             furniture_ref: FormId(0),
             furniture_base: base,
@@ -528,21 +551,25 @@ impl UseIdles {
         };
         let mut out = Vec::new();
         for &r in &self.roots {
-            self.gather(r, &user, &mut out);
+            self.gather(r, &user, &mut Vec::new(), &mut out);
         }
         out
     }
 
-    fn gather<'a>(&'a self, n: usize, user: &User, out: &mut Vec<&'a str>) {
+    fn gather(&self, n: usize, user: &User, path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
         let node = &self.nodes[n];
         let about_the_piece = |c: &Cond| matches!(c.function, func::GET_SITTING | func::GET_SLEEPING | func::GET_FURNITURE_MARKER_ID | func::IS_CURRENT_FURNITURE_OBJ);
         if !runs_hold(&node.conds, |c| !about_the_piece(c) || c.holds(user, &|_, _| None)) {
             return;
         }
-        out.extend(node.clip.as_deref());
-        for &c in &node.children {
-            self.gather(c, user, out);
+        path.push(n);
+        if node.clip.is_some() {
+            out.push(path.clone());
         }
+        for &c in &node.children {
+            self.gather(c, user, path, out);
+        }
+        path.pop();
     }
 
     /// The clip for a user: siblings are tried in their stored order and the first whose
@@ -1160,6 +1187,12 @@ mod tests {
         assert_eq!(by(loop_only, 22).as_deref(), Some("work_loop"));
         // Nothing for this spot: stepped onto.
         assert_eq!(by(bench, 22).as_deref(), Some("step"));
+        // What the AI's facts ask before anyone is sent onto one (#7147): the idles down to
+        // each clip, whatever else they ask of the actor.
+        assert_eq!([bar, loop_only, bench].map(|b| t.spot_ways(b)), [vec![vec![FormId(4), FormId(3), FormId(1)]], vec![vec![FormId(4), FormId(3), FormId(2)]], vec![]]);
+        let mut gated = t.clone();
+        gated.nodes[0].conds.push(cond(0x0E, 2, 1.0));
+        assert_eq!(gated.spot_ways(bar), t.spot_ways(bar));
         // A seat with no clip is still refused.
         assert_eq!(by(bench, 14), None);
         assert!(is_work_spot(WORK_SPOT_MARKER) && !is_work_spot(14) && !is_bed(WORK_SPOT_MARKER));

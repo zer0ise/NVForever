@@ -995,10 +995,41 @@ impl PhysWorld {
         self.mod_grabs.retain(|_, (_, target)| *target != body);
     }
 
-    /// Remove a reference from the world: its bodies and its placed water.
+    /// Remove a reference from the world: its bodies and its placed water. What lay asleep
+    /// on it wakes and falls.
     pub fn remove_ref(&mut self, form_id: u32) -> bool {
         let water = self.water.remove_ref(form_id);
         self.remove_bodies(form_id) || water
+    }
+
+    /// [`Self::remove_ref`] for a reference that was disabled: loose things asleep on it
+    /// stay where they are, in the air, until something moves them [observed: job
+    /// p66a_support_disabled_9337; docs/spec-notes/physics.md §4.3.1].
+    pub fn remove_ref_leaving_rest(&mut self, form_id: u32) -> bool {
+        for (support, resting) in self.asleep_on(form_id) {
+            self.w.narrow_phase.removal_leaves_asleep(support, resting);
+        }
+        self.remove_ref(form_id)
+    }
+
+    /// The loose bodies of other references that are asleep and touch reference `form_id`,
+    /// each with the collider of it that it touches.
+    fn asleep_on(&self, form_id: u32) -> Vec<(ColliderHandle, RigidBodyHandle)> {
+        let mut out = Vec::new();
+        for body in self.refs.get(&form_id).into_iter().flatten().filter_map(|&b| self.w.bodies.get(b)) {
+            for &c in body.colliders() {
+                for pair in self.w.contact_pairs_with(c) {
+                    let other = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
+                    let Some(h) = self.w.colliders.get(other).and_then(|o| o.parent()) else { continue };
+                    let Some(b) = self.w.bodies.get(h) else { continue };
+                    let loose = matches!(Owner::decode(b.user_data), Some(Owner::Ref { form_id: f, .. }) if f != form_id);
+                    if loose && b.is_dynamic() && b.is_sleeping() {
+                        out.push((c, h));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Remove a reference's bodies only.
@@ -1146,8 +1177,13 @@ impl PhysWorld {
     }
 
     /// [`World::push_dynamic`] leaving out the bodies of the references `spared` names
-    /// (by FormID).
+    /// (by FormID). A push from no place (a centre, radius or speed that is not finite) moves
+    /// nothing: every distance to it is no number, so it read as inside the radius and every
+    /// loose body of the area took an impulse that was none either (#10431).
     pub fn push_dynamic_but(&mut self, center: [f32; 3], radius: f32, speed: f32, spared: &dyn Fn(u32) -> bool) -> usize {
+        if !center.iter().chain([&radius, &speed]).all(|v| v.is_finite()) {
+            return 0;
+        }
         let k = self.k;
         let c = vec3(center) * k;
         let r = (radius * k).max(1e-4);
@@ -1207,6 +1243,23 @@ impl PhysWorld {
             let dv = (want - v).clamp_length_max((accel * dt).max(0.0) * k);
             body.set_linvel(v + Vector::new(dv.x, dv.y, 0.0), false);
             n += 1;
+        }
+        n
+    }
+
+    /// Slow the spin of a reference's awake wind-blown bodies by at most `rate` radians a
+    /// second each second (the wind's settle, `nvforever::tumble`). Returns how many.
+    pub fn slow_spin(&mut self, form_id: u32, rate: f32, dt: f32) -> usize {
+        let Some(bodies) = self.wind.get(&form_id) else { return 0 };
+        let mut n = 0;
+        for &b in bodies {
+            let Some(body) = self.w.bodies.get_mut(b).filter(|x| x.is_dynamic() && !x.is_sleeping()) else { continue };
+            let w = body.angvel();
+            let l = w.length();
+            if l > 0.0 {
+                body.set_angvel(w * ((l - (rate * dt).max(0.0)).max(0.0) / l), false);
+                n += 1;
+            }
         }
         n
     }
@@ -2703,4 +2756,39 @@ fn land_friction_updates_only_live_and_future_land() {
     world.set_land_friction(1.25);
     world.add_terrain(grid, &heights);
     assert_eq!(world.w.colliders[world.terrain[&grid]].friction(), original * 0.5);
+}
+
+#[test]
+fn slow_spin_damps_awake_wind_bodies_to_zero() {
+    use fnv_collide::{Iso, Motion};
+    let params = PhysParams::default();
+    let mut world = PhysWorld::new(params);
+    let heights = vec![0.0; fnv_world::land::SIDE.pow(2)];
+    world.add_terrain((0, 0), &heights);
+    let ball = |wind| CollisionObject {
+        node: None,
+        node_block: 0,
+        node_transform: Iso::IDENTITY,
+        body_transform: Iso::IDENTITY,
+        motion: Motion::Dynamic,
+        layer: 1,
+        mass: 2.0,
+        friction: 0.5,
+        restitution: 0.0,
+        shape: Shape::Sphere { radius: 30.0 }.into(),
+        shell: 0.0,
+        material: None,
+        wind,
+    };
+    let placed = |form_id, position| RefPose { form_id, position, rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 };
+    world.insert_ref(PreparedRef::new(&params, &placed(1, [0.0, 0.0, 30.0 + crate::TERRAIN_SHELL]), &[ball(true)]).asleep());
+    world.insert_ref(PreparedRef::new(&params, &placed(2, [-400.0, 0.0, 30.0 + crate::TERRAIN_SHELL]), &[ball(false)]).asleep());
+    let b1 = world.wind[&1][0];
+    world.w.bodies.get_mut(b1).unwrap().set_angvel(Vector::new(0.0, 5.0, 0.0), false);
+    assert_eq!(world.slow_spin(2, 4.0, 0.25), 0);
+    assert_eq!(world.slow_spin(1, 4.0, 0.25), 1);
+    let after = world.w.bodies[b1].angvel().length();
+    assert!((after - 4.0).abs() < 1e-4, "expected 4.0 rad/s after 0.25 s at 4 rad/s², got {after}");
+    assert_eq!(world.slow_spin(1, 100.0, 1.0), 1);
+    assert_eq!(world.w.bodies[b1].angvel().length(), 0.0);
 }

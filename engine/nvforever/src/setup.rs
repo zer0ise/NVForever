@@ -37,8 +37,8 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
         e => e.to_string(),
     })?;
     game.check_files().map_err(|e| format!("{e}\n\nVerify the game's files (Steam: Properties, Installed Files) or reinstall the game."))?;
-    let exe = std::env::current_exe().ok();
-    let overlap = check_separation(home, &game, exe.as_deref());
+    // The program, and an AppImage's file beside it (fnv_install::running_files).
+    let overlap = check_separation(home, &game, &fnv_install::running_exes());
     if !overlap.is_empty() {
         return Err(InstallError::Overlap(overlap).to_string());
     }
@@ -416,6 +416,23 @@ pub fn resolve_launcher_layers(
     }
 }
 
+/// Append `<home>/overwrite` directly above all enabled `layers` when `active` is true
+/// and the directory exists (maintainer decision on #7235, 2026-12-29). Does not run
+/// `mod_content_root`, because `overwrite` is itself a `Data`-equivalent root.
+pub fn append_overwrite_layer(layers: &mut Vec<PathBuf>, overwrite_dir: Option<&Path>, active: bool) -> bool {
+    if !active {
+        return false;
+    }
+    let Some(dir) = overwrite_dir else {
+        return false;
+    };
+    if !dir.is_dir() || layers.iter().any(|p| p == dir) {
+        return false;
+    }
+    layers.push(dir.to_path_buf());
+    true
+}
+
 /// The start's line about the launcher's mods folder (#6738).
 pub fn launcher_mods_line(used: bool, mo2_start: bool, mod_layers_given: bool, layers: usize) -> String {
     if !used {
@@ -522,5 +539,44 @@ mod tests {
         assert_eq!(user_controller_db_in(&dir), Some(db));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_overwrite_layer_orders_last_and_gates_properly() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-overwrite-layer-{}-{unique}", std::process::id()));
+        let mod_a = root.join("mods/Alpha");
+        let overwrite = root.join("overwrite");
+        std::fs::create_dir_all(&mod_a).unwrap();
+
+        // Missing overwrite dir: not layered.
+        let mut layers = vec![mod_a.clone()];
+        assert!(!append_overwrite_layer(&mut layers, Some(&overwrite), true));
+        assert_eq!(layers, vec![mod_a.clone()]);
+
+        // Create overwrite/ with a stray Data/ subdir to verify no mod_content_root unwrapping.
+        std::fs::create_dir_all(overwrite.join("Data")).unwrap();
+
+        // Inactive (--mo2, stock_benchmark, !launcher_mods): not layered.
+        assert!(!append_overwrite_layer(&mut layers, Some(&overwrite), false));
+        assert_eq!(layers, vec![mod_a.clone()]);
+
+        // Active + present: appended last (above enabled mods).
+        assert!(append_overwrite_layer(&mut layers, Some(&overwrite), true));
+        assert_eq!(layers, vec![mod_a.clone(), overwrite.clone()]);
+
+        // Duplicate avoided.
+        assert!(!append_overwrite_layer(&mut layers, Some(&overwrite), true));
+        assert_eq!(layers.len(), 2);
+
+        // Empty layers (--no-mod-layers): overwrite still mounts when present.
+        let mut empty = Vec::new();
+        assert!(append_overwrite_layer(&mut empty, Some(&overwrite), true));
+        assert_eq!(empty, vec![overwrite]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

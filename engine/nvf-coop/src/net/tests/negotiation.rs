@@ -238,6 +238,29 @@ fn mixed_builds_share_state_and_negotiate_optional_chat() {
     }
 }
 
+/// A build with Listen to Conversation and one without it play together, whichever hosts, and
+/// a lobby with both kinds tells them apart (#5218).
+#[test]
+fn a_game_without_listen_to_conversation_joins_and_goes_without_it() {
+    for host_has in [true, false] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let (mut new, mut old) = (guest(&hub, 2), guest(&hub, 3));
+        old.offer.without_feature(features::LISTEN);
+        if !host_has {
+            host.offer.without_feature(features::LISTEN);
+        }
+        let welcomed = |events: &[Event]| events.iter().any(|e| matches!(e, Event::Welcomed(_)));
+        run(&mut [&mut host, &mut new, &mut old], &mut Instant::now(), Duration::from_millis(10), |seen| seen[1..].iter().all(|s| welcomed(s)));
+        let [new_id, old_id] = [&new, &old].map(|g| g.id().expect("let in"));
+        assert_eq!(host.supports_peer(0, LISTEN_FEATURE), host_has);
+        assert_eq!(host.supports_peer(new_id, LISTEN_FEATURE), host_has);
+        assert_eq!(new.supports_peer(0, LISTEN_FEATURE), host_has);
+        assert!(!host.supports_peer(old_id, LISTEN_FEATURE));
+        assert!(!old.supports_peer(0, LISTEN_FEATURE));
+    }
+}
+
 /// A power attack of the host's NPC reaches the guest that agreed to the lane and not the one
 /// that did not; both hear the pose that counts it. A guest's own swing goes through the host
 /// to the others, and never back to it.
@@ -310,6 +333,50 @@ fn mixed_lobby_supports_peer_distinguishes_patched_and_unpatched_guests() {
     assert!(!host.supports_peer(2, CHAT_FEATURE));
     assert!(patched.supports_peer(0, CHAT_FEATURE));
     assert!(!unpatched.supports_peer(0, CHAT_FEATURE));
+}
+
+/// Who damages the host's cars must be the same for the whole lobby (#5574): a build
+/// without the destruction stages, or with another revision, is refused on either side.
+#[test]
+fn a_lobby_without_the_destruction_stages_admits_no_mixed_pair() {
+    for (missing_on_host, other_revision) in [(false, false), (true, false), (false, true)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if other_revision {
+            guest.offer.bump_revision(5574);
+        } else {
+            let older = if missing_on_host { &mut host.offer } else { &mut guest.offer };
+            older.without_feature(5574);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(5574))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
+}
+
+/// The ash and goo pile records (#6000) travel in the core's change and effect items, which
+/// a game that does not know them drops whole: a lobby does not admit a mixed pair.
+#[test]
+fn a_lobby_does_not_admit_a_mixed_pair_for_ash_piles() {
+    for old_host in [false, true] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        let older = if old_host { &mut host.offer } else { &mut guest.offer };
+        older.without_feature(6000);
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(6000))]);
+        assert_eq!(guest.id(), None);
+        assert!(host.peers.is_empty());
+    }
 }
 
 #[test]
@@ -822,6 +889,38 @@ fn unknown_extensions_are_skipped_but_bad_lengths_count() {
     packet[10..12].copy_from_slice(&1025u16.to_le_bytes());
     host.handle(&packet, addr(2), now);
     assert_eq!(host.bad_messages(1), bad + 3);
+}
+
+/// The end of a staked match rides in the table view's stake (revision 2; nvf-play
+/// `coop_tables::StakeView`): a build that reads another layout, or settles by itself, may
+/// not sit at the same table.
+#[test]
+fn the_table_games_are_required_at_one_revision_on_both_sides() {
+    const TABLE_GAMES: u32 = 7767;
+    for (host_has, guest_has, same_revision) in [(true, true, true), (true, false, true), (false, true, true), (true, true, false)] {
+        let hub = Hub::new();
+        let mut host = Session::host_on(Box::new(hub.endpoint(addr(1))), Box::new(secret()));
+        let mut guest = guest(&hub, 2);
+        if !host_has {
+            host.offer.without_feature(TABLE_GAMES);
+        }
+        if !guest_has {
+            guest.offer.without_feature(TABLE_GAMES);
+        }
+        if !same_revision {
+            guest.offer.bump_revision(TABLE_GAMES);
+        }
+        let now = Instant::now();
+        guest.tick(now);
+        host.tick(now);
+        guest.tick(now);
+        if host_has && guest_has && same_revision {
+            assert_eq!(host.peers.len(), 1);
+        } else {
+            assert_eq!(guest.take_events(), [Event::Incompatible(Mismatch::Required(TABLE_GAMES))]);
+            assert!(host.peers.is_empty());
+        }
+    }
 }
 
 #[test]

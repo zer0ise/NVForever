@@ -920,7 +920,7 @@ fn snapshots_round_trip() {
     g.provocations.forgiven.insert(FormId(ACT_REF), 7.5);
     // A gate a script opened (PlayGroup Forward) shows and collides open after a load
     // (issue #1396).
-    g.ask_anim(fnv_game::anims::AnimRequest { on: FormId(ACT_REF), group: 1, name: Some("Forward".into()), start: fnv_game::anims::Start::Normal });
+    g.ask_anim(fnv_game::anims::AnimRequest { passes: None, on: FormId(ACT_REF), group: 1, name: Some("Forward".into()), start: fnv_game::anims::Start::Normal });
     let s = g.snapshot();
     let text = serde_json::to_string(&s).unwrap();
     let back: fnv_game::game::GameSnapshot = serde_json::from_str(&text).unwrap();
@@ -2466,6 +2466,62 @@ fn an_actor_whose_traits_come_from_a_leveled_list_speaks_with_the_picked_entrys_
     f.data.actors.get_mut(&FormId(NPC)).unwrap().template = Some(FormId(LIST));
     let g = game(&f);
     assert_eq!(g.voice_base(FormId(NPC), speaker), FormId(NPC));
+}
+
+#[test]
+fn the_records_own_voice_says_a_line_bound_to_it_that_the_picked_voice_lacks() {
+    // Issue #10439: a Freeside gambler's greeting is recorded in his record's own voice
+    // only, while his Traits come from a list. #1051 stays: the picked voice first, no
+    // stand-in for a bark, nor for an actor showing the other sex.
+    const LIST: u32 = 0x9F0;
+    const OWN: FormId = FormId(0x9F1);
+    const PICKED: FormId = FormId(0x9F2);
+    struct Sounds {
+        picked_too: bool,
+    }
+    impl fnv_game::voice::VoiceLengths for Sounds {
+        fn response_seconds(&self, info: FormId, _response: usize, speaker_base: Option<FormId>) -> Option<f64> {
+            (self.picked_too && info == FormId(INFO_A) && speaker_base == Some(FormId(NPC_AUTO))).then_some(0.75)
+        }
+        fn response_seconds_in_voice(&self, info: FormId, _response: usize, voice_type: FormId) -> Option<f64> {
+            (info == FormId(INFO_A) && voice_type == OWN).then_some(0.5)
+        }
+    }
+    let run = |bound: bool, by_id: bool, other_sex: bool, picked_too: bool| {
+        let mut f = fixture();
+        f.data.leveled_actors.insert(FormId(LIST), fnv_game::data::LeveledActorDef { entries: vec![(1, FormId(NPC_AUTO))], counts: vec![1], ..Default::default() });
+        let npc = f.data.actors.get_mut(&FormId(NPC)).unwrap();
+        npc.template = Some(FormId(LIST));
+        npc.template_traits = true;
+        npc.voice = Some(OWN);
+        let female = npc.female;
+        let entry = f.data.actors.get_mut(&FormId(NPC_AUTO)).unwrap();
+        entry.voice = Some(PICKED);
+        entry.female = female != other_sex;
+        let line = f.data.infos.get_mut(&FormId(INFO_A)).unwrap();
+        line.conditions.clear();
+        line.speaker = (bound && !by_id).then_some(FormId(NPC));
+        if bound && by_id {
+            line.conditions.push(fnv_game::cond::Condition {
+                cmp: fnv_game::cond::Cmp::Eq,
+                or: false,
+                run_on: fnv_game::cond::RunOn::Subject,
+                function: 0x48,
+                params: vec![fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(NPC))],
+                rhs: fnv_game::cond::Operand::Value(1.0),
+            });
+        }
+        let mut g = game(&f);
+        g.new_game();
+        g.voice = Some(std::sync::Arc::new(Sounds { picked_too }));
+        g.response_seconds(FormId(NPC_REF), FormId(INFO_A), 0)
+    };
+    let silent = 1.7875;
+    assert_eq!(run(true, false, false, false), 0.5, "bound by ANAM");
+    assert_eq!(run(true, true, false, false), 0.5, "bound by GetIsID");
+    assert_eq!(run(true, false, false, true), 0.75, "the picked voice has a file: it wins");
+    assert_eq!(run(false, false, false, false), silent, "a line anyone can say");
+    assert_eq!(run(true, false, true, false), silent, "the actor shows the other sex");
 }
 
 #[test]
@@ -5995,7 +6051,7 @@ fn compile_script_reads_a_udf_file_and_print_var_names_variables() {
     let reader: fnv_game::mod_files::Reader = std::sync::Arc::new(|p: &str| {
         (p.eq_ignore_ascii_case("nvse\\user_defined_functions\\sub\\add.txt")).then(|| b"begin Function { int iA, int iB }\nSetFunctionValue iA + iB\nend\n".to_vec())
     });
-    fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: Vec::new(), config: None, write: None, lookup: None, reader: Some(reader), archives: Vec::new(), list: None });
+    fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: Vec::new(), config: None, write: None, legacy: None, lookup: None, reader: Some(reader), archives: Vec::new(), list: None });
     let f = udf_fixture();
     let mut g = game(&f);
     let ctx = fnv_game::game::RunCtx::default;
@@ -6005,7 +6061,7 @@ fn compile_script_reads_a_udf_file_and_print_var_names_variables() {
     assert_eq!(q(&mut g, "let rF := CompileScript \"Sub/Add.txt\"\nSetFunctionValue (IsFormValid rF)"), Ok(XVal::Num(1.0)));
     assert_eq!(q(&mut g, "let rF := CompileScript \"sub\\add.txt\"\nlet rG := GetUDFFromFile \"Sub/Add.txt\"\nSetFunctionValue (rF == rG)"), Ok(XVal::Num(1.0)), "cached by path");
     assert_eq!(q(&mut g, "SetFunctionValue (CompileScript \"Sub/None.txt\")"), Ok(XVal::Ref(0)), "no file");
-    fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: Vec::new(), config: None, write: None, lookup: None, reader: None, archives: Vec::new(), list: None });
+    fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: Vec::new(), config: None, write: None, legacy: None, lookup: None, reader: None, archives: Vec::new(), list: None });
 
     g.console_out.clear();
     q(&mut g, "let fRes := 2.5\nlet aA := ar_List 2, 4\nPrintVar fRes, aA").unwrap();
@@ -6381,6 +6437,103 @@ fn lines_a_later_plugin_adds_follow_their_previous_info() {
     let refs = RefTable::build(&lo, &schema);
     let data = GameData::build(&lo, &schema, table, &j, &refs);
     assert_eq!(data.topics[&FormId(TOPIC)], [0xA01, 0xA02, 0xA03].map(FormId));
+}
+
+/// A form whose winning record is deleted holds nothing (#10470): a deleted line is in no
+/// topic, one put behind it by Previous INFO keeps that place (also when the deleted one was
+/// itself put behind another), a deleted topic is gone with its lines, and a deleted record
+/// that still has its data gives none of it. A line that a still later plugin brings back is
+/// there again.
+#[test]
+fn deleted_records_are_read_as_nothing() {
+    const DELETED: u32 = 0x20;
+    const TOPIC: u32 = 0x900;
+    const GONE_TOPIC: u32 = 0x910;
+    const EMPTIED_TOPIC: u32 = 0x920;
+    const LIST: u32 = 0x930;
+    const QUEST: u32 = 0x940;
+    let info = |id: u32, pnam: Option<u32>| {
+        let mut subs = vec![sub(b"DATA", vec![0, 0, 0, 0]), sub(b"NAM1", z("line"))];
+        subs.extend(pnam.map(|p| sub(b"PNAM", p.to_le_bytes().to_vec())));
+        record(b"INFO", 0, id, &subs)
+    };
+    let gone = |id: u32| record(b"INFO", DELETED, id, &[]);
+    // DATA: type Topic, flag Top-level.
+    let dial = |id: u32, edid: &str| record(b"DIAL", 0, id, &[sub(b"EDID", z(edid)), sub(b"DATA", vec![0, 2])]);
+    let lines = |topic: u32, body: &[Vec<u8>]| group(topic.to_le_bytes(), 7, &body.concat());
+    let base = [
+        tes4(),
+        top(b"QUST", &record(b"QUST", 0, QUEST, &[sub(b"EDID", z("GoneQuest"))])),
+        top(b"FLST", &record(b"FLST", 0, LIST, &[sub(b"EDID", z("GoneList")), sub(b"LNAM", TOPIC.to_le_bytes().to_vec())])),
+        top(
+            b"DIAL",
+            &[
+                dial(TOPIC, "TestTopic"),
+                lines(TOPIC, &[info(0xA01, None), info(0xA02, None), info(0xA03, None), info(0xA04, None)]),
+                dial(GONE_TOPIC, "GoneTopic"),
+                lines(GONE_TOPIC, &[info(0xA11, None)]),
+                dial(EMPTIED_TOPIC, "EmptiedTopic"),
+                lines(EMPTIED_TOPIC, &[info(0xA21, None)]),
+            ]
+            .concat(),
+        ),
+    ]
+    .concat();
+    let header = |masters: &[&str]| {
+        let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+        let mut subs = vec![sub(b"HEDR", hedr)];
+        for m in masters {
+            subs.extend([sub(b"MAST", z(m)), sub(b"DATA", vec![0; 8])]);
+        }
+        record(b"TES4", 0, 0, &subs)
+    };
+    // Two lines of the patch: `added` behind a line it deletes, `chained` behind `between`,
+    // which Back.esp deletes.
+    let (added, between, chained) = (0x0100_0B01, 0x0100_0B02, 0x0100_0B03);
+    let patch = [
+        header(&["Base.esm"]),
+        top(b"QUST", &record(b"QUST", DELETED, QUEST, &[])),
+        // Deleted, its data left in.
+        top(b"FLST", &record(b"FLST", DELETED, LIST, &[sub(b"EDID", z("GoneList")), sub(b"LNAM", TOPIC.to_le_bytes().to_vec())])),
+        top(
+            b"DIAL",
+            &[
+                dial(TOPIC, "TestTopic"),
+                lines(TOPIC, &[gone(0xA02), gone(0xA04), info(added, Some(0xA02)), info(between, Some(0xA01)), info(chained, Some(between))]),
+                record(b"DIAL", DELETED, GONE_TOPIC, &[]),
+                dial(EMPTIED_TOPIC, "EmptiedTopic"),
+                lines(EMPTIED_TOPIC, &[gone(0xA21)]),
+            ]
+            .concat(),
+        ),
+    ]
+    .concat();
+    let back = [header(&["Base.esm", "Patch.esp"]), top(b"DIAL", &[dial(TOPIC, "TestTopic"), lines(TOPIC, &[info(0xA04, None), gone(between)])].concat())].concat();
+    let plugins = vec![
+        Plugin::parse(&base, "Base.esm".into()).unwrap(),
+        Plugin::parse(&patch, "Patch.esp".into()).unwrap(),
+        Plugin::parse(&back, "Back.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = schema();
+    let (table, j) = catalogue();
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = FormId;
+    assert_eq!(data.topics[&f(TOPIC)], [0xA01, chained, added, 0xA03, 0xA04].map(f), "the added lines stand where the deleted ones were");
+    assert!(!data.infos.contains_key(&f(0xA02)) && !data.infos.contains_key(&f(between)) && data.infos.contains_key(&f(0xA04)));
+    assert!(!data.topic_defs.contains_key(&f(GONE_TOPIC)) && !data.topics.contains_key(&f(GONE_TOPIC)));
+    assert!(!data.infos.contains_key(&f(0xA11)), "a line of a deleted topic is gone with it");
+    assert_eq!(data.sig(f(0xA11)), None);
+    assert!(data.topic_defs.contains_key(&f(EMPTIED_TOPIC)) && !data.topics.contains_key(&f(EMPTIED_TOPIC)));
+    let mut top_level = data.top_level.clone();
+    top_level.sort();
+    assert_eq!(top_level, [TOPIC, EMPTIED_TOPIC].map(f));
+    assert!(!data.is_quest(f(QUEST)) && !data.form_lists.contains_key(&f(LIST)));
+    assert_eq!(data.by_edid("GoneList"), None);
+    // Only the flags stay known: scripts find no form.
+    assert_eq!((data.sig(f(LIST)), data.form_flags.get(&f(LIST))), (None, Some(&DELETED)));
+    assert!(!data.forms_of_type(fnv_game::data::loaded_type_code(b"FLST").unwrap()).contains(&f(LIST)));
 }
 
 /// `killall` (KillAllActors, #1046): the console word reaches it by alias; every actor of
@@ -7073,23 +7226,92 @@ fn built_in_plugins_report_installed() {
     let f = udf_fixture();
     let mut g = game(&f);
     let q = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({body})\nEnd\n"), Default::default());
-    for name in ["JIP NVSE Plugin", "JohnnyGuitarNVSE", "ShowOffNVSE Plugin", "SUP NVSE Plugin", "JIP PP LN", "CUI", "AnhNVSE", "Extensions for NVSE", "UI Organizer Plugin", "hNVSE", "Improved Console", "sup nvse plugin"] {
+    for name in [
+        "JIP NVSE Plugin",
+        "JohnnyGuitarNVSE",
+        "ShowOffNVSE Plugin",
+        "SUP NVSE Plugin",
+        "JIP PP LN",
+        "CacheUI",
+        "CUI",
+        "AnhNVSE",
+        "Extensions for NVSE",
+        "Plugins+",
+        "UI Organizer Plugin",
+        "hNVSE",
+        "Improved Console",
+        "MLF",
+        "Book Menu Restored",
+        "ttw_nvse",
+        "sup nvse plugin",
+    ] {
         assert_eq!(q(&mut g, &format!("IsPluginInstalled \"{name}\"")), Ok(XVal::Num(1.0)), "{name}");
         let Ok(XVal::Num(v)) = q(&mut g, &format!("GetPluginVersion \"{name}\"")) else { panic!("{name}") };
         assert!(v > 0.0, "{name}: {v}");
     }
-    // A version a mod asks for "at least" is met where none was read in the original.
-    assert_eq!(q(&mut g, "GetPluginVersion \"SUP NVSE Plugin\" >= 250"), Ok(XVal::Num(1.0)));
+    // Climate Control NVSE registers version 0 (distinct from absent -1).
+    assert_eq!(q(&mut g, "IsPluginInstalled \"ClimateControl\""), Ok(XVal::Num(1.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"ClimateControl\""), Ok(XVal::Num(0.0)));
+    // Exact observed versions for built-in plugins (JIP LN stays 57.3; JIP PP LN reports
+    // 57.55 [design] so >= 57.54 checks pass while > 57.30 && <= 57.54 checks do not trip).
+    assert_eq!(q(&mut g, "GetPluginVersion \"JIP NVSE Plugin\""), Ok(XVal::Num(57.3)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"JIP PP LN\""), Ok(XVal::Num(57.55)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"JIP PP LN\" > 57.30 && GetPluginVersion \"JIP PP LN\" <= 57.54"), Ok(XVal::Num(0.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"JIP PP LN\" >= 57.54"), Ok(XVal::Num(1.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"SUP NVSE Plugin\""), Ok(XVal::Num(855.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"AnhNVSE\""), Ok(XVal::Num(131.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"Extensions for NVSE\""), Ok(XVal::Num(20.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"Plugins+\""), Ok(XVal::Num(17600.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"CacheUI\""), Ok(XVal::Num(125.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"MLF\""), Ok(XVal::Num(7.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"ttw_nvse\""), Ok(XVal::Num(333.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"Book Menu Restored\""), Ok(XVal::Num(1.0)));
     assert_eq!(q(&mut g, "GetPluginVersion \"CUI\""), Ok(XVal::Num(120.0)));
     assert_eq!(q(&mut g, "GetPluginVersion \"Improved Console\""), Ok(XVal::Num(3.0)));
     assert_eq!(q(&mut g, "GetPluginVersion \"UI Organizer Plugin\""), Ok(XVal::Num(230.0)));
     // No script functions; the engine does their work itself (#4491).
     assert_eq!(q(&mut g, "GetPluginVersion \"Engine Optimizations\""), Ok(XVal::Num(100.0)));
     assert_eq!(q(&mut g, "GetPluginVersion \"HighResLocalMaps\""), Ok(XVal::Num(12.0)));
-    for name in ["yUI", "NVTF", "No Such Plugin"] {
+    // IsDLLLoaded matches observed bare stems without `.dll` suffix.
+    for stem in [
+        "mlf",
+        "supnvse",
+        "anhnvse",
+        "climatecontrol",
+        "ttw_nvse",
+        "bookmenurestored",
+        "ui_organizer",
+        "improved_console",
+        "hnvse",
+        "engineoptimizations",
+        "highreslocalmaps",
+        "nvse_extender",
+        "vanillapluginsplus",
+        "cacheui",
+    ] {
+        assert_eq!(q(&mut g, &format!("IsDLLLoaded \"{stem}\"")), Ok(XVal::Num(1.0)), "{stem}");
+        assert_eq!(q(&mut g, &format!("IsDLLLoaded \"{stem}.dll\"")), Ok(XVal::Num(0.0)), "{stem}.dll");
+    }
+    // Absent / dynamically-gated / intentional non-installed plugins stay 0 / -1 in vanilla.
+    for name in [
+        "yUI",
+        "pn_nvse",
+        "One One One One",
+        "vheyes-nvse",
+        "NVTF",
+        "NewVegasReloaded",
+        "hot_reload",
+        "No Such Plugin",
+    ] {
         assert_eq!(q(&mut g, &format!("IsPluginInstalled \"{name}\"")), Ok(XVal::Num(0.0)), "{name}");
         assert_eq!(q(&mut g, &format!("GetPluginVersion \"{name}\"")), Ok(XVal::Num(-1.0)), "{name}");
     }
+    assert_eq!(q(&mut g, "IsDLLLoaded \"pn_nvse\""), Ok(XVal::Num(0.0)));
+    // Staging Project Nevada's plugin file activates dynamic pn_nvse reporting (v2).
+    assert!(g.mod_files.write_bytes("NVSE\\Plugins\\pn_nvse.dll", b""));
+    assert_eq!(q(&mut g, "IsPluginInstalled \"pn_nvse\""), Ok(XVal::Num(1.0)));
+    assert_eq!(q(&mut g, "GetPluginVersion \"pn_nvse\""), Ok(XVal::Num(2.0)));
+    assert_eq!(q(&mut g, "IsDLLLoaded \"pn_nvse\""), Ok(XVal::Num(1.0)));
 }
 
 /// The test aid's list of what scripts ask about plugins (`fnv_game::plugin_questions`):

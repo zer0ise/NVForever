@@ -123,3 +123,14 @@ so the written lines match a fresh game (code: `GameStart::parse` in
   that menu while the host plays. With TTW's `001FFFF8`, TTW's start quest moved player 2 to
   TTW's start and opened its message boxes over the character picker [observed:
   TaleOfTwoWastelands.esm with the TTW masters, player 2's run log, 2026-12-21].
+
+## What Doc Mitchell gives, on a guest he never spoke to (#10680)
+
+- VCG01 stage 0 takes the Pip-Boy and glove off the player, and Doc Mitchell's first line gives
+  them back [observed: FalloutNV.esm, as cited in `crates/fnv-game/src/split_premade.rs`]. A guest
+  that joined between the two never got them back in a host's world past that scene [observed:
+  player report R-CV2Z3QCH].
+- Such a guest gets what he gives once the host is past his lines: the Pip-Boy, glove and jumpsuit
+  it does not carry, and the things of his last line for its own tagged skills. The controls its
+  own opening had disabled come back. Its own save has none of it, as he gives it there [design]
+  (code: `crates/fnv-game/src/coop_opening.rs`, `engine/nvforever/src/coop/opening_kit.rs`).

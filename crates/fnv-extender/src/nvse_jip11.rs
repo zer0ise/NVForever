@@ -281,13 +281,14 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let seen: Vec<FormId> = g.detection.pairs.iter().filter(|(&(d, t), (x, _))| d == r && t != r && x.band == fnv_game::detection::Band::Detected).map(|(&(_, t), _)| t).collect();
             refs(g, seen)
         }
-        // The latest detection value of the target by the calling actor, a whole number
-        // [documented: int]; -100 for a pair not measured or a dead detector [documented:
+        // The latest detection value of the target by the calling actor, cut towards 0 to a
+        // whole number [documented: int; observed: #9907, the standing readings of the jobs
+        // det_02, det_03, det_04 and det_08; `+ 0.0` turns a -0 into 0]; -100 for a pair not measured or a dead detector [documented:
         // the value a left cell sets; observed: jip_33_detection_value_unmeasured and
         // w6d8p2_42_detection_level_and_dead_detector (dVal=-100)].
         "getdetectionvalue" => {
             let (Some(r), Some(t)) = (subject.filter(|&r| !g.is_dead(r)), form(args, 0)) else { return Some(Ok(XVal::Num(-100.0))) };
-            XVal::Num(g.detection.get(r, t).map_or(-100.0, |d| d.value.round()))
+            XVal::Num(g.detection.get(r, t).map_or(-100.0, |d| d.value.trunc() + 0.0))
         }
         // `[value] [asModifier]`: none or 0 gives the detection back to the rules
         // [documented].

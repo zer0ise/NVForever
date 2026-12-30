@@ -855,6 +855,38 @@ fn unprefixed_and_prefixed_rads_per_second_resolve_and_allow_plugin_override() {
     assert_eq!(overridden.get_string("HUDMainMenu/RadsPrefixed/string").as_deref(), Some("RAD/S"));
 }
 
+/// Two unprefixed names side by side in a trait of the mod's own, copied into `<string>`,
+/// with the value placed from the label's width (the shape of the Wait menu's needs row in
+/// Sleep Wait Hardcore Needs, Nexus #85148).
+#[test]
+fn a_word_and_its_colon_read_as_a_short_label_and_a_plugin_still_wins() {
+    struct Files {
+        mem: MemSource,
+        strings: crate::GameStrings,
+    }
+    impl Source for Files {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.mem.read(path)
+        }
+        fn game_string(&self, name: &str) -> Option<String> {
+            self.strings.get(name)
+        }
+    }
+    let label = |settings: Vec<(&str, &str)>| {
+        let mem = MemSource::default().with(
+            "menus/needs.xml",
+            r#"<menu name="N"><rect name="Need"><_label> &SStatsH20Abbrev;&sKBColon; </_label>
+  <text name="Label"> <string> <copy src="parent()" trait="_label" /> </string> </text></rect></menu>"#,
+        );
+        let mut ui = Ui::new();
+        ui.load_menu(&Files { mem, strings: crate::GameStrings::from_settings(settings) }, "menus/needs.xml").unwrap();
+        ui.update();
+        ui.get_string("N/Need/Label/string")
+    };
+    assert_eq!(label(vec![]).as_deref(), Some("H2O:"));
+    assert_eq!(label(vec![("SKBCOLON", " -")]).as_deref(), Some("H2O -"));
+}
+
 #[test]
 fn mem_source_game_strings_ignore_case_and_unknown_names_read_empty() {
     // [observed: menu-xml.md §2.4] lookup ignores case; an unknown name is empty text.

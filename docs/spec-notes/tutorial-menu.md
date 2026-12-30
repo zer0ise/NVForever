@@ -143,7 +143,8 @@ values in interface units; the message 0x0007235B]:
   `_SetInCode` on every frame the menu is tiled, as that prefab's comment asks [documented], and
   clicks on the pieces are the hand-built menu's commands: arrows 30, page areas 410 at this
   size, the marker the value under the pointer with the prefab's `_step_height` [documented;
-  design: the marker's own drag traits are not built]. The wheel and the keys stay hand-built;
+  design: the model keeps its grab independently of XML drag traits (menu-xml.md §3.2)].
+  The wheel and the keys stay hand-built;
   the file's `wheelmoved` stays 0.
 - **The marker** is the prefab's own: `y` is the value x `_step_height`, (424 - 32) / 215 = 1.82,
   so 54.70 at 30, 218.79 at 120 and 392 at the bound, the track's end less the marker's 32

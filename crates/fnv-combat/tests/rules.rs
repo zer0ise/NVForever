@@ -2,11 +2,11 @@
 //! projectiles, on hand-made stats and a toy world. The expected numbers follow from the
 //! documented formulas and our CombatTuning defaults.
 
-use fnv_combat::attack::{ClipTiming, Cycle, Event, Input, Phase, RoundReload, Timing};
+use fnv_combat::attack::{ClipPart, ClipTiming, Cycle, Event, Input, Phase, RoundReload, Timing};
 use fnv_combat::damage::{self, Attacker, HitInput, HitPart, NoPerks, Target};
 use fnv_combat::data::{AmmoEffect, ExplosionStats, ProjectileStats, WeaponStats};
 use fnv_combat::melee::NextAttack;
-use fnv_combat::projectile::{blast, swing, swing_reaching, ActorId, CombatWorld, ProjEvent, Projectile, WorldHit};
+use fnv_combat::projectile::{blast, primary_swing_target, swing, swing_reaching, ActorId, CombatWorld, ProjEvent, Projectile, WorldHit};
 use fnv_combat::shot::{self, Seen};
 use fnv_combat::spread::{self, Kick, Stance};
 use fnv_combat::vec::{self, V3};
@@ -1464,7 +1464,7 @@ fn proj(kind: &str, flags: &[&str], speed: f32, gravity: f32) -> ProjectileStats
     ProjectileStats { kind: Some(kind.into()), flags: flags.iter().map(|s| s.to_string()).collect(), speed, gravity, range: 10_000.0, ..ProjectileStats::default() }
 }
 
-fn fly(p: &mut Projectile, w: &Toy, seconds: f32) -> Vec<ProjEvent> {
+fn fly(p: &mut Projectile, w: &dyn CombatWorld, seconds: f32) -> Vec<ProjEvent> {
     let dt = 1.0 / 60.0;
     let mut out = Vec::new();
     for _ in 0..(seconds / dt) as usize {
@@ -1579,6 +1579,96 @@ fn lobbers_timer_proximity_detonation() {
         e => panic!("{e:?}"),
     }
     assert!(!c.alive && c.detonate().is_none());
+}
+
+/// A floor whose hit is broken from `x` on: its normal, or its point too, is no number.
+struct BrokenFloor {
+    x: f32,
+    point_too: bool,
+}
+
+impl CombatWorld for BrokenFloor {
+    fn ray(&self, from: V3, to: V3, ignore: &[ActorId]) -> Option<WorldHit> {
+        let mut h = Toy { actors: vec![], fence: false, wall: None }.ray(from, to, ignore)?;
+        if h.point[0] >= self.x {
+            h.normal = [f32::NAN; 3];
+            if self.point_too {
+                h.point = [f32::NAN; 3];
+                h.distance = f32::NAN;
+            }
+        }
+        Some(h)
+    }
+    fn actors_near(&self, _point: V3, _radius: f32) -> Vec<(ActorId, V3)> {
+        Vec::new()
+    }
+}
+
+/// #10431: a stick of dynamite that rolls onto a surface without a finite normal (or place)
+/// stays where it last was and goes off there on its fuse, at a place that is a number.
+#[test]
+fn a_thrown_stick_on_a_broken_surface_goes_off_where_it_last_was() {
+    let t = CombatTuning::default();
+    for point_too in [false, true] {
+        let stick = ProjectileStats { alt_trigger_timer: 2.5, ..proj("Lobber", &["Explosion", "Alt. Trigger"], 900.0, 1.0) };
+        let mut g = Projectile::spawn(&stick, Some(BOOM), [0.0, 0.0, 120.0], [1.0, 0.0, 0.0], Some(1), G, &t);
+        let floor = BrokenFloor { x: 700.0, point_too };
+        assert!(fly(&mut g, &floor, 2.0).is_empty(), "the fuse still burns");
+        assert!(g.alive && g.landed && g.rolling, "it rolled, then stopped");
+        assert!(vec::finite(g.pos) && vec::finite(g.vel), "{:?} {:?}", g.pos, g.vel);
+        assert!(g.pos[0] > 650.0 && g.pos[0] < 740.0 && g.pos[2] < 2.0, "by the bad surface: {:?}", g.pos);
+        match &fly(&mut g, &floor, 1.0)[..] {
+            [ProjEvent::Explode { point, normal: None, .. }] => assert_eq!(*point, g.pos),
+            e => panic!("{e:?}"),
+        }
+    }
+    // A mine settles there, so it is not lost.
+    let mine = ProjectileStats { alt_trigger_timer: 1.0, alt_trigger_proximity: 100.0, ..proj("Lobber", &["Explosion", "Alt. Trigger"], 0.0, 1.0) };
+    let mut m = Projectile::spawn(&mine, Some(BOOM), [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], Some(1), G, &t);
+    match &fly(&mut m, &BrokenFloor { x: -10.0, point_too: true }, 3.0)[..] {
+        [ProjEvent::Settled { point, normal }] => assert!(vec::finite(*point) && *normal == [0.0, 0.0, 1.0]),
+        e => panic!("{e:?}"),
+    }
+}
+
+/// #10431: a round that goes off where it lands still strikes a surface whose normal alone
+/// is broken (taken as facing it); where the place is broken too, it goes off where it was.
+#[test]
+fn a_round_on_a_broken_surface_goes_off_at_a_place() {
+    let t = CombatTuning::default();
+    let round = proj("Missile", &["Explosion"], 1750.0, 1.5);
+    for point_too in [false, true] {
+        let mut r = Projectile::spawn(&round, Some(BOOM), [0.0, 0.0, 110.0], [1.0, 0.0, 0.0], Some(1), G, &t);
+        let ev = fly(&mut r, &BrokenFloor { x: 0.0, point_too }, 2.0);
+        assert!(!r.alive);
+        match (&ev[..], point_too) {
+            ([ProjEvent::Hit { normal, .. }, ProjEvent::Explode { point, normal: Some(n), .. }], false) => {
+                assert!(vec::finite(*normal) && vec::finite(*n) && vec::finite(*point) && n[2] > 0.0, "{ev:?}")
+            }
+            ([ProjEvent::Explode { point, normal: None, .. }], true) => assert!(vec::finite(*point) && point[2] < 40.0, "{ev:?}"),
+            _ => panic!("{ev:?}"),
+        }
+    }
+}
+
+/// #10431: a flight that is itself no number stops before it moves.
+#[test]
+fn a_speed_that_is_no_number_does_not_move_a_grenade() {
+    let t = CombatTuning::default();
+    let stick = ProjectileStats { alt_trigger_timer: 2.5, ..proj("Lobber", &["Explosion", "Alt. Trigger"], 900.0, 1.0) };
+    let mut g = Projectile::spawn(&stick, Some(BOOM), [5.0, 6.0, 120.0], [1.0, 0.0, 0.0], Some(1), G, &t);
+    g.vel[1] = f32::NAN;
+    let floor = Toy { actors: vec![], fence: false, wall: None };
+    assert!(matches!(&fly(&mut g, &floor, 3.0)[..], [ProjEvent::Explode { point: [5.0, 6.0, 120.0], .. }]));
+}
+
+/// #10431: a blast at no place reaches nobody.
+#[test]
+fn a_blast_at_no_place_reaches_nobody() {
+    let t = CombatTuning::default();
+    let world = Toy { actors: vec![(7, [50.0, 0.0, 30.0], 30.0)], fence: false, wall: None };
+    let e = ExplosionStats { damage: 100.0, radius: 500.0, ..Default::default() };
+    assert!(blast(&world, &t, &e, [f32::NAN; 3], None).is_empty());
 }
 
 /// A thrown grenade (a lobber with a fuse) rolls on after it lands, slowing, and goes off
@@ -1746,6 +1836,93 @@ fn melee_swing_and_blast() {
     // A wall still shields the pack behind it.
     let behind = Toy { wall: Some(100.0), ..pack };
     assert_eq!(blast(&behind, &t, &e, [0.0, 0.0, 30.0], None).iter().map(|b| b.actor).collect::<Vec<_>>(), vec![7]);
+}
+
+#[test]
+fn ordinary_melee_primary_target_selects_one_for_centered_and_aimed_swings() {
+    let t = CombatTuning::default();
+    let eye = [0.0, 0.0, 104.0];
+    let reach = 133.75; // default reach * 1.25 (1H lead pipe)
+    let all_living = |_| true;
+    let center_of = |w: &Toy, fwd: V3, r: f32| w.ray(eye, vec::add(eye, vec::scale(fwd, r)), &[1]).and_then(|h| h.actor);
+    // Centered swings across paired layouts and target radii select exactly one target (#10187).
+    for (left_id, right_id, offset) in [(10u64, 20u64, 32.0f32), (10, 20, 48.0), (20, 10, 32.0), (10, 20, 25.0)] {
+        for radius in [12.0f32, 18.0, 22.0] {
+            let world = Toy { actors: vec![(left_id, [100.0, -offset, 88.0], radius), (right_id, [100.0, offset, 88.0], radius)], fence: false, wall: None };
+            let fwd = [1.0, 0.0, 0.0];
+            let hits = swing_reaching(&world, &t, eye, 0.0, fwd, reach, 1);
+            assert_eq!(hits.len(), 2, "raw swing_reaching still sees both candidates");
+            let chosen = primary_swing_target(eye, fwd, center_of(&world, fwd, reach), hits, all_living).expect("one target selected");
+            assert_eq!(chosen.0, left_id.min(right_id), "centered tie breaks deterministically");
+        }
+    }
+    // Aiming directly toward either actor picks that actor.
+    let paired = Toy { actors: vec![(10, [100.0, -32.0, 88.0], 18.0), (20, [100.0, 32.0, 88.0], 18.0)], fence: false, wall: None };
+    let aim_left = [(-18.0f32).to_radians().cos(), (-18.0f32).to_radians().sin(), 0.0];
+    let aim_right = [(18.0f32).to_radians().cos(), (18.0f32).to_radians().sin(), 0.0];
+    assert_eq!(primary_swing_target(eye, aim_left, center_of(&paired, aim_left, reach), swing_reaching(&paired, &t, eye, 0.0, aim_left, reach, 1), all_living).map(|h| h.0), Some(10));
+    assert_eq!(primary_swing_target(eye, aim_right, center_of(&paired, aim_right, reach), swing_reaching(&paired, &t, eye, 0.0, aim_right, reach, 1), all_living).map(|h| h.0), Some(20));
+
+    // Straight-ahead crosshair actor wins even if a side ray meets them nearer than the center
+    // ray and another actor off to the side is nearer still.
+    let crosshair_vs_side = Toy {
+        actors: vec![
+            (10, [100.0, 15.0, 104.0], 18.0),  // under crosshair (y=0 intersects), nearer on +17.5 deg ray
+            (20, [80.0, -25.0, 104.0], 18.0),  // off crosshair, nearer overall
+        ],
+        fence: false,
+        wall: None,
+    };
+    let fwd = [1.0, 0.0, 0.0];
+    let c_hit = center_of(&crosshair_vs_side, fwd, reach);
+    assert_eq!(c_hit, Some(10), "straight-ahead ray meets actor 10");
+    let hits = swing_reaching(&crosshair_vs_side, &t, eye, 0.0, fwd, reach, 1);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(primary_swing_target(eye, fwd, c_hit, hits, all_living).map(|h| h.0), Some(10));
+
+    // Low creature straight ahead at the player's feet beats a standing actor off to the side
+    // (horizontal alignment across the ground, ignoring vertical pitch drop).
+    let low_vs_side = Toy {
+        actors: vec![
+            (7, [70.0, 0.0, 15.0], 15.0),    // straight ahead at feet (~52 deg below level view)
+            (20, [75.0, 35.0, 104.0], 18.0), // standing actor ~25 deg off to the side
+        ],
+        fence: false,
+        wall: None,
+    };
+    let hits = swing_reaching(&low_vs_side, &t, eye, 0.0, fwd, reach, 1);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(primary_swing_target(eye, fwd, center_of(&low_vs_side, fwd, reach), hits, all_living).map(|h| h.0), Some(7));
+
+    // Living actors come before dead bodies on the ground, even when the body is under the crosshair.
+    let dead_vs_living = Toy {
+        actors: vec![
+            (10, [85.0, 0.0, 104.0], 18.0),  // dead body directly under crosshair
+            (20, [95.0, 28.0, 104.0], 18.0), // living enemy beside it
+        ],
+        fence: false,
+        wall: None,
+    };
+    let hits = swing_reaching(&dead_vs_living, &t, eye, 0.0, fwd, reach, 1);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(primary_swing_target(eye, fwd, center_of(&dead_vs_living, fwd, reach), hits, |id| id != 10).map(|h| h.0), Some(20));
+
+    // Two-handed melee weapon reach (e.g. 1.5x default reach) also selects one primary target.
+    let two_handed_reach = 107.0 * 1.5;
+    let two_handed = Toy {
+        actors: vec![(10, [140.0, -36.0, 88.0], 18.0), (20, [140.0, 36.0, 88.0], 18.0)],
+        fence: false,
+        wall: None,
+    };
+    let hits = swing_reaching(&two_handed, &t, eye, 0.0, fwd, two_handed_reach, 1);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(primary_swing_target(eye, fwd, center_of(&two_handed, fwd, two_handed_reach), hits, all_living).map(|h| h.0), Some(10));
+
+    // Existing obstruction and single low-creature ground fallback behavior are preserved.
+    let walled = Toy { actors: vec![(10, [120.0, 0.0, 88.0], 18.0), (20, [70.0, 20.0, 88.0], 18.0)], fence: false, wall: Some(90.0) };
+    assert_eq!(primary_swing_target(eye, fwd, center_of(&walled, fwd, reach), swing_reaching(&walled, &t, eye, 0.0, fwd, reach, 1), all_living).map(|h| h.0), Some(20));
+    let low = Toy { actors: vec![(7, [70.0, 10.0, 15.0], 15.0)], fence: false, wall: None };
+    assert_eq!(primary_swing_target(eye, fwd, center_of(&low, fwd, 120.0), swing_reaching(&low, &t, eye, 0.0, fwd, 120.0, 1), all_living).map(|h| h.0), Some(7));
 }
 
 #[test]
@@ -2011,4 +2188,40 @@ fn split_beam_applies_30_percent_damage_bonus_after_additive_damage_mods() {
     let d_both = hit(&both, both.projectile_count, &a, &Target::default(), &[], HitPart::default(), 0.99);
     // (22 + 3) * 1.3 / 3 = 10.8333 per beam (32.50 total across 3 beams).
     assert!((d_both.dealt * 3.0 - 32.5).abs() < 1e-3);
+}
+
+/// A script plays a weapon's clip at half speed or moves it: the phase that waits for
+/// the clip ends with it, and an automatic weapon's pause between shots, which waits
+/// for no clip, stays.
+#[test]
+fn a_moved_clip_takes_its_phase_along() {
+    let t = CombatTuning::default();
+    let w = WeaponStats { clip_size: 10, attack_shots_per_sec: 2.0, attack_mult: 1.0, anim_mult: 1.0, ..WeaponStats::default() };
+    let timing = Timing { interval: 0.5, fire_delay: 0.0, reload: 1.0, spin_up: 0.0, rounds: None, attach: None };
+    let mut c = Cycle::new(&w, timing, false, 3);
+    assert_eq!(c.clip_part(), None);
+    c.move_clip(5.0);
+    assert_eq!(c.phase, Phase::Ready, "nothing plays");
+    // Half speed: each step takes half its time back, so 1 s takes 2.
+    c.step(&t, Input { reload: true, carried: 50, ..Input::default() });
+    assert_eq!(c.clip_part(), Some(ClipPart::Reload));
+    let mut seconds = 0.0;
+    while c.reloading() && seconds < 5.0 {
+        c.move_clip(0.05 * (0.5 - 1.0));
+        c.step(&t, Input { dt: 0.05, carried: 50, ..Input::default() });
+        seconds += 0.05;
+    }
+    assert!((seconds - 2.0f32).abs() < 0.11, "{seconds}");
+    assert_eq!(c.magazine, 10);
+    // Moved on past its end, it ends at the next step; moved back, it goes on longer.
+    c.phase = Phase::Reloading { left: 0.8 };
+    c.move_clip(-0.4);
+    assert_eq!(c.phase, Phase::Reloading { left: 0.8 + 0.4 });
+    c.move_clip(9.0);
+    assert_eq!(c.phase, Phase::Reloading { left: 0.0 });
+    c.phase = Phase::Cooldown { left: 0.5 };
+    assert_eq!(c.clip_part(), Some(ClipPart::Attack));
+    c.automatic = true;
+    c.move_clip(0.2);
+    assert_eq!(c.phase, Phase::Cooldown { left: 0.5 }, "its Fire Rate");
 }

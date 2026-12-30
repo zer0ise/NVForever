@@ -75,6 +75,13 @@ Survey of the 76 files under `meshes\effects\` whose names hold "explosion", "im
   [documented: xEdit IPCT "Effect - Duration"], one whose puff comes from add-on nodes for
   its own animation's length [observed: p97b_impact_dirt_still_10052 and two more jobs,
   particles.md §2].
+- **Ready before the first shot** (#10406) [design]: a draw whose pipeline is still compiling
+  is skipped. A weapon's muzzle flash, impact models and marks are loaded in the background
+  when it comes to hand (another actor's: when it is drawn) and drawn once too small to see.
+  `NVF_SHOTS_READY=0` turns it off. With an empty pipeline cache a pistol's first shot shows
+  its flash and its hole after 0.05 s; without this neither is there then, and the hole comes
+  between 0.13 and 0.18 s [observed: the issue queue's pictures of our own build, one run
+  each]. It is not why the short column of dust on wood and concrete is missing.
 - **Not played**: `NiGeomMorpherController` (`explosionsplash.nif`). Played since
   2026-10-20 (particles.md §6): `NiPSysGravityStrengthCtlr`, `NiPSysEmitterSpeedCtlr`,
   `NiPSysEmitterInitialRadiusCtlr` and the other emitter float controllers, keyed birth

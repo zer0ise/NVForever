@@ -568,7 +568,7 @@ and its tests named here]
 `PoseOut::masked`. Test guest: `crates/fnv-codemod/tests/fixtures/rust-sdk-v04-m1`.
 
 **Engine.**
-- `engine/nvf-play/src/codemod_p4a.rs`: the bridge (claims, package reads anchored in the
+- `engine/nvf-codemods/src/codemod_p4a.rs`: the bridge (claims, package reads anchored in the
   mod's folder, batch rays and sweeps through the live queries lent for code-mod calls),
   `motion_prepare` before `PlaySet::Physics` (one call per mod with all its claimed
   actors: the player and the actors another system walks, within 4096 units of the

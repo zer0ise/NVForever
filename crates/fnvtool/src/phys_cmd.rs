@@ -52,7 +52,7 @@ pub fn run(cmd: PhysCmd) -> anyhow::Result<Value> {
                     doc.drops.into_iter().map(|d| d.0).collect()
                 }
             };
-            let mut meshes = if no_meshes { None } else { Meshes::open(&w.lo.data_dir, &w.schema, nif_schema.as_deref())? };
+            let mut meshes = if no_meshes { None } else { Meshes::open_for(&w.lo.data_dir, &w.schema, nif_schema.as_deref(), &w.lo.resolved()?)? };
             with_world(&w, |lo, schema, ix| {
                 let centre = match (cell, world, x, y) {
                     (Some(c), None, None, None) => ix.cell_by_name(&c).ok_or_else(|| anyhow!("no cell {c}"))?,
@@ -78,7 +78,7 @@ pub fn run(cmd: PhysCmd) -> anyhow::Result<Value> {
         PhysCmd::Walk { w, script, cell, world, radius, every, nif_schema, no_meshes } => {
             let text = std::fs::read_to_string(&script).with_context(|| script.display().to_string())?;
             let script = Script::parse(&serde_json::from_str(&text).with_context(|| script.display().to_string())?)?;
-            let mut meshes = if no_meshes { None } else { Meshes::open(&w.lo.data_dir, &w.schema, nif_schema.as_deref())? };
+            let mut meshes = if no_meshes { None } else { Meshes::open_for(&w.lo.data_dir, &w.schema, nif_schema.as_deref(), &w.lo.resolved()?)? };
             with_world(&w, |lo, schema, ix| {
                 let centre = match (cell, world) {
                     (Some(c), None) => ix.cell_by_name(&c).ok_or_else(|| anyhow!("no cell {c}"))?,
@@ -162,13 +162,9 @@ pub(crate) struct Meshes {
 }
 
 impl Meshes {
+    /// The models of a load order: the archives of `plugins` are mounted in load order, as
+    /// the game mounts them (Tale of Two Wastelands' models lie in its plugins' own).
     /// `None` when no NIF schema is given and none sits next to the ESM schema.
-    pub(crate) fn open(data_dir: &Path, esm_schema: &Path, nif_schema: Option<&Path>) -> anyhow::Result<Option<Meshes>> {
-        Meshes::open_for(data_dir, esm_schema, nif_schema, &fnv_vfs::DEFAULT_PLUGINS)
-    }
-
-    /// [`Meshes::open`] with the archives of `plugins`, in load order, as the game mounts
-    /// them: Tale of Two Wastelands' models lie in its plugins' own.
     pub(crate) fn open_for<S: AsRef<str>>(data_dir: &Path, esm_schema: &Path, nif_schema: Option<&Path>, plugins: &[S]) -> anyhow::Result<Option<Meshes>> {
         let dir: PathBuf = match nif_schema {
             Some(d) => d.to_path_buf(),

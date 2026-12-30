@@ -155,46 +155,7 @@ pub const COARSE_THIN_UP_TO: f32 = 0.1;
 /// The Volumetric clouds row's choices, in its order: Off, then the levels ([`CloudLevel`]).
 pub const CLOUD_CHOICES: [&str; 4] = ["Off", "Performance", "Normal", "High"];
 
-/// The level the clouds are drawn at while the row is on [design, 2026-11-23]:
-/// the far buffer's scale (medium.rs [`crate::medium::BUFFER_SCALE`], whatever the source) and how
-/// far apart the refined march probes the support ([`VolumeInputs::probe`]). The fine step, the tile
-/// side and everything else are the same at each. Where the row was an on/off switch, on is Normal.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CloudLevel {
-    Performance,
-    #[default]
-    Normal,
-    /// The look judged by eye on 2026-11-23 as it was.
-    High,
-}
-
-impl CloudLevel {
-    /// The name the row shows and the INI keeps ([`CLOUD_CHOICES`]).
-    pub fn name(self) -> &'static str {
-        match self {
-            CloudLevel::Performance => "Performance",
-            CloudLevel::Normal => "Normal",
-            CloudLevel::High => "High",
-        }
-    }
-
-    /// What the main pass's render size is divided by for the medium's far buffer.
-    pub fn buffer_scale(self) -> f64 {
-        match self {
-            CloudLevel::Performance => 4.0,
-            CloudLevel::Normal => 3.0,
-            CloudLevel::High => crate::medium::BUFFER_SCALE,
-        }
-    }
-
-    /// The factor on the refined march's coarse spacing ([`coarse_spacing`]).
-    pub fn probe_factor(self) -> f32 {
-        match self {
-            CloudLevel::Performance | CloudLevel::Normal => 2.0,
-            CloudLevel::High => 1.0,
-        }
-    }
-}
+pub use nvf_platform::quality_governor::CloudLevel;
 
 /// The most fine cells a block of the refined march holds (march `VC_BLOCK_MOST`): its entry or
 /// exit is bracketed by at most four halvings [engineering choice: the coarse spacing over the near

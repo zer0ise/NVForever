@@ -44,7 +44,8 @@ struct NifSurface {
     holes: vec4<f32>,
     // The edge band's colour (linear).
     holes_edge: vec4<f32>,
-    // Soft intersections: x the fade distance (game units), 0 for none.
+    // Soft intersections: x the fade distance (game units), 0 for none. w 1: an alpha-tested
+    // shape whose texture is black where it is clear (NifSurface::clear_black), 0 otherwise.
     soft: vec4<f32>,
     // PIPBOY_SCREEN (nif_material.rs NifSurface::pipboy_a): x the roll up (share of the
     // canvas's height), y the wash (gain 1 - y on display values), z display value added,

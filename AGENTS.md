@@ -287,7 +287,7 @@ animation and AI overrides, UI/HUD overlays, and audio.
 - **Expose clean opt-in seams, not internal hacks.** Prefer bounded, owner-scoped state
   queries, lifecycle events, and transactional overrides (with rollback on guest error and
   clean teardown on mod unload or save restore) over exposing raw Bevy/ECS internals. Keep
-  bridges beside the subsystem (`engine/nvf-play/src/codemods/`,
+  bridges beside the subsystem (`engine/nvf-codemods/src/codemods/`,
   `engine/nvforever/src/codemod_*.rs`), reset stateful hooks on save load,
   `Moment::Restart` and exterior worldspace changes, and register a save hook only when
   persistence is explicitly desired.

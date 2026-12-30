@@ -5,7 +5,7 @@
 //! the wiki export; docs/spec-notes/jip-scripts-10.md].
 
 use crate::traits::*;
-use fnv_game::game::{Game, InstKey, RunCtx};
+use fnv_game::game::{COMPILED_BASE, Game, InstKey, RunCtx, TEMP_REF_BASE};
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 use std::collections::BTreeSet;
@@ -95,9 +95,13 @@ fn listed(g: &Game, q: FormId) -> bool {
 
 /// The mod index that owns a script's extra data: the calling script's file (its FormID's
 /// first byte) [documented: "the parent mod of the calling script"]; 0xFF for a script of
-/// no file (the console, a runtime script) [hypothesis].
+/// no file (the console, a runtime script, or a `CompileScript` handle in
+/// `COMPILED_BASE..TEMP_REF_BASE`) [hypothesis].
 fn calling_mod(g: &Game) -> u8 {
-    g.other.script.map_or(NO_MOD, |s| (s.0 >> 24) as u8)
+    match g.other.script {
+        Some(s) if !(COMPILED_BASE..TEMP_REF_BASE).contains(&s.0) => (s.0 >> 24) as u8,
+        _ => NO_MOD,
+    }
 }
 
 /// [`calling_mod`] of a script of no file.
@@ -182,9 +186,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             refs(g, qs)
         }
         "clearactivequest" => {
-            if g.ui.active_quest.take().is_some() {
-                g.ui.active_quest_count += 1;
-            }
+            g.ui.clear_active();
             zero
         }
         // `quest stage`: as SetStage, then GetStage is the stage even below the highest

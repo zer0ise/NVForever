@@ -1784,9 +1784,11 @@ fn an_unloaded_actor_with_no_low_level_processing_runs_no_package() {
     assert_eq!(g.evaluate_package(far), Some(id(P_MORNING)));
     set(&mut g, G_HOUR, 13.0);
     g.frames(60 * 11);
+    assert_eq!(g.extra[&here].current_package, Some(id(P_DEFAULT)));
+    // Out of the loaded area the choice comes more slowly (#10481).
+    g.frames(60 * 111);
     assert_eq!(g.extra[&far].current_package, Some(id(P_MORNING)));
     assert_eq!(g.extra[&plain_far].current_package, Some(id(P_DEFAULT)));
-    assert_eq!(g.extra[&here].current_package, Some(id(P_DEFAULT)));
 }
 
 #[test]
@@ -1874,4 +1876,163 @@ fn a_package_goes_on_when_its_own_begin_script_made_its_condition_fail() {
     let mut g = start(Box::leak(Box::new(f)), r);
     set(&mut g, G_SPENT, 0.0);
     assert_eq!(g.update_package(FormId(r)), None);
+}
+
+/// How soon a changed condition shows, seconds, for each of `actors` that takes up another
+/// package within `seconds`; the condition changes `after` seconds into the game.
+fn seconds_to_notice(g: &mut Game, actors: &[FormId], after: u64, seconds: u64) -> Vec<(FormId, f64)> {
+    set(g, G_SWITCH, 0.0);
+    g.frames(60 * after);
+    let had: Vec<_> = actors.iter().map(|a| g.extra[a].current_package).collect();
+    let start = g.time;
+    set(g, G_SWITCH, 1.0);
+    let mut out: Vec<(FormId, f64)> = Vec::new();
+    for _ in 0..60 * seconds {
+        g.tick();
+        for (a, had) in actors.iter().zip(&had) {
+            if g.extra[a].current_package != *had && !out.iter().any(|(x, _)| x == a) {
+                out.push((*a, g.time - start));
+            }
+        }
+    }
+    out
+}
+
+/// In the loaded area everybody looks for a new package about every 20 s, within about a
+/// second of each other [observed: job p152a_fixed_condition_beside_10408]; EvaluatePackage
+/// does not wait for it (#10481).
+#[test]
+fn loaded_actors_choose_every_20_s_in_step() {
+    let f = fixture();
+    let interval = fnv_game::ai::PACKAGE_INTERVAL;
+    assert_eq!(interval, 20.0);
+    let actors = [id(REF_A), id(REF_K), id(REF_L)];
+    for after in [3, 11, 19] {
+        let mut g = game(&f, Some(interval));
+        set(&mut g, G_HOUR, 12.0);
+        let seen = seconds_to_notice(&mut g, &actors, after, 22);
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        let (first, last) = seen.iter().fold((f64::MAX, 0.0f64), |(lo, hi), (_, t)| (lo.min(*t), hi.max(*t)));
+        // SCAN_STEP on top of the second the turns are spread over.
+        assert!(last - first <= 1.3, "in step: {seen:?}");
+        assert!((first - (20.0 - after as f64)).abs() <= 1.3, "at the common turn: {seen:?}");
+    }
+    let mut g = game(&f, Some(interval));
+    set(&mut g, G_HOUR, 12.0);
+    g.frames(60 * 3);
+    set(&mut g, G_SWITCH, 1.0);
+    g.frames(60);
+    assert_ne!(g.extra[&id(REF_A)].current_package, Some(id(P_COND)), "not before its turn");
+    assert_eq!(g.evaluate_package(id(REF_A)), Some(id(P_COND)), "asked for, at once");
+}
+
+/// Out of the loaded area an actor looks more rarely [observed: 20 to 125 s, job
+/// p152b_fixed_condition_away_10408]; coming into it, it keeps step with those inside (#10481).
+#[test]
+fn an_unloaded_actor_chooses_every_120_s_until_its_cell_loads() {
+    let f = fixture();
+    let far = id(REF_FAR);
+    let far_game = || {
+        let mut g = game(&f, Some(fnv_game::ai::PACKAGE_INTERVAL));
+        set(&mut g, G_HOUR, 12.0);
+        g.evaluate_package(far);
+        g
+    };
+    let mut g = far_game();
+    let seen = seconds_to_notice(&mut g, &[far], 3, 125);
+    assert!(matches!(seen.as_slice(), [(_, t)] if (100.0..=121.0).contains(t)), "{seen:?}");
+
+    let mut g = far_game();
+    set(&mut g, G_SWITCH, 0.0);
+    g.frames(60 * 3);
+    set(&mut g, G_SWITCH, 1.0);
+    g.loaded_cells.insert(id(CELL_FAR));
+    g.frames(60 * 22);
+    assert_eq!(g.extra[&far].current_package, Some(id(P_COND)), "at the loaded pace, not 120 s on");
+}
+
+/// The player comes back: the actors there choose at once, and every 20 s from then on
+/// [observed: job p157_coming_back_random_package_10408] (#10481).
+#[test]
+fn actors_choose_at_once_when_their_cell_loads_and_count_from_there() {
+    let f = fixture();
+    let far = id(REF_FAR);
+    let mut g = game(&f, Some(fnv_game::ai::PACKAGE_INTERVAL));
+    set(&mut g, G_HOUR, 12.0);
+    set(&mut g, G_SWITCH, 0.0);
+    g.evaluate_package(far);
+    g.frames(60 * 7);
+    set(&mut g, G_SWITCH, 1.0);
+    g.frames(60 * 3);
+    assert_ne!(g.extra[&far].current_package, Some(id(P_COND)));
+    g.set_loaded([id(CELL), id(CELL_FAR)].into());
+    g.frames(2);
+    assert_eq!(g.extra[&far].current_package, Some(id(P_COND)), "at once");
+    let back = g.time;
+    set(&mut g, G_SWITCH, 0.0);
+    while g.extra[&far].current_package == Some(id(P_COND)) && g.time < back + 60.0 {
+        g.tick();
+    }
+    assert!((19.5..=20.5).contains(&(g.time - back)), "{}", g.time - back);
+}
+
+/// EvaluatePackage starts the 20 s again [hypothesis, from job
+/// p152a_fixed_condition_beside_10408] (#10481).
+#[test]
+fn evaluate_package_restarts_the_interval() {
+    let f = fixture();
+    let a = id(REF_A);
+    let mut g = game(&f, Some(fnv_game::ai::PACKAGE_INTERVAL));
+    set(&mut g, G_HOUR, 12.0);
+    set(&mut g, G_SWITCH, 1.0);
+    g.frames(60 * 13);
+    assert_eq!(g.evaluate_package(a), Some(id(P_COND)));
+    let asked = g.time;
+    set(&mut g, G_SWITCH, 0.0);
+    while g.extra[&a].current_package == Some(id(P_COND)) && g.time < asked + 60.0 {
+        g.tick();
+    }
+    assert!((19.5..=20.5).contains(&(g.time - asked)), "{}", g.time - asked);
+}
+
+/// A Must Reach Location package under way stays through the periodic choices though its own
+/// condition fails; EvaluatePackage drops it at once [observed: jobs
+/// p152a_fixed_condition_beside_10408, p152b_fixed_condition_away_10408].
+#[test]
+fn must_reach_location_holds_against_a_failed_condition_until_evaluate_package() {
+    let f = fixture();
+    let k = id(REF_K);
+    let mut g = game(&f, Some(fnv_game::ai::PACKAGE_INTERVAL));
+    set(&mut g, G_SWITCH, 1.0);
+    g.frames(2);
+    assert_eq!(g.extra[&k].current_package, Some(id(P_GUARD_REACH)));
+    set(&mut g, G_SWITCH, 0.0);
+    g.frames(60 * 45);
+    assert_eq!(g.extra[&k].current_package, Some(id(P_GUARD_REACH)));
+    assert_eq!(g.evaluate_package(k), Some(id(P_DEFAULT)));
+}
+
+/// #9505: when an actor's package began is known for a change of package (game hours since
+/// then, a fast travel's included), and for the first package of an actor enabled in play
+/// (no earlier than its enabling); not for the first choice of one there all along.
+#[test]
+fn how_long_a_package_has_run_is_known_from_its_change_or_its_actors_enabling() {
+    let f = fixture();
+    let mut g = game(&f, None);
+    let a = id(REF_A);
+    set(&mut g, G_HOUR, 12.0);
+    assert_eq!(g.update_package(a), Some(id(P_DEFAULT)));
+    assert_eq!(g.package_age_hours(a), None, "there all along");
+    set(&mut g, G_HOUR, 8.0);
+    assert_eq!(g.update_package(a), Some(id(P_MORNING)));
+    assert_eq!(g.package_age_hours(a), Some(0.0));
+    set(&mut g, G_DAYS_PASSED, 5.0 + 2.0 / 24.0);
+    assert!((g.package_age_hours(a).unwrap() - 2.0).abs() < 1e-3, "{:?}", g.package_age_hours(a));
+    // Enabled in play: its first package began no earlier than that.
+    g.extra.remove(&a);
+    g.world.set_enabled(a, false).unwrap();
+    fnv_game::functions::refs::enable_ref(&mut g, a, false).unwrap();
+    set(&mut g, G_DAYS_PASSED, 5.0 + 3.0 / 24.0);
+    assert_eq!(g.update_package(a), Some(id(P_MORNING)));
+    assert!((g.package_age_hours(a).unwrap() - 1.0).abs() < 1e-3, "{:?}", g.package_age_hours(a));
 }

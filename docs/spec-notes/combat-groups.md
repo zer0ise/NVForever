@@ -94,10 +94,25 @@ town's side.
     themselves, and it only brackets the reach: between 2,280 and 2,990 units outdoors,
     between 1,270 and 1,770 indoors, which fits the tables above.
   - `IsInCombat` reads 1 for the one that only notices, with the player as its combat target,
-    so in the original it does not tell who calls.
+    so in the original it does not tell who calls. Nor is it a mere alert: the same recordings
+    show it with its weapon out and closing in on the player all the while (actor-behaviour.md
+    §2.3, #10426).
   - HELIOS One, the player standing at (-2987, -648): 0x0009A260 noticed them in 24 of 25
     readings and never detected them. It brought in none of the four robots at their
     stations 490 to 1,240 units from the player.
+- **Against an NPC, too, only a comrade that detects the enemy calls** [observed: #9213, job
+  `p162j`, 2026-12-28; B set on C by script from 1,600 to 2,900 units, A's own value for C -21 to
+  -29]: with C cloaked B never detected it and A joined in 0 of 9, though B fought it each time;
+  uncloaked B detected it in 8 of 9 and A joined in the same 8, 0.1 to 1.6 s later.
+  - **NVForever** (`Game::raise_alarms`, `Game::joins_against_npc`): an actor that fights an NPC
+    it has not itself detected (it noticed it, a script set it on it, or it was hit) keeps its
+    call back and sends it once it detects it. Its comrades that are that NPC's enemies too go
+    into Combat with it at once, as they do about a player (§5); each calls on when it detects it
+    itself. One with an alarm about that enemy already (it heard a shot) is still passed over
+    [design: not measured, observer check 9213-noticed-player-and-walls]. That a hit alone does
+    not call is [hypothesis].
+  - Assistance (combat-ai.md §10.3) is as it was: whoever sees an ally fight takes a grudge
+    against its foes by its Assistance, whether or not the ally detects them [design].
 - **NVForever** (#8021): an alarm reaches **3,000 units outdoors** (also where the sender's
   cell is not known) and **1,500 units in an interior**, from the actor that sends it
   (`Game::alarm_reach`, `ALARM_REACH_EXTERIOR`, `ALARM_REACH_INTERIOR`) [observed: the tables
@@ -315,10 +330,16 @@ killed Gibson's dogs.
   alarmed in it, and until #9882 those without a view searched, so an early kill left
   `[DANGER]` or `[CAUTION]` behind.
 - **Left as they were, not tried in the original**: targets other than a player (their
-  foes' comrades are called at once and search), and one that had noticed the player for
-  itself (Alert) before the first fight began. Indoors the rule is the same, as in
+  foes' comrades are called at once and search). Indoors the rule is the same, as in
   the original [observed: capture job `p53C_indoors_8021_9443`, 2026-12-24, #9892: called
   without having detected the player they joined after about 2 s or more, and stayed out when
   the first was dead by then].
+- **One that had noticed the player itself** (Alert) before the first fight began joins after the
+  same delay as one that knows nothing. Until then, and if the caller dies first, it walks at the
+  player for as long as it notices them (actor-behaviour.md §2.3, #10426). In the original two
+  of a gang went for the player in 22 of 24 cases before their comrade fought, so no call starts
+  that [observed: #10426, 2026-12-29]; that a call turns it into a fight is [design]. Until #10426 it was passed over, so it came later than one that had
+  seen nothing. One that heard a shot of the player's, was hurt or was called before is still
+  passed over [design: not measured].
 - **Not as observed yet**: one that joined and never detected the player searches after the fight as any
   Lost fighter does, up to 5 minutes [hypothesis].

@@ -257,8 +257,8 @@ fn mcm_mass(ui: &mut fnv_ui::Ui, args: &[XVal], value: Value) {
 /// `locus` is on added, up to the menu's root, which `exclude_root` leaves out; any other
 /// trait as GetUIFloatAlt reads it [documented: GetUIFloatInherited; observed: hud.md §14,
 /// the page's example `HUDMainMenu/RadiationMeter/radiation_text/depth` -50, and 0 with
-/// ExcludeMenuRoot]. Whether a parent without `locus` stops the sum is open
-/// [hypothesis: it does not; the page counts "all parent tiles with an active locus"].
+/// ExcludeMenuRoot]. A parent with locus zero is skipped without stopping the sum
+/// [observed: w6d13_02, docs/spec-notes/ext-last-core.md].
 fn inherited(g: &mut Game<'_>, path: &str, exclude_root: bool) -> Option<f64> {
     let (tile_path, name) = path.rsplit_once(['/', '\\'])?;
     if !["x", "y", "depth"].iter().any(|t| t.eq_ignore_ascii_case(name)) {

@@ -10,7 +10,7 @@
 use fnv_actor::player_clips::Stance;
 use nvf_assets::anim_blend::Layer;
 
-use super::{TAG_AIM, TAG_ATTACK};
+use super::{View, TAG_AIM, TAG_ATTACK};
 
 /// One clip layer as the line shows it.
 struct Shown<'a> {
@@ -33,17 +33,44 @@ fn shows(tag: u32) -> bool {
     (TAG_AIM..TAG_AIM + 3).contains(&tag) || (TAG_ATTACK..TAG_ATTACK + 3).contains(&tag)
 }
 
+/// Longer than any aim clip's cross-over, seconds.
+const SETTLED: f32 = 10.0;
+
+/// The seconds the aim clips' cross-overs of the rig of `view` take on top of the frame's
+/// own: `ahead`, how far the aim's clock is ahead of it, or all they need where the classic
+/// playback's camera cuts to the body (`cut`). Eased over instead, the body came up from
+/// the target screen's steep look in front of that camera (#9478). The first-person arms
+/// pitch with the view and keep their pace.
+pub(super) fn catch_up(view: View, cut: bool, ahead: f32) -> f32 {
+    if cut && view == View::Third {
+        SETTLED
+    } else {
+        ahead.max(0.0)
+    }
+}
+
 fn line(shot: u32, pitch: f32, to_mark: Option<f32>, stance: Stance, clips: &[Shown]) -> String {
     let mark = to_mark.map_or_else(|| "no mark".to_string(), |p| format!("{:.1}° from the eye to the mark", p.to_degrees()));
+    format!("vats mode: body aim at shot {shot}: pitch {:.1}° ({mark}), stance {stance:?}; clips: {}", pitch.to_degrees(), listed(clips))
+}
+
+fn listed(clips: &[Shown]) -> String {
     let clips: Vec<String> = clips.iter().map(|c| format!("{} {:.2} (to {:.2}, faded in {:.2})", c.clip, c.weight, c.target, c.ease)).collect();
-    let clips = if clips.is_empty() { "none".to_string() } else { clips.join(", ") };
-    format!("vats mode: body aim at shot {shot}: pitch {:.1}° ({mark}), stance {stance:?}; clips: {clips}", pitch.to_degrees())
+    if clips.is_empty() { "none".to_string() } else { clips.join(", ") }
+}
+
+fn shown(layers: &[Layer]) -> Vec<Shown<'_>> {
+    layers.iter().filter(|l| shows(l.tag)).map(|l| Shown { clip: &l.clip.name, weight: l.weight, target: l.target, ease: l.ease }).collect()
+}
+
+/// Log the pose the classic playback starts with, before its first shot.
+pub(super) fn log_start(pitch: f32, stance: Stance, layers: &[Layer]) {
+    bevy::log::info!("vats mode: body aim as the playback starts: pitch {:.1}°, stance {stance:?}; clips: {}", pitch.to_degrees(), listed(&shown(layers)));
 }
 
 /// Log the pose of shot `shot`, just posed with `layers`, at `pitch`.
 pub(super) fn log(shot: u32, pitch: f32, eye: [f32; 3], mark: Option<[f32; 3]>, stance: Stance, layers: &[Layer]) {
-    let clips: Vec<Shown> = layers.iter().filter(|l| shows(l.tag)).map(|l| Shown { clip: &l.clip.name, weight: l.weight, target: l.target, ease: l.ease }).collect();
-    bevy::log::info!("{}", line(shot, pitch, mark.map(|p| pitch_to(eye, p)), stance, &clips));
+    bevy::log::info!("{}", line(shot, pitch, mark.map(|p| pitch_to(eye, p)), stance, &shown(layers)));
 }
 
 #[cfg(test)]
@@ -64,6 +91,16 @@ mod tests {
             "vats mode: body aim at shot 2: pitch -6.0° (-5.1° from the eye to the mark), stance Stand; clips: 2hrAim 0.94 (to 0.93, faded in 1.00), 2hrAimDown 0.06 (to 0.07, faded in 0.50)"
         );
         assert_eq!(line(1, 0.0, None, Stance::Sneak, &[]), "vats mode: body aim at shot 1: pitch 0.0° (no mark), stance Sneak; clips: none");
+    }
+
+    /// #9478: the body in front of the playback's camera is at its aim from the first frame;
+    /// the arms, and every other frame, keep the usual cross-over.
+    #[test]
+    fn the_body_is_at_its_aim_where_the_playback_s_camera_cuts_to_it() {
+        assert_eq!(catch_up(View::Third, true, 0.0), SETTLED);
+        assert_eq!(catch_up(View::First, true, 0.0), 0.0);
+        assert_eq!(catch_up(View::Third, false, 0.01), 0.01);
+        assert_eq!(catch_up(View::Third, false, -0.01), 0.0);
     }
 
     #[test]

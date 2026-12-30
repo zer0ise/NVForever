@@ -242,11 +242,12 @@ pub fn data_plugins(game: &GameInstall) -> Result<Vec<String>, InstallError> {
     Ok(names)
 }
 
-/// A folder a plugin search does not enter: a hidden one, the game's asset folders
-/// (`meshes`, `textures` and the like), and an installer's (`fomod`, `optional`, `docs`).
+/// A folder a plugin search does not enter: a hidden one, a `.mohidden` folder
+/// (case-insensitive, #7235), the game's asset folders (`meshes`, `textures` and the like),
+/// and an installer's (`fomod`, `optional`, `docs`).
 fn skip_plugin_dir(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    n.starts_with('.') || matches!(n.as_str(), "meshes" | "textures" | "sound" | "music" | "video" | "menus" | "interface" | "scripts" | "facegen" | "shaders" | "lodsettings" | "trees" | "materials" | "distantlod" | "lsdata" | "fomod" | "meta" | "optional" | "docs" | "source" | "__macosx" | "target")
+    n.starts_with('.') || n.ends_with(".mohidden") || matches!(n.as_str(), "meshes" | "textures" | "sound" | "music" | "video" | "menus" | "interface" | "scripts" | "facegen" | "shaders" | "lodsettings" | "trees" | "materials" | "distantlod" | "lsdata" | "fomod" | "meta" | "optional" | "docs" | "source" | "__macosx" | "target")
 }
 
 /// Collect plugin files under `dir`. `depth` is how many folders are left to enter.
@@ -406,7 +407,9 @@ pub fn mod_content_layers(mods: &Path) -> Vec<PathBuf> {
     ordered.into_iter().map(|p| mod_content_root(&p)).collect()
 }
 
-/// Every mod folder under `mods`, in name order, as a content layer.
+/// Every mod folder under `mods`, in name order, as a content layer, leaving out
+/// hidden folders, [`skip_plugin_dir`], and [`not_a_mod_folder`] (maintainer decision
+/// on #7235, 2026-12-29).
 ///
 /// This does not read `mod-order.txt`. A folder the launcher turned off is still here,
 /// and the launcher's order is not applied. A start that was given `--mod-layer` uses
@@ -422,7 +425,7 @@ pub fn mod_folder_layers(mods: &Path) -> Vec<PathBuf> {
         .filter_map(|e| {
             let path = e.path();
             let name = e.file_name().to_str()?.to_string();
-            if !path.is_dir() || name.starts_with('.') || skip_plugin_dir(&name) {
+            if !path.is_dir() || name.starts_with('.') || skip_plugin_dir(&name) || not_a_mod_folder(&name) {
                 return None;
             }
             Some((name, path))
@@ -819,7 +822,14 @@ pub fn sync(home: &EngineHome, game: &GameInstall) -> Result<PluginSync, Install
         Err(e) => return Err(InstallError::Io(path, e)),
     };
     let mods = home.mods();
-    let found = mod_plugin_map(&mods);
+    let mut found = mod_plugin_map(&mods);
+    let overwrite = home.overwrite();
+    if overwrite.is_dir() {
+        let over_map = std::sync::Arc::make_mut(&mut found);
+        for (name, path) in plugins_in_tree(&overwrite) {
+            over_map.insert(name.to_ascii_lowercase(), path);
+        }
+    }
     let present = present_plugins_in(game, &found)?;
     let added = list.add_new(&present);
     let written = !added.is_empty() || !path.exists();
@@ -1286,14 +1296,16 @@ mod layer_tests {
         let t = std::env::temp_dir().join(format!("nvf-not-mods-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let mods = t.join("mods");
-        for name in ["Real Mod", "Config", "GameRoot", "NVSE", "Sound", "Armour_separator"] {
+        for name in ["Real Mod", "Config", "GameRoot", "NVSE", "Sound", "fomod", ".git", "Armour_separator"] {
             std::fs::create_dir_all(mods.join(name)).unwrap();
         }
         let names = |paths: Vec<std::path::PathBuf>| paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // Without --mod-layer, mod_folder_layers omits non-mod folders too (#7235).
+        assert_eq!(names(mod_folder_layers(&mods)), ["Real Mod"]);
         // Not named in the file: only the real mod is a layer.
         assert_eq!(names(mod_content_layers(&mods)), ["Real Mod"]);
         // Named and on in the file: still not a layer.
-        std::fs::write(t.join("mod-order.txt"), "+Config\r\n+GameRoot\r\n+Real Mod\r\n").unwrap();
+        std::fs::write(t.join("mod-order.txt"), "+Config\r\n+GameRoot\r\n+fomod\r\n+Real Mod\r\n").unwrap();
         assert_eq!(names(mod_content_layers(&mods)), ["Real Mod"]);
         std::fs::remove_dir_all(&t).ok();
     }
@@ -1307,5 +1319,46 @@ mod layer_tests {
         for name in ["Real Mod", "Configurable Stuff", "NVSE Plugins Pack", "Separator Mod", "Data"] {
             assert!(!not_a_mod_folder(name), "{name}");
         }
+    }
+
+    #[test]
+    fn sync_discovers_plugins_in_overwrite_folder() {
+        let t = std::env::temp_dir().join(format!("nvf-sync-overwrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let home = crate::EngineHome::new(t.join("home"));
+        let game_root = t.join("FNV");
+        let data = game_root.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(home.overwrite().join("Sub.mohidden")).unwrap();
+        std::fs::create_dir_all(home.overwrite().join("SUB.MOHIDDEN")).unwrap();
+        std::fs::write(data.join("FalloutNV.esm"), b"TES4").unwrap();
+        std::fs::write(home.overwrite().join("OverOnly.esp"), b"TES4").unwrap();
+        std::fs::write(home.overwrite().join("Hidden.esp.mohidden"), b"TES4").unwrap();
+        std::fs::write(home.overwrite().join("Sub.mohidden/HiddenSub.esp"), b"TES4").unwrap();
+        std::fs::write(home.overwrite().join("SUB.MOHIDDEN/HiddenSub2.esp"), b"TES4").unwrap();
+        let game = crate::GameInstall::open(&data).unwrap();
+        let s = super::sync(&home, &game).unwrap();
+        assert!(s.present.iter().any(|n| n == "OverOnly.esp"), "present={:?}", s.present);
+        assert!(s.added.iter().any(|n| n == "OverOnly.esp"), "added={:?}", s.added);
+        for hidden in ["Hidden.esp.mohidden", "HiddenSub.esp", "HiddenSub2.esp"] {
+            assert!(!s.present.iter().any(|n| n.eq_ignore_ascii_case(hidden)), "unexpected {hidden} in present={:?}", s.present);
+            assert!(!s.added.iter().any(|n| n.eq_ignore_ascii_case(hidden)), "unexpected {hidden} in added={:?}", s.added);
+        }
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn plugins_in_tree_skips_mohidden_dirs_and_files() {
+        let t = std::env::temp_dir().join(format!("nvf-plugins-mohidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("Sub.mohidden")).unwrap();
+        std::fs::create_dir_all(t.join("Sub.MOHIDDEN")).unwrap();
+        std::fs::write(t.join("Visible.esp"), b"").unwrap();
+        std::fs::write(t.join("Hidden.esp.mohidden"), b"").unwrap();
+        std::fs::write(t.join("Sub.mohidden/Hidden.esp"), b"").unwrap();
+        std::fs::write(t.join("Sub.MOHIDDEN/Hidden2.esp"), b"").unwrap();
+        let found: Vec<String> = super::plugins_in_tree(&t).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(found, ["Visible.esp"]);
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

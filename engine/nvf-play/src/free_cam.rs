@@ -150,7 +150,7 @@ fn take_requests(
     mut cams: Query<(&Transform, &mut Projection), With<PlayerCamera>>,
     mut default_vfov: Local<Option<f32>>,
     talk: Option<Res<crate::dialogue_zoom::DialogueZoom>>,
-    kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    kill_cam: Option<Res<crate::camera_hooks::KillCamState>>,
 ) {
     let Some(mut st) = script else { return };
     let Some(rt) = st.rt.as_mut() else { return };
@@ -219,7 +219,7 @@ fn take_requests(
 
 /// Fly the free camera and put the view there; after `place_camera`, so it wins.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn fly(
+pub fn fly(
     real: Res<Time<Real>>,
     (keys, buttons): (crate::pad::ActionButtons<KeyCode>, Res<ButtonInput<MouseButton>>),
     motion: Res<AccumulatedMouseMotion>,

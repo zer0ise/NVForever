@@ -177,9 +177,9 @@ pub fn set_stack_figures(on: bool) {
 
 /// The XATO Activation Prompt of reference `form_id`, else of its base (an ACTI).
 pub fn activation_prompt(sim: &SimState, form_id: u32) -> Option<String> {
-    // NVForever's poker tables are blackjack tables in the plugins (`crate::poker_tables`).
-    if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(form_id)) {
-        return Some(crate::poker_tables::prompt().into());
+    // NVForever's poker tables are blackjack tables in the plugins (`nvf_minigames::poker_tables`).
+    if let Some(prompt) = crate::minigame_hooks::poker_table_prompt(sim, fnv_sim::FormId(form_id)) {
+        return Some(prompt.into());
     }
     let own = sim.refs.get(fnv_sim::FormId(form_id)).and_then(|r| r.prompt.clone());
     own.or_else(|| sim.base_of(form_id).and_then(|b| sim.forms.get(b)).and_then(|b| b.prompt.clone()))
@@ -209,15 +209,15 @@ impl Prompt {
 
     /// Whether a mod's second action joins this prompt: it has an action to stand beside
     /// and no second one of the engine's own.
-    fn takes_mod_second(&self, claim: Option<&crate::codemod_p2c::ModSecondAction>) -> bool {
+    fn takes_mod_second(&self, claim: Option<&crate::codemod_hooks::ModSecondAction>) -> bool {
         claim.is_some() && self.second.is_none() && !self.action.is_empty()
     }
 
     /// With the second action a code mod claimed on this reference (`second-action-v04`,
-    /// `crate::codemod_second_action`): the mod's word on Ready Item, and its word for
+    /// `crate::codemod_hooks::SECOND`): the mod's word on Ready Item, and its word for
     /// Activate when it gave one. The engine's own second action, where there is one,
     /// stays; without a claim the prompt is left as it is.
-    pub(crate) fn with_mod_second(mut self, claim: Option<&crate::codemod_p2c::ModSecondAction>, bindings: Option<&crate::bindings::Bindings>) -> Prompt {
+    pub(crate) fn with_mod_second(mut self, claim: Option<&crate::codemod_hooks::ModSecondAction>, bindings: Option<&crate::bindings::Bindings>) -> Prompt {
         if !self.takes_mod_second(claim) {
             return self;
         }
@@ -225,15 +225,15 @@ impl Prompt {
         if let Some(word) = &claim.activate_word {
             self.action = word.clone();
         }
-        let key = bindings.map(|b| b.prompt(crate::codemod_second_action::SECOND)).unwrap_or_else(|| "R)".into());
+        let key = bindings.map(|b| b.prompt(crate::codemod_hooks::SECOND)).unwrap_or_else(|| "R)".into());
         self.second = Some((key, claim.word.clone()));
         self
     }
 
     pub fn of(t: &Targeted, sim: &SimState) -> Prompt {
         let (mut action, mut name) = outcome::prompt(&t.name, &t.action);
-        if crate::poker_tables::is_poker_table(sim, fnv_sim::FormId(t.form_id)) {
-            name = crate::poker_tables::name().into();
+        if let Some(poker_name) = crate::minigame_hooks::poker_table_name(sim, fnv_sim::FormId(t.form_id)) {
+            name = poker_name.into();
         }
         // Session changes share the script reader's authority; XATO below still wins
         // (docs/spec-notes/string-settings.md).
@@ -250,10 +250,21 @@ impl Prompt {
         if t.crime && matches!(t.action, Action::Take { .. }) {
             action = crate::pipboy::labels::verb("sSteal", "Steal").into();
         }
+        // Quick Use (`bQuickUse` / `bRealtimeQuickUse`): holding Shift on a quick-usable
+        // world item previews Equip / Use in the crosshair prompt [design].
+        if matches!(t.action, Action::Take { .. }) && crate::activate::quick_use_held() {
+            if let Some(base) = sim.base_of(t.form_id).and_then(|b| sim.forms.get(b)) {
+                if let BaseData::Item(item) = &base.data {
+                    if let Some(verb) = crate::activate::quick_use_verb(item) {
+                        action = fnv_util::words::tr(verb).into();
+                    }
+                }
+            }
+        }
         // An Activation Prompt (XATO) of the reference, else of its activator base, in
         // place of the action word; not over a lock or an inaccessible door
         // (docs/spec-notes/cells-refs.md §3) [hypothesis: which states it replaces].
-        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible | Action::Revive { .. } | Action::Player) {
+        if !matches!(t.action, Action::Locked { .. } | Action::UsePassword | Action::Unlock | Action::Name | Action::Hostile | Action::Inaccessible | Action::Revive { .. } | Action::Player | Action::Listen { .. }) {
             if let Some(p) = activation_prompt(sim, t.form_id) {
                 action = p;
             }
@@ -868,7 +879,7 @@ fn draw(
         Option<Res<crate::aim_zoom::TrueSights>>,
         Option<Res<crate::aim_zoom::Scope>>,
         Option<Res<crate::player::ViewDriven>>,
-        Option<Res<crate::kill_cam::KillCam>>,
+        Option<Res<crate::camera_hooks::KillCamState>>,
         Option<Res<crate::tweaks::TweakSettings>>,
         Option<Res<crate::vats_mode::VatsMode>>,
     ),
@@ -876,14 +887,14 @@ fn draw(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut kit: Local<Option<Kit>>,
-    (mut shown, mut mod_second, mut sweep, campfires, p2c): (Local<Option<Prompt>>, Option<ResMut<crate::codemod_second_action::ShownSecond>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>),
+    (mut shown, mut mod_second, mut sweep, campfires, p2c): (Local<Option<Prompt>>, Option<ResMut<crate::codemod_hooks::ShownSecond>>, Option<ResMut<crate::test_aid::activation_sweep::ActivationSweep>>, Option<Res<crate::campfire::Campfires>>, Option<Res<crate::codemod_hooks::CodemodWorldHooks>>),
     mut root: Query<&mut Visibility, With<Root>>,
     (mut crosses, mut bars, mut rings): (
         Query<(&Cross, &mut Visibility, &mut Node, Option<&mut ImageNode>), (Without<Root>, Without<look::Ring>)>,
         Query<(&Drawn, &mut Visibility, &mut Node, &mut BackgroundColor, &mut Outline, Option<&Children>), (Without<Root>, Without<Cross>, Without<look::Ring>)>,
         look::Rings,
     ),
-    (texts, (roots, mut rebuild, mut seen), glance, arm, arm_seat, script, fx): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild, Local<u32>), Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::armwrestle::ArmScreen>>, Option<Res<crate::armwrestle_coop::ArmSeat>>, Option<Res<crate::script::ScriptState>>, Option<Res<crate::codemod_p3c::Phase3cBridge>>),
+    (texts, (roots, mut rebuild, mut seen), glance, minigames, script, fx): (Query<Entity, With<Texts>>, (Query<Entity, With<Root>>, crate::interface::HudRebuild, Local<u32>), Option<Res<crate::pipboy::glance::Glance>>, Option<Res<crate::minigame_hooks::MinigameState>>, Option<Res<crate::script::ScriptState>>, Option<Res<crate::codemod_hooks::CodemodFxHooks>>),
 ) {
     // A mod's second action is on the screen only if this pass gets to draw it.
     if let Some(m) = mod_second.as_deref_mut().filter(|m| m.0.is_some()) {
@@ -911,7 +922,7 @@ fn draw(
     // (the opening's wake-up, `crate::player::ViewDriven`): only subtitles then [owner
     // 2026-10-24: "E) Talk Doc Mitchell" showed in the starting bed sequence].
     let held = driven.is_some_and(|d| d.0);
-    // Nor while a kill camera plays (`crate::kill_cam`) [owner's playtest request #1034],
+    // Nor while a kill camera plays (`nvf_play_photo::kill_cam`) [owner's playtest request #1034],
     // nor under the weapon wheel (docs/design/weapon-wheel.md §7).
     let killcam = kill_cam.is_some_and(|k| k.active());
     // Nor while the classic VATS style chooses targets: the pointer and the target screen
@@ -919,7 +930,9 @@ fn draw(
     // no crosshair and no prompt].
     // Nor while it plays its queued attacks (`VatsMode::playing_back`).
     let targeting = vats.is_some_and(|v| v.classic_target().is_some() || v.playing_back());
-    let playing = *state.get() == PlayState::Playing && !creator.is_some_and(|c| c.is_open()) && !held && !killcam && !targeting && !wheel.is_some_and(|w| w.is_open());
+    // Nor while this player listens to another's conversation (`crate::coop_listen`): the
+    // dialogue menu has the screen, as in a conversation of its own.
+    let playing = *state.get() == PlayState::Playing && !crate::coop_listen::holds_input() && !creator.is_some_and(|c| c.is_open()) && !held && !killcam && !targeting && !wheel.is_some_and(|w| w.is_open());
     // What the idle keeps off the screen, once per target.
     let kept = held.then(|| target.0.as_ref().map(|t| t.name.clone())).flatten();
     if kept != logged.3 {
@@ -1000,8 +1013,8 @@ fn draw(
     // Nor over an arm-wrestling match: its card holds the keys (in co-op it stays up while
     // playing). Nor is the crosshair itself over the bout and its result, drawn by the
     // table's own HUD (`ArmSeat::hud`): it sat on the clasped hands [design].
-    let wrestling = arm.is_some_and(|a| a.0.is_some());
-    let bout = arm_seat.is_some_and(|a| a.hud);
+    let wrestling = minigames.as_deref().is_some_and(|m| m.armwrestle_open);
+    let bout = minigames.as_deref().is_some_and(|m| m.armwrestle_hud);
     locks.movement |= pip_up || bout;
     locks.rollover |= wrestling;
     let aimed = target.0.as_ref().is_some_and(Targeted::prompted);
@@ -1100,7 +1113,7 @@ fn draw(
     // a HUD mod that hides or moves `HUDMainMenu/Info` (or `InfoWrap`) offscreen
     // suppresses the hand-built prompt so no duplicate draws alongside its replacement.
     let want = target.0.as_ref().filter(|t| !info_hidden && !locks.rollover && t.prompted() && !barred(t) && !crate::quick_loot::holds_input()).map(|t| {
-        let claim = p2c.as_deref().and_then(|b| b.second_action_for(t.form_id));
+        let claim = p2c.as_deref().and_then(|b| b.0.second_action_for(t.form_id));
         let own = Prompt::bound(t, &sim, bindings.as_deref()).with_second(t, campfires.as_deref(), bindings.as_deref());
         // The Tweaks tab's crosshair key hides the prompt with the crosshair (`Root` above).
         if own.takes_mod_second(claim.as_ref()) && !tweaks.as_ref().is_some_and(|t| t.crosshair_hidden) {
@@ -1296,7 +1309,7 @@ mod tests {
     /// with no action, and where the engine's own second action already stands.
     #[test]
     fn a_mods_second_action_joins_the_prompt() {
-        use crate::codemod_p2c::ModSecondAction;
+        use crate::codemod_hooks::ModSecondAction;
         let claim = |activate: Option<&str>| ModSecondAction { mod_id: "mod-a".into(), target: 0x501, word: "Light fire".into(), activate_word: activate.map(str::to_owned) };
         let p = prompt("Activate", "Campfire", None).with_mod_second(Some(&claim(Some("Craft"))), None);
         assert_eq!((p.action.as_str(), p.second.clone()), ("Craft", Some(("R)".to_string(), "Light fire".to_string()))));
@@ -1306,6 +1319,14 @@ mod tests {
         assert_eq!(prompt("", "Rock", None).with_mod_second(Some(&claim(None)), None).second, None, "no action to stand beside");
         let own = Prompt { second: Some(("R)".into(), "Light fire".into())), ..prompt("Craft", "Campfire", None) };
         assert_eq!(own.clone().with_mod_second(Some(&ModSecondAction { mod_id: "m".into(), target: 0x501, word: "Other".into(), activate_word: None }), None), own);
+    }
+
+    #[test]
+    fn crosshair_prompt_tracks_name_and_action_without_refresh() {
+        let shown = Some(prompt("Use", "Valve", None));
+        assert_eq!(shown, Some(prompt("Use", "Valve", None)));
+        assert_ne!(shown, Some(prompt("Use", "Switch", None)));
+        assert_ne!(shown, Some(prompt("Turn", "Valve", None)));
     }
 
     fn prompt(action: &str, name: &str, figures: Option<[&str; 2]>) -> Prompt {

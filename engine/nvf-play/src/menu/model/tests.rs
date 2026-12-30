@@ -2710,6 +2710,35 @@ fn quantity_select_short_keys_container_barter_inventory_and_weightless_pickup()
 }
 
 #[test]
+fn optional_patch_setting_only_marks_script_changed_when_needed() {
+    use crate::menu::{sync_quantity_select_short_keys, ActiveMenu, QuantitySelectShortKeys};
+    use crate::script::ScriptState;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = bevy::prelude::World::new();
+    world.init_resource::<ActiveMenu>();
+    world.insert_resource(ScriptState::over_no_plugins());
+    let read = |world: &bevy::prelude::World| {
+        world.resource::<ScriptState>().rt.as_ref().unwrap().game.get_optional_patch("bQttSelectShortKeys")
+    };
+    assert!(read(&world));
+    world.run_system_once(sync_quantity_select_short_keys).unwrap();
+    assert!(!read(&world));
+    world.clear_trackers();
+    world.run_system_once(sync_quantity_select_short_keys).unwrap();
+    assert!(!world.is_resource_changed::<ScriptState>());
+    world.insert_resource(QuantitySelectShortKeys(true));
+    world.run_system_once(sync_quantity_select_short_keys).unwrap();
+    assert!(world.is_resource_changed::<ScriptState>());
+    assert!(read(&world));
+    world.resource_mut::<ScriptState>().rt.as_mut().unwrap().game.set_optional_patch("bQttSelectShortKeys", false);
+    world.clear_trackers();
+    world.run_system_once(sync_quantity_select_short_keys).unwrap();
+    assert!(!world.is_resource_changed::<ScriptState>());
+    assert!(!read(&world));
+}
+
+#[test]
 fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
     use crate::menu::{sync_quantity_select_short_keys, ActiveMenu, MenuPlugin, QuantitySelectShortKeys};
     use crate::PlayState;
@@ -2924,7 +2953,7 @@ fn barter_prices_its_rows_through_the_code_mod_barter_price_hook() {
     assert_eq!(count(&mut w, 0x14, RIFLE), 0);
 }
 
-/// #9697: with a Code Mods `barter-price` hook registered (the hooks.wat fixture doubles
+/// #9697: with a Code Mods `barter-price` hook registered (the test runtime doubles
 /// the quote), the live barter menu's quotes come through the hook in both directions:
 /// selling the Pistol pays 180 (double its 90), buying the Varnish Rifle asks 660 (double
 /// 330), and Accept settles the hooked caps.
@@ -2935,7 +2964,7 @@ fn the_barter_price_hook_doubles_the_live_barter_quotes() {
     let refs: &'static RefTable = Box::leak(Box::new(f.refs));
     let mut sim = crate::sim::SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) };
     let mut script = crate::script::ScriptState::over_no_plugins();
-    crate::codemods::m3b_tests::load_hooks(&mut script);
+    crate::codemod_hooks::install_barter_test_hook(&mut script);
     let rt = script.rt.as_mut().unwrap();
     let mut m = MenuModel::open_barter(&mut sim.world, FormId(BOX_REF), FormId(BOX_REF), FormId(CAPS), 100.0, 0).unwrap();
     let price = |m: &MenuModel, side: Side, name: &str| {

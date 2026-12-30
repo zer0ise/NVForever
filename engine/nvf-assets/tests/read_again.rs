@@ -648,3 +648,91 @@ fn reading_again_changes_nothing() {
     assert_eq!(counters(), loaded);
     assert_eq!(stores(&game.world), before);
 }
+
+/// #10622: a weapon's `##` part whose own controller (Active, no manager, clamped) ends
+/// hidden is not drawn on a model nobody holds. It stays in the model for the clips of the
+/// hand that holds it, and it is no clip: a gun or a mine does not become an animated rig.
+#[test]
+fn weapon_parts_whose_controller_ends_hidden_lie_hidden() {
+    const ACTIVE: u16 = 8;
+    const CLAMP: u16 = 4;
+    const MANAGED: u16 = 0x20;
+    let _turn = turn();
+    let mut nif = Nif::default();
+    nif.add("BSFadeNode", vec![]);
+    let plain = lit(&mut nif, 0);
+    let data = corners(&mut nif, 1.0, true, None, LIST);
+    // Node, shape, its controller's flags and its keys (none: a value of its own).
+    type Part = (&'static str, &'static str, Option<(u16, &'static [(f32, bool)])>);
+    const HIDES: &[(f32, bool)] = &[(0.0, true), (0.5, false), (1.0, false)];
+    const SHOWS: &[(f32, bool)] = &[(0.0, false), (0.5, true)];
+    let parts: [Part; 9] = [
+        ("##Bolts", "Bolts:0", Some((ACTIVE | CLAMP, HIDES))),
+        ("##Flame", "Flame:0", Some((ACTIVE | CLAMP, &[]))),
+        ("##Body", "Body:0", Some((ACTIVE | CLAMP, SHOWS))),
+        ("##Slide", "Slide:0", None),
+        ("##Blinks", "Blinks:0", Some((ACTIVE, HIDES))),
+        ("##Managed", "Managed:0", Some((ACTIVE | CLAMP | MANAGED, HIDES))),
+        ("##Asleep", "Asleep:0", Some((CLAMP, HIDES))),
+        // A second part of the first one's name, without a controller.
+        ("##Bolts", "Bolts:1", None),
+        ("Frame", "Frame:0", None),
+    ];
+    let mut children = Vec::new();
+    for (node, shape, controller) in parts {
+        // Two nodes deep: the controller's node need not be the shape's own parent.
+        let shape = nif.shape(shape, 14, &[plain], data, NONE);
+        let inner = nif.node("Inner", 14, NONE, &[shape]);
+        let inner = nif.add("NiNode", inner);
+        let mut own = NONE;
+        if let Some((flags, keys)) = controller {
+            let stored = if keys.is_empty() {
+                NONE
+            } else {
+                let mut out = vec![];
+                words(&mut out, &[keys.len() as u32, 5]); // constant keys
+                for &(time, shown) in keys {
+                    floats(&mut out, &[time]);
+                    out.push(u8::from(shown));
+                }
+                nif.add("NiBoolData", out)
+            };
+            let interpolator = nif.add("NiBoolInterpolator", [vec![0], stored.to_le_bytes().to_vec()].concat());
+            let mut out = vec![];
+            words(&mut out, &[NONE]);
+            halves(&mut out, &[flags]);
+            floats(&mut out, &[1.0, 0.0, 0.0, 1.0]);
+            words(&mut out, &[nif.blocks.len() as u32 + 1, interpolator]);
+            own = nif.add("NiVisController", out);
+        }
+        let node = nif.node(node, 14, own, &[inner]);
+        children.push(nif.add("NiNode", node));
+    }
+    nif.blocks[0].1 = nif.node("Gun", 14, NONE, &children);
+    let mut game = Game::with_room("at-rest", made_nif::nif(&nif.blocks, &nif.strings));
+
+    let model = game.stores();
+    let names = |shapes: Vec<&nvf_assets::model::PreparedShape>| shapes.iter().map(|s| s.name.clone().unwrap()).collect::<Vec<_>>();
+    let all = parts.map(|(_, shape, _)| shape);
+    assert_eq!(names(model.shapes.iter().collect()), all, "a hand's weapon has every part, for its clips to show");
+    let resting = ["Body:0", "Slide:0", "Blinks:0", "Managed:0", "Asleep:0", "Bolts:1", "Frame:0"];
+    assert_eq!(names(model.shapes_at_rest().map(|(_, s)| s).collect()), resting);
+    // The places are those in the whole list.
+    assert!(model.shapes_at_rest().all(|(i, s)| model.shapes[i].name == s.name));
+
+    // Not played: nothing to make the model a rig of its own on the ground, and where one is
+    // drawn for another reason, the part is hidden there and the others are not.
+    let rig = model.rig.as_ref().expect("the controllers play when the file is an effect");
+    assert!(rig.idle.is_none() && rig.door.is_none() && rig.groups.is_empty());
+    let hidden: Vec<usize> = (0..rig.nodes.len()).filter(|&i| rig.nodes[i].hidden).collect();
+    assert_eq!(hidden.iter().map(|&i| rig.nodes[i].name.as_deref().unwrap()).collect::<Vec<_>>(), ["##Bolts", "##Flame"]);
+
+    // The same when a worker thread prepared it; a script's
+    // attachment keeps the file's own flags.
+    drop(game);
+    let mut game = Game::with_room("at-rest-worker", made_nif::nif(&nif.blocks, &nif.strings));
+    let model = game.deferred();
+    assert_eq!(names(model.shapes_at_rest().map(|(_, s)| s).collect()), resting);
+    let attached = game.ctx(|c| c.model_for_attachment(PATH)).unwrap();
+    assert_eq!(attached.shapes_at_rest().count(), all.len());
+}

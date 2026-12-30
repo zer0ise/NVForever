@@ -1,6 +1,6 @@
-//! The roulette table of the roulette menu (`nvf_play::roulette`,
+//! The roulette table of the roulette menu (`nvf_minigames::roulette`,
 //! docs/spec-notes/roulette.md §6): the game's models drawn by a camera of their own into
-//! a picture the menu shows behind its text ([`nvf_play::roulette::RouletteView`]).
+//! a picture the menu shows behind its text ([`nvf_minigames::roulette::RouletteView`]).
 //!
 //! - The table is the casino's roulette model (CSNO MOD4, `NV_Roulette-Table<x>.NIF`): the
 //!   felt, the wheel (`Roulette_Wheel`) in its housing, the ball (`Ball`, under the turning
@@ -8,7 +8,7 @@
 //!   sequences (9.83 s each) turn the wheel, run the ball round and down into a pocket, and
 //!   fly the camera from above the felt to the wheel [observed: the file's nodes and
 //!   sequences]. Betting, the model stands in its stored pose; a spin plays one of the three
-//!   (`nvf_play::roulette::Phase::Spinning`), held at its end while the result shows.
+//!   (`nvf_minigames::roulette::Phase::Spinning`), held at its end while the result shows.
 //! - The ball comes to rest at the same place on the wheel in a given sequence; the wheel is
 //!   turned about its axis by the angle that brings the spun pocket under it
 //!   [hypothesis: the original's way of matching the result is not known]. A pocket's angle
@@ -32,7 +32,7 @@
 //!   the camera) are not read].
 //! - The pointer: a ray from the camera through the pointer meets the felt's plane; the
 //!   nearest bet point within reach is the one under the pointer
-//!   ([`nvf_play::roulette::RoulettePointer`]).
+//!   ([`nvf_minigames::roulette::RoulettePointer`]).
 
 use crate::lockpick_view::{local_of, node_index, sampled};
 use bevy::asset::RenderAssetUsages;
@@ -48,7 +48,7 @@ use fnv_game::roulette::{self as rules, WHEEL_STRIP};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::{ModelCtx, PreparedModel, Rig};
 use nvf_play::pause::AidTime;
-use nvf_play::roulette::{Phase, RoulettePointer, RouletteScreen, RouletteView};
+use nvf_minigames::roulette::{Phase, RoulettePointer, RouletteScreen, RouletteView};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -291,10 +291,10 @@ pub fn table_lamp(commands: &mut Commands, felt: Vec3) -> Entity {
 /// the floor or the walls [design].
 pub const FURNITURE_MAX: f32 = 120.0;
 
-/// What would stand in the menu camera's way at a world table (`nvf_play::roulette::
+/// What would stand in the menu camera's way at a world table (`nvf_minigames::roulette::
 /// table_staff`): its actors, and the small models about it.
 pub fn in_the_way(sim: &nvf_play::sim::SimState, play: &nvf_play::PlayWorld, models: &mut ModelCtx, table: fnv_sim::FormId) -> Vec<fnv_sim::FormId> {
-    nvf_play::roulette::table_staff(sim, table)
+    nvf_minigames::roulette::table_staff(sim, table)
         .into_iter()
         .filter(|r| {
             if sim.is_actor(r.0) {
@@ -483,7 +483,7 @@ fn show(
         } else if let (Some(t), Some(a)) = (s.table_ref, drawn.world) {
             let staff = sim.as_deref().zip(play.as_deref()).map(|(sim, play)| in_the_way(sim, play, &mut models, t)).unwrap_or_default();
             info!("roulette view: {} things at the table hidden: {staff:?}", staff.len());
-            for r in sim.as_deref().map_or_else(|| vec![t], |sim| nvf_play::roulette::table_twins(sim, play.as_deref(), t, "roulette")).into_iter().chain(staff) {
+            for r in sim.as_deref().map_or_else(|| vec![t], |sim| nvf_minigames::roulette::table_twins(sim, play.as_deref(), t, "roulette")).into_iter().chain(staff) {
                 let more = hide_ref(r.0, &refs, &mut visibility);
                 drawn.hidden.extend(more);
             }
@@ -551,7 +551,7 @@ fn show(
     }
     drawn.eye = (eye, aim);
     // The chips: this player's at the bet points, the others' at the same wheel beside them.
-    let others: &[nvf_play::roulette::OtherBets] = s.coop.as_ref().map_or(&[], |c| c.others.as_slice());
+    let others: &[nvf_minigames::roulette::OtherBets] = s.coop.as_ref().map_or(&[], |c| c.others.as_slice());
     let mut key: String = s.table.bets.iter().map(|(b, a)| format!("{}={a};", b.point)).collect();
     for o in others {
         key.push_str(&format!("|{}:", o.player));

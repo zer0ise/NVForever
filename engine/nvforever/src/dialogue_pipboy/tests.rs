@@ -402,11 +402,7 @@ fn dialogue_pipboy_honors_and_hot_swaps_set_biped_model_path_alt() {
         let world = app.world().resource::<ActorWorld>();
         let script = app.world().resource::<nvf_play::script::ScriptState>();
         let game = &script.rt.as_ref().unwrap().game;
-        let overrides = crate::player_body::equipped_biped_models(
-            &world.actors,
-            &[A],
-            |id| game.biped_model_path_overrides(id),
-        );
+        let overrides = crate::player_body::equipped_biped_models(&world.actors, &[A], game);
         assert_eq!(
             resolved_model_path_with_biped_models(world, &[A], None, &overrides).as_deref(),
             Some(r"meshes\dialogue_pip_b.nif"),
@@ -434,11 +430,7 @@ fn dialogue_pipboy_honors_and_hot_swaps_set_biped_model_path_alt() {
         let world = app.world().resource::<ActorWorld>();
         let script = app.world().resource::<nvf_play::script::ScriptState>();
         let game = &script.rt.as_ref().unwrap().game;
-        let overrides = crate::player_body::equipped_biped_models(
-            &world.actors,
-            &[A],
-            |id| game.biped_model_path_overrides(id),
-        );
+        let overrides = crate::player_body::equipped_biped_models(&world.actors, &[A], game);
         assert!(overrides.is_empty());
         assert_eq!(
             resolved_model_path_with_biped_models(world, &[A], None, &overrides).as_deref(),

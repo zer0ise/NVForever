@@ -6,7 +6,9 @@ use nvf_assets::{
     model::ModelCtx,
 };
 use nvf_play::hitvol::ActorParts as HitParts;
-use nvf_play::{codemods::Launch, control::Pov, script::fixtures};
+use nvf_codemods::codemod_save_fixture;
+use nvf_codemods::codemods::Launch;
+use nvf_play::control::Pov;
 
 const CAPE_COMPONENT: &[u8] =
     include_bytes!("../../../../examples/codemods/cape/test-component.wasm");
@@ -313,11 +315,11 @@ fn codemod_cape_runs_in_production_mirror_and_bone_override_schedule() {
     )
     .unwrap();
     install(&mut app, &mut launch);
-    fixtures::insert_codemod_save_fixture(&mut app, &launch);
+    codemod_save_fixture::insert_codemod_save_fixture(&mut app, &launch);
     app.world_mut()
         .spawn((Transform::from_xyz(0., 105., 180.), PlayerCamera));
     let root = app.world_mut().run_system_once(spawn_rig).unwrap();
-    let host = nvf_play::codemods::visual_host(app.world().resource::<ScriptState>()).unwrap();
+    let host = nvf_codemods::codemods::visual_host(app.world().resource::<ScriptState>()).unwrap();
     // This checks the schedule, not the ~1 ms tick deadline: a loaded runner that
     // pauses the thread past it would stop the tier and fail the frames below.
     host.lock().unwrap().set_visual_epochs(u64::MAX / 2);
@@ -473,7 +475,7 @@ fn mirror_publishes_base_pose_even_across_a_visual_override() {
         crate::nif_mirror::NifMirrorPlugin,
         BoneOverridePlugin,
     ))
-    .insert_resource(fixtures::over_plugins(&[]));
+    .insert_resource(nvf_play::script::fixtures::over_plugins(&[]));
     let parent = app.world_mut().spawn(Transform::IDENTITY).id();
     let skel = Arc::new(PreparedSkeleton {
         names: vec![Some("Actor Root".into()), Some(ANCHOR.into())],

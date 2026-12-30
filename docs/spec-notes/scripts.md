@@ -186,11 +186,11 @@ the unknown opcode 0x127C) decodes with values only [observed]. The functions an
   carry these codes in source order; no shipped unit names them]; 44 Attack4, 47
   Attack4IS, 50 Attack5, 62 Attack7, 201 JamB, 223 Stagger [observed: the PlayGroup calls
   of Project Nevada 2.5's and Unofficial Patch NVSE Plus 1.7.3's compiled scripts beside
-  their source, each name with one code in every unit that has it]; 167 PipBoy, 178
-  PipBoyChild [documented: xEdit wbDefinitionsCommon.pas wbAttackAnimationEnum], matching
-  `schemas/fnv/gameplay.json`'s `AttackAnimation`; 229 JumpLand, 236–239 JumpLoopForward,
-  Backward, Left and Right, 241–244 JumpLandForward, Backward, Left and Right
-  [documented: https://geckwiki.com/index.php?title=AnimGroups]).
+  their source, each name with one code in every unit that has it]; all 245 codes
+  [documented: https://geckwiki.com/index.php?title=AnimGroups], which every code above
+  agrees with. PipBoy is 226 and PipBoyChild 240 there; 167 and 178 are xEdit's codes for
+  them in the attack animation field of records (`schemas/fnv/gameplay.json`'s
+  `AttackAnimation`), and `AttackThrow8ISDown` and `ReloadB` here).
 - **enum, form type**: GetIsObjectType's parameter, stored as an animation group is
   (xEdit's `ptFormType`). 27 Container [observed: Project Nevada - Core.esm 2.5,
   `obj.GetIsObjectType Container` compiled to `B1 11 04 00 01 00 1B 00`; no shipped unit
@@ -574,18 +574,58 @@ function does. Tests run the VM in strict mode; the game runs it in lenient mode
   §2.6 runs the same statements as a jump by the stored count [hypothesis, from 5A].
 - Calls: the explicit reference (`Ref.Func`, the `0x001C` prefix or `r` before `X`) is
   resolved first, then every argument (references through the reference list; `SCRV`
-  entries read the local variable), then `Host::call`. **A call on an empty reference
-  variable stops the script for this run**, silently in the game [documented: GECK wiki
-  Ref Variable, Eval and Let pages, owner export 2026-10-09; docs/spec-notes/script-language.md §7.3 row
-  1]; here it is traced as `call_failed`, once per (script record, function): a record's
-  script runs every frame, so a repeated failure would trace every frame (#1112); result,
-  stage and console scripts trace every time [design]. A `Set` whose expression stopped the script
-  leaves its variable unchanged [documented: Let, "a failed set stops the script"].
-  Until round 4 the call read 0 and the script went on. In the original with xNVSE 6.4.9,
-  a function script run through CallFunction **went on** after `rE.GetDisabled` on an
-  unset `ref`, alone and as an `if` condition (the arm not taken) [observed: o5_00,
-  2026-10-31; observer-checks.md check 14]; whether a quest or object script run by the
-  game does the same is not captured.
+  entries read the local variable), then `Host::call`. A call on an empty
+  reference is the next point.
+- **A call on an empty reference**, for the game's own functions and an extender's alike
+  [observed: captures p169_empty_reference_calls_10551, p170_empty_reference_self_10551,
+  p171_empty_reference_last_10551 and p172_empty_reference_player_10551 (#10551), p180
+  (#10586), p196_empty_reference_object_script_10655 and p197_cass_caravan_trigger_10655
+  (#10655); 1.4.0.525, xNVSE 6.4.9, JIP LN 57.30]:
+
+  | Where the call stands | What happens |
+  |---|---|
+  | Quest script, a line of its own | the script stops for this run, whatever came before: the rest of the block and its later blocks of the event do not run. What was set before stays set, and the next run starts from the top. The same for a variable whose reference was deleted, which reads 0 |
+  | Object script, a line of its own | goes on; the call acts on the reference the last call on a line of its own named. With no such call before it, or when a call without a reference in front came after that one, on a line of its own or in a `set`, it acts on the script's own object. `Disable` is no exception |
+  | Function called from a quest script | the function stops, the script that called it goes on (tried only with no call before) |
+  | Function called from an object script | goes on, and acts on the calling object |
+  | Function a plugin runs (CallFunction, no calling object) | stops; after a `player.` call on a line of its own it goes on and acts on the player. A `set … to player.X` does not count as such a call |
+  | In a `set`, `if` or `let`, any script | goes on: a `set` gives 0, an `if` reads 0, a `let` leaves its variable as it was |
+
+  In Cass's quest the script of the caravan sites' trigger (0x001618C4, placed as 0x0017463E
+  and 0x0017463F, which have no linked reference) calls on Cass on a line of its own, sets a
+  variable to its own linked reference and disables the variable: the trigger goes and Cass
+  stays [observed: p197]. That any function without a reference in front makes the script's
+  own object the last again, also one that needs none, is [hypothesis].
+
+  NVForever follows the table (`Exec::empty_line_call`, `Vm::line_call`; #10586) but for
+  these, which are as they were before it: one of the game's functions gives 0 and the
+  script goes on, an extender's called by name stops it.
+  - A function called from an object script: `Disable` acted on the calling object [observed:
+    p170], but what a call before it changes there is not measured.
+  - An object script where, after a call on a reference, there stands a call in an `if` or a
+    `let`, a `set` to a call on another reference, or a function's `Call`: not measured.
+    A call in a function a plugin runs is treated so too, one without a reference included.
+  - A function called after its caller called on a reference on a line of its own. The
+    original goes on there [observed: captures w4g_05 and w4g_06, whose caller had called
+    on the player]; on what the call acts is not known.
+  - Not measured: result, stage, dialogue, terminal, effect, item and console scripts, a
+    function a plugin runs with a calling object, and a calling reference that is itself an
+    expression (`a[0].Disable`).
+  - A `let`, which stops the script until #9364 is in.
+
+  And what it adds to the table:
+  - In a function a plugin runs, a call after one on any reference acts on that reference;
+    the captures show it for the player [hypothesis].
+  - Each block of a script starts with no call before it [hypothesis].
+  - Functions measured to take an empty reference themselves (`SetClass`, `ProjectUITile`
+    and the others of `Host::allows_null_receiver`) still do, in every script.
+  - One of the game's functions called so is traced as `call_failed`, once per (script
+    record, function), as a record's script runs every frame (#1112); result, stage and
+    console scripts trace every time. An extender's that stops a script is traced as a
+    script error [design].
+
+  NellisArtilleryScript's call stands in an `if`, so its script goes on (#1600). The quest
+  scripts the rule can reach: `fnvtool script empty-refs`.
 - **Return ends the script for this run**, not just its block: a later block of the same
   event does not run [documented: GECK wiki Adding an Options Menu, owner export 2026-10-09; script-language.md
   §7.3 row 2, which lists the five shipped units where this can matter].
@@ -1655,8 +1695,9 @@ Mitchell's house, acted at once [decision]. **Reads take one frame**
 pause only after steps that change the game (`capture_steps.py`).
 
 Names: `player`, a hex FormID, an Editor ID of any record, `scripted:<SCPT>[#n]` (the
-n-th placed reference whose base runs that script) and `placed:<base>` (the first placed
-reference of a base form).
+n-th placed reference whose base runs that script), `placed:<base>` (the first placed
+reference of a base form) and `door-to:<cell>` (the load door nearest the player, in its
+interior or worldspace, that leads into the cell) [design: test aids].
 
 Output: `observations`; `steps` (frame and error of each action); `given_errors`;
 `events` (§3.8 kinds: `quest_started/stopped/completed/failed`, `stage_set` with the
@@ -1816,8 +1857,11 @@ and Trudy's lines in the VCG02 / VCG03 part are still `say_info` / `say_first` i
 ## Wave 6D-10 Live Clean-Room Time, Time Multiplier & FormList Baselines
 
 - **Calendar globals, `GetCurrentTime` & `GetDayOfWeek`:** verified start calendar (`2281/9/18, h=12.02, dp=5.50, ts=30.0`), `GetCurrentTime` tracks `GameHour` (`12.02 -> 15.50`), and `GetDayOfWeek` advances modulo 7 (`5, +1=6, +7=5`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730), 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_19_time_globals_current_time_weekday_and_days_passed` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_19_time_globals_current_time_weekday_and_days_passed|gl(2281/9/18,h=12.02,dp=5.50,ts=30.0)|ct=12.02->15.50|dow(5,+1=6,+7=5)|gdp(0=5.501,oct13=5.501,oct19=-0.499,y82=289.501,h15=5.646)`; zero DLL, PDB, or third-party source consulted].
-- **`GetGlobalTimeMultiplier` / `SetGlobalTimeMultiplier` & `RefreshCurrentClimate`:** `GetGlobalTimeMultiplier`/`SetGlobalTimeMultiplier` round-trip (`1.00, 0.50, 2.00`), and `RefreshCurrentClimate` returns `0` (`ref=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_20_global_time_mult_session_time_and_moon_phase_edges` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_20_global_time_mult_session_time_and_moon_phase_edges|tm(1.00,0.50,2.00)|ref=0|mp(0=2,+3=2,+12=2,inv=2,trq=2)|sess(dt=0.547,gt=1)`; zero DLL, PDB, or third-party source consulted].
+- [documented: GECK Wiki, RefreshCurrentClimate, known issue] In some cases the original command has no effect unless `SetWeather` runs immediately beforehand. [design] NVForever deliberately accepts a refresh without that prerequisite. The refresh generation follows the session through start-menu loads. In co-op only the machine running the script refreshes its sky. [hypothesis] The visible effect of refreshing remains unverified. The probes establish a zero return and unchanged `GetCurrentClimate`.
+- **`GetGlobalTimeMultiplier` / `SetGlobalTimeMultiplier` & `RefreshCurrentClimate`:** `GetGlobalTimeMultiplier`/`SetGlobalTimeMultiplier` round-trip (`1.00, 0.50, 2.00`), and `RefreshCurrentClimate` returns `0` (`ref=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_20_global_time_mult_session_time_and_moon_phase_edges` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_20_global_time_mult_session_time_and_moon_phase_edges|tm(1.00,0.50,2.00)|ref=0|mp(0=2,+3=2,+12=2,inv=2,trq=2)|sess(dt=0.547,gt=1)`; zero DLL, PDB, or third-party source consulted]. `RefreshCurrentClimate` increments `Jip12State::climate_refresh_gen` so `nvforever::worldspace::script_sky` rebuilds the active outdoor `SkyState` and sky entities even when `sky.climate.form_id` is unchanged, applying runtime session `CLMT` edits (`SetClimateTraitNumeric`, `SetClimateSunTexture`, `SetClimateSunGlareTexture`, `SetClimateNightSkyModel`, and `ClimateAddWeatherType`/`ClimateRemoveWeatherType`) via `Game::session_climate_data` [documented: RefreshCurrentClimate; hypothesis: all session CLMT edits take effect on refresh/rebuild; follow-up probe `tools/capture/nvse/catalogs/stubs_b_refresh_current_climate.json`].
 - **`IsInList` / `ListGetFormIndex` / `ListAddForm` / `ListRemoveForm`:** `IsInList` matches a placed `Weap10mmPistol` (`00434F`) reference via its base form in `Repair10mmPistol` (`034232`, `in=1`), whereas `ListGetFormIndex` matches only exact stored forms (`idxB=0, idxR=-1`); calling `ListAddForm` with placed actor ref `DocMitchellREF` (`104C0F`) on `NVLegionBannedList` (`177EDE`) leaves `docIn=0`, `idxD=-1`, and `rem=-1` after `ListRemoveForm` (`doc=0`) [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_43_isinlist_base_vs_placed_ref_and_listgetformindex|rep(in=1,idxB=0,idxR=-1)|ban(in0=0,docIn=0,idxD=-1,rem=-1)|doc=0`; zero DLL, PDB, or third-party source consulted].
+- **Wave 4 Live Observation (`GetAllItems` exclusion flags, 2026-12-29)** [observed 2026-12-29, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 5.28 (528)`, 10 official base masters, isolated clean-room staging, catalog `tools/capture/nvse/catalogs/w4_getallitems_filters_20261229.json`; no DLL, PDB, or third-party source consulted, probe `w4_getallitems_filters`]: confirms `GetAllItems` excludes non-playable items when `noNonPlayable != 0` (`mNP=13`), quest items when `noQuestItems != 0` (`mQ=11`), equipped items when `noEquipped != 0` (`mEq=7`), and all three when combined (`mAll=1`) relative to the unfiltered baseline (`m0=15`).
+  `PROBE|w4_getallitems_filters|playN=1|playNP=0|isQ=1|isEq=1|m0=15|mNP=13|mQ=11|mEq=7|mAll=1`
 
 ## Masterless plugin visibility of engine-reserved base forms
 

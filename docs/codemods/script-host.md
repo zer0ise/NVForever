@@ -41,6 +41,12 @@ are unstable until a named release freezes them.
    `HelloScript_Add 2 3` in the console to get `5`. Its call count follows
    the save. Use `fnvtool codemod list` to inspect discovery.
 
+For a larger example on `api = "0.3.1"`, read
+[bunker-rounds](https://github.com/LootJunkieAzza/NVForever-Codemods/tree/main/mods/bunker-rounds). It is a round-based zombie
+mode that builds its map at run time from the game's own pieces, in a Zero-ESP interior
+with baked navmesh. It uses spawned creatures under AI orders, a key bound by the mod and
+HUD prompts.
+
 After the example works, set your mod's ID, name, author, and description.
 Rename the folder to match the new ID. If you change `function-prefix` to
 `MyScript_`, register `MyScript_Add` in `main.lua` and run
@@ -96,7 +102,13 @@ calls are not preflighted at load and remain enforced per call at runtime in the
 mod's store (`Denied: permission <token> is required`; this is not equivalent to
 Wasm link-time import completeness).
 
-- Log with `log.info(text)` and `log.warn(text)`.
+- Log with `log.info(text)` and `log.warn(text)`. The same text again is written
+  three times, then only counted: the log says when it came 10, 100, 1000 times and
+  so on (#10443). A warning or error, a script error included, that comes 10 times
+  tells the player once that the mod is not working. The first
+  `attempt to index nil with 'name'` gets a line saying what the API knows of `name`:
+  a global installed only at a newer API than the manifest declares, or a member of
+  `os`, `io` or `debug`, which mods do not have.
 - Request `save` for `storage.get(key)`, `storage.set(key, bytes)`, and
   `storage.remove(key)`. Lua strings hold the bytes. A missing key yields
   `nil`.
@@ -127,10 +139,11 @@ Wasm link-time import completeness).
   actor reference after spawning. Aggression changes do not cancel forced
   combat or erase grudges.
 - Request `game.read` for read operations on `globals`, `quests`,
-  `actors`, and `inventory`, and for `forms.resolve(plugin, local_id)`
+  `actors`, `inventory` and `refs` (`refs.position(id)` and the rest, #8681), and for `forms.resolve(plugin, local_id)`
   and `forms.by_editor_id(name)`. Request `game.write` for operations
   such as `globals.set(id, value)`, `quests.set_stage(id, stage)`,
-  `actors.set_av(id, av, value)`, or `inventory.add(holder, item, count)`.
+  `actors.set_av(id, av, value)`, `refs.set_position(id, {x, y, z})` or
+  `inventory.add(holder, item, count)`.
   Member names follow the [WIT interfaces](../../schemas/codemod/wit/world.wit)
   with underscores in place of hyphens. `forms.value(id)` constructs a
   tagged form value for passing through the script boundary. With

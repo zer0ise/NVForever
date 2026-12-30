@@ -3,7 +3,7 @@ name = "dlssg-waits"
 source = "issue #9543: DLSS Frame Generation loaded from the pause menu froze players' games as play resumed; DLSS chosen in play waits for the next start (docs/design/dlss-frame-generation.md \"Window changes and switching it on and off\")"
 note = "needs NVF_DLSS_DIR with the frame generation files; the start has Frame generation Off, DLSS is picked at 13 s and play resumes at 16 s. dlssg-switch loads it in play as before, with NVF_DLSSG_LIVE_LOAD=1"
 areas = ["graphics", "settings"]
-paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/frame_gen.rs", "engine/nvforever/src/settings.rs"]
+paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/frame_gen.rs", "engine/nvf-platform/src/settings.rs", "engine/nvforever/src/platform_rows.rs"]
 requires = ["NVF_DLSS_DIR"]
 front = true
 env = { WGPU_BACKEND = "vulkan", NVFOREVER_HOME = "dlssg-waits-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "12:16", NVF_PLAY_TEST_SETTINGS = "13:frame-generation=DLSS" }

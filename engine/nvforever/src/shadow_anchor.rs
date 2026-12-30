@@ -242,11 +242,15 @@ pub(crate) fn anchor_cascades(
 ///    (Before this order was set the two ran in whichever order Bevy picked: by the same
 ///    argument the stretch was neither lost nor doubled.)
 ///
+///    `shadow_rate::large_actor_cascades`, just before it, only reads: which cascades the
+///    hold must leave alone.
+///
 /// Nothing else writes the cascades in between.
 pub(crate) fn cascade_edits() -> ScheduleConfigs<ScheduleSystem> {
     (
         anchor_cascades,
         crate::sky::reach_toward_sun,
+        crate::shadow_rate::large_actor_cascades,
         crate::shadow_rate::hold_cascades,
         crate::sky::prepare_sun_slice_hulls,
     )

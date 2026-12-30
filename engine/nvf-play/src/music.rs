@@ -169,7 +169,7 @@ pub struct LayeredMusic {
 impl LayeredMusic {
     /// One file played as it is decoded, with a level the caller changes while it plays
     /// (the first of the three); `None` when it is not decoded.
-    pub(crate) fn single(bytes: Arc<[u8]>, looping: bool) -> Option<(LayeredMusic, Arc<[AtomicU32; 3]>)> {
+    pub fn single(bytes: Arc<[u8]>, looping: bool) -> Option<(LayeredMusic, Arc<[AtomicU32; 3]>)> {
         let d = open(&bytes)?;
         let levels: Arc<[AtomicU32; 3]> = Arc::new([AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)]);
         Some((LayeredMusic { stems: vec![(0, bytes)], levels: levels.clone(), channels: d.channels(), rate: d.sample_rate(), looping, start: 0.0, shared: None }, levels))
@@ -435,9 +435,9 @@ fn mix(t: &mut Track, dt: f32, volume: f32, duck: f32) {
 /// Whether the place's music is silenced: under the main menu, which plays its own
 /// theme, under the intro film, which has its own sound, under a scripted film that
 /// pauses it (PlayBink), and at the poker table, which plays its casino's station
-/// (`crate::poker`).
-fn in_front(main_menu: Option<&crate::main_menu::MainMenu>, intro: Option<&crate::intro::Intro>, poker: Option<&crate::poker::PokerScreen>) -> bool {
-    main_menu.is_some_and(|m| m.open) || intro.is_some_and(|i| i.silences_music()) || poker.is_some_and(|p| p.0.is_some())
+/// (`nvf_minigames::poker`).
+fn in_front(main_menu: Option<&crate::main_menu::MainMenu>, intro: Option<&crate::intro::Intro>, minigames: Option<&crate::minigame_hooks::MinigameState>) -> bool {
+    main_menu.is_some_and(|m| m.open) || intro.is_some_and(|i| i.silences_music()) || minigames.is_some_and(|m| m.poker_open)
 }
 
 /// Day for a set without a controller (an incidental set).
@@ -588,11 +588,11 @@ pub struct Music {
 }
 
 impl Music {
-    pub(crate) fn set_codemod_override(&mut self, active: bool) {
+    pub fn set_codemod_override(&mut self, active: bool) {
         self.codemod_override = active;
     }
 
-    pub(crate) fn radio_duck(&self) -> f32 {
+    pub fn radio_duck(&self) -> f32 {
         self.duck
     }
 }
@@ -1025,7 +1025,7 @@ fn play(
     (main_menu, intro): (Option<Res<crate::main_menu::MainMenu>>, Option<Res<crate::intro::Intro>>),
     (tweaks, shared): (Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::coop_audio::SharedAudio>>),
     sfx: Option<Res<crate::sfx::Sfx>>,
-    poker: Option<Res<crate::poker::PokerScreen>>,
+    minigames: Option<Res<crate::minigame_hooks::MinigameState>>,
     sinks: Query<&AudioSink, With<MusicSound>>,
     mut grids: Local<MarkerGrids>,
 ) {
@@ -1035,7 +1035,7 @@ fn play(
     let now = time.elapsed_secs();
     let eye = player.eye();
     let hour = game_hour(&sim);
-    let front = in_front(main_menu.as_deref(), intro.as_deref(), poker.as_deref());
+    let front = in_front(main_menu.as_deref(), intro.as_deref(), minigames.as_deref());
     let audible = settings.play && settings.volume > 0.0 && !front;
 
     let was_paused = music.paused;
@@ -1393,7 +1393,7 @@ fn play(
 }
 
 /// The screens that hold the place's music down ([`mix_tracks`]).
-type Screens<'a> = (Option<Res<'a, crate::main_menu::MainMenu>>, Option<Res<'a, crate::intro::Intro>>, Option<Res<'a, crate::poker::PokerScreen>>);
+type Screens<'a> = (Option<Res<'a, crate::main_menu::MainMenu>>, Option<Res<'a, crate::intro::Intro>>, Option<Res<'a, crate::minigame_hooks::MinigameState>>);
 
 /// Each frame after [`play`]: the tracks' fades moved on and their levels handed to the
 /// mixer, at the player's volume, the conversation tweak and, for the place's music
@@ -1409,7 +1409,7 @@ fn mix_tracks(
     music: Option<ResMut<Music>>,
     state: Res<State<PlayState>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (main_menu, intro, poker): Screens,
+    (main_menu, intro, minigames): Screens,
     radio: Option<Res<crate::radio::Radio>>,
 ) {
     let Some(mut music) = music else { return };
@@ -1425,7 +1425,7 @@ fn mix_tracks(
         }
     }
     let dt = time.delta_secs();
-    let front = in_front(main_menu.as_deref(), intro.as_deref(), poker.as_deref());
+    let front = in_front(main_menu.as_deref(), intro.as_deref(), minigames.as_deref());
     // The player's tweak turns the music down in a conversation [design: docs/design/tweaks.md].
     let talk = if *state.get() == PlayState::Dialogue { tweaks.as_ref().map_or(1.0, |t| t.dialogue_music_volume) } else { 1.0 };
     let volume = if settings.play && !front { settings.volume.max(0.0) * talk } else { 0.0 };
@@ -1483,7 +1483,7 @@ fn report(mut exit: MessageReader<AppExit>, music: Option<Res<Music>>) {
 #[derive(Asset, TypePath, Clone)]
 pub struct CodemodMultiStemMusic {
     stems: Vec<(usize, Arc<[u8]>)>,
-    levels: Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>,
+    levels: Arc<[AtomicU32; crate::codemod_hooks::consts::MAX_MUSIC_STEMS]>,
     channels: ChannelCount,
     rate: SampleRate,
 }
@@ -1492,7 +1492,7 @@ impl CodemodMultiStemMusic {
     /// Build a phase-locked multi-stem decoder from `AnchoredDir`-loaded audio buffers.
     pub fn from_stems(
         buffers: Vec<Arc<[u8]>>,
-    ) -> Option<(Self, Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>)> {
+    ) -> Option<(Self, Arc<[AtomicU32; crate::codemod_hooks::consts::MAX_MUSIC_STEMS]>)> {
         let first = buffers.first()?;
         let d = open(first)?;
         let channels = d.channels();
@@ -1500,7 +1500,7 @@ impl CodemodMultiStemMusic {
         let levels = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
         let stems = buffers
             .into_iter()
-            .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+            .take(crate::codemod_hooks::consts::MAX_MUSIC_STEMS)
             .enumerate()
             .collect();
         Some((
@@ -1597,8 +1597,8 @@ impl Decodable for CodemodMultiStemMusic {
 #[derive(Resource, Default)]
 pub struct CodemodMusicStemsRuntime {
     active: HashMap<
-        fnv_codemod::owned_handles::HandleToken,
-        (Entity, Arc<[AtomicU32; fnv_codemod::phase4b::MAX_MUSIC_STEMS]>),
+        crate::codemod_hooks::HandleId,
+        (Entity, Arc<[AtomicU32; crate::codemod_hooks::consts::MAX_MUSIC_STEMS]>),
     >,
 }
 
@@ -1606,14 +1606,14 @@ pub struct CodemodMusicStemsRuntime {
 pub fn sync_codemod_music_stems(
     mut commands: Commands,
     settings: Res<MusicSettings>,
-    phase4b: Option<Res<crate::codemod_p4b::Phase4bBridge>>,
+    phase4b: Option<Res<crate::codemod_hooks::CodemodCombatHooks>>,
     mut runtime: ResMut<CodemodMusicStemsRuntime>,
     mut assets: ResMut<Assets<CodemodMultiStemMusic>>,
 ) {
     let Some(bridge) = phase4b else {
         return;
     };
-    let descriptors = bridge.active_stem_descriptors();
+    let descriptors = bridge.0.active_stem_descriptors();
     let live_tokens: std::collections::HashSet<_> =
         descriptors.iter().map(|d| d.handle).collect();
 
@@ -1635,7 +1635,7 @@ pub fn sync_codemod_music_stems(
         if let Some((_, levels)) = runtime.active.get(&tok) {
             for (idx, (_, _, w)) in stems
                 .iter()
-                .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+                .take(crate::codemod_hooks::consts::MAX_MUSIC_STEMS)
                 .enumerate()
             {
                 levels[idx].store((w * volume * master).to_bits(), Ordering::Relaxed);
@@ -1644,7 +1644,7 @@ pub fn sync_codemod_music_stems(
         }
         let mut buffers = Vec::with_capacity(stems.len());
         for (_, asset, _) in &stems {
-            match bridge.read_package_asset(&owner_mod_id, asset) {
+            match bridge.0.read_package_asset(&owner_mod_id, asset) {
                 Ok(bytes) => buffers.push(Arc::<[u8]>::from(bytes)),
                 Err(err) => {
                     warn!("codemod_p4b[music]: failed to load stem {asset:?} for {owner_mod_id}: {err}");
@@ -1656,7 +1656,7 @@ pub fn sync_codemod_music_stems(
         if let Some((source, levels)) = CodemodMultiStemMusic::from_stems(buffers) {
             for (idx, (_, _, w)) in stems
                 .iter()
-                .take(fnv_codemod::phase4b::MAX_MUSIC_STEMS)
+                .take(crate::codemod_hooks::consts::MAX_MUSIC_STEMS)
                 .enumerate()
             {
                 levels[idx].store((w * volume * master).to_bits(), Ordering::Relaxed);

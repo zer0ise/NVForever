@@ -182,15 +182,91 @@ fn player_swimming_source_tracks_player_motion_across_call_contexts() {
 
 #[test]
 fn hardcore_tracking_reads_off_outside_hardcore() {
-    // [observed: gaps7 hctracking 0 in a game that is not Hardcore, #2130]
+    // [observed: gaps7 hctracking 0 outside Hardcore, #2130; 2026-11-25
+    // w6d7p2_25b_hardcore_tracking_toggle & 2026-12-29 w4_toggle_hc_polarity in
+    // Hardcore: 0 initially, 1 after ToggleHardcoreTracking 0, 0 after 1]
     let f = fixture();
     let mut g = game(&f);
     g.set_hardcore(false);
     assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
     g.set_hardcore(true);
-    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
-    query(&mut g, "ToggleHardcoreTracking 0");
     assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+    query(&mut g, "ToggleHardcoreTracking 0");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+    g.set_hardcore(false);
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+    g.set_hardcore(true);
+    query(&mut g, "ToggleHardcoreTracking 1");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+}
+
+#[test]
+fn toggle_hardcore_tracking_pauses_and_resumes_needs_accumulation() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.set_hardcore(true);
+    g.cfg.frame_seconds = 60.0;
+
+    let read_needs = |g: &mut Game| {
+        [
+            source(g, "PlayerREF.GetAV Dehydration"),
+            source(g, "PlayerREF.GetAV Hunger"),
+            source(g, "PlayerREF.GetAV SleepDeprevation"),
+        ]
+        .map(|v| match v {
+            XVal::Num(n) => n,
+            other => panic!("expected numeric AV, got {other:?}"),
+        })
+    };
+
+    // Baseline: Hardcore needs accumulate over both real-time ticks and passed hours.
+    g.tick();
+    let _ = g.pass_hours(1.0, false);
+    let after_active = read_needs(&mut g);
+    assert!(after_active.iter().all(|&v| v > 0.0), "active Hardcore tracking should accumulate all three needs: {after_active:?}");
+
+    // Pausing tracking stops both tick and wait accumulation without clearing values,
+    // while sleeping still recovers accumulated sleep deprivation.
+    query(&mut g, "ToggleHardcoreTracking 0");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+    g.tick();
+    g.tick();
+    let paused_wait = g.pass_hours(2.0, false);
+    assert!(
+        paused_wait.needs.iter().all(|(_, from, to)| from == to),
+        "paused Hardcore tracking must not accumulate needs during wait: {:?}",
+        paused_wait.needs
+    );
+    assert_eq!(read_needs(&mut g), after_active, "paused Hardcore tracking must not accumulate or clear needs");
+
+    // Sleeping while tracking is paused still reduces sleep deprivation without raising H2O/FOD.
+    let _ = g.pass_hours(1.0, true);
+    let after_sleep = read_needs(&mut g);
+    assert_eq!(after_sleep[0], after_active[0], "paused sleep must not accumulate dehydration");
+    assert_eq!(after_sleep[1], after_active[1], "paused sleep must not accumulate hunger");
+    assert!(after_sleep[2] < after_active[2], "sleeping must still reduce sleep deprivation while tracking is paused: before={}, after={}", after_active[2], after_sleep[2]);
+
+    // Save/load preserves accumulated need values cleanly ([design]: tracking toggle is session-only,
+    // so loading clears the pause flag and resumes accumulation).
+    let mut loaded = restored(&f, &g);
+    assert_eq!(read_needs(&mut loaded), after_sleep);
+    assert_eq!(source(&mut loaded, "GetHardcoreTracking"), XVal::Num(0.0));
+    let _ = loaded.pass_hours(1.0, false);
+    let after_load_wait = read_needs(&mut loaded);
+    assert!(
+        after_load_wait.iter().zip(after_sleep.iter()).all(|(a, b)| a > b),
+        "loading a save must resume Hardcore needs accumulation: before={after_sleep:?}, after={after_load_wait:?}"
+    );
+
+    // Re-enabling resumes accumulation on the live session.
+    query(&mut g, "ToggleHardcoreTracking 1");
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
+    let _ = g.pass_hours(1.0, false);
+    let after_resume = read_needs(&mut g);
+    assert!(
+        after_resume.iter().zip(after_sleep.iter()).all(|(a, b)| a > b),
+        "re-enabling Hardcore tracking should resume accumulation: before={after_sleep:?}, after={after_resume:?}"
+    );
 }
 
 #[test]
@@ -199,12 +275,12 @@ fn disabling_hardcore_eligibility_persists_without_changing_mode_or_needs_toggle
     let mut g = game(&f);
     g.set_hardcore(true);
     assert_eq!(source(&mut g, "IsAlwaysHardcore"), XVal::Num(1.0));
-    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+    assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
     for command in ["DisableHardcoreTracking", "babby", "DisableHardcoreTracking"] {
         query(&mut g, command);
         assert_eq!(source(&mut g, "IsAlwaysHardcore"), XVal::Num(0.0));
         assert_eq!(source(&mut g, "IsHardcore"), XVal::Num(1.0));
-        assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(1.0));
+        assert_eq!(source(&mut g, "GetHardcoreTracking"), XVal::Num(0.0));
     }
     let mut control = game(&f);
     control.set_hardcore(true);

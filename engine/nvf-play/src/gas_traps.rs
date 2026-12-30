@@ -26,8 +26,8 @@
 //!   OnHit and OnHitWith blocks, then OnMagicEffectHit for the weapon's object effect
 //!   (`crate::combat`). The path may also stop on something behind the cloud, or inside it.
 //! - **A gun fired inside** a cloud, and **a blast** that reaches one, also hit it with
-//!   `GasTrapDummy` (WEAP 0x000001F6) when the weapon's own hit ran none of its blocks.
-//!   This covers a 10mm pistol, which is in neither list, and a frag grenade
+//!   `GasTrapDummy` (WEAP 0x000001F6) when the weapon's own hit ran none of its blocks,
+//!   nor an event handler a mod set on the cloud (#10828) [design]. This covers a 10mm pistol, which is in neither list, and a frag grenade
 //!   [hypothesis: the engine makes these hits with the dummy weapon. That weapon has no
 //!   model, projectile or damage, sits in `ExplodesGasTrapsOnHit` and carries a FormID
 //!   below 0x800, as forms the engine names itself do; observer check pending, #2687].

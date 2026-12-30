@@ -113,7 +113,7 @@ fn load_cells_of(game: &mut Game, actors: &[FormId]) {
 
 impl<'a> Sim<'a> {
     fn new(data: &'a GameData, forms: &'a FormStore, refs: &'a RefTable, args: &RunArgs) -> Sim<'a> {
-        let cfg = GameConfig { frame_seconds: args.step, package_interval: Some(10.0), ..GameConfig::default() };
+        let cfg = GameConfig { frame_seconds: args.step, package_interval: Some(fnv_game::ai::PACKAGE_INTERVAL), ..GameConfig::default() };
         let mut ai = Ai::new(AiConfig::default());
         if let Some(facts) = &args.furniture_facts {
             ai.set_furniture_facts(facts.clone());

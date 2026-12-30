@@ -416,7 +416,7 @@ pub fn drive(
     // What each object plays: the last group its model has of those asked this frame.
     let mut plays: Vec<(Entity, AnimRequest, usize, bool)> = Vec::new();
     for r in requests {
-        if is_actor(r.on) && !by_ref.contains_key(&r.on.0) {
+        if r.passes.is_some() || (is_actor(r.on) && !by_ref.contains_key(&r.on.0)) {
             st.stats.to_actors += 1;
             for_actors.queue.push(r);
             continue;
@@ -740,6 +740,7 @@ mod tests {
         game.anims.set_playing(FormId(form_id), Some(group));
         game.anims.requests.push(AnimRequest {
             on: FormId(form_id),
+            passes: None,
             group,
             name: Some(name.to_string()),
             start: Start::Immediate,
@@ -802,7 +803,7 @@ mod tests {
                 "Left" => 5,
                 _ => 6,
             };
-            game.anims.requests.push(AnimRequest { on: FormId(FIELD), group, name: Some(name.to_string()), start });
+            game.anims.requests.push(AnimRequest { passes: None, on: FormId(FIELD), group, name: Some(name.to_string()), start });
         }
         step_app(app, dt);
     }

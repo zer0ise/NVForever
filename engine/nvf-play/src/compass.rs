@@ -414,7 +414,7 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
 /// The NPCs and creatures of the loaded cells (and those a script moved in), and every
 /// actor with a moving body (`PhysState::npcs`), with their feet: the body's or the
 /// reference's place.
-pub(crate) fn actors_near(g: &fnv_game::Game, bodies: &std::collections::HashMap<u32, [f32; 3]>) -> Vec<(FormId, [f32; 3])> {
+pub fn actors_near(g: &fnv_game::Game, bodies: &std::collections::HashMap<u32, [f32; 3]>) -> Vec<(FormId, [f32; 3])> {
     let placed = g.world.placed;
     let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
     let listed = g.loaded_cells.iter().filter_map(|c| placed.by_cell.get(c)).flatten().copied().chain(g.moved.iter().copied()).filter(is_actor);
@@ -489,7 +489,7 @@ fn gather(
     mut graph: Local<Option<DoorGraph>>,
     mut logged_quest: Local<Option<(usize, usize)>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c, coop_off): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>, Option<Res<crate::codemod_p2c::Phase2cBridge>>, Option<Res<CoopOffCompass>>),
+    (mut dead_seen, target, mut door_cache, mut logged_places, mut logged_range, mut quest_door_cache, p2c1, p2c, coop_off): (Local<DeadSeen>, Option<Res<crate::activate::Target>>, Local<DoorCache>, Local<PlacesLogged>, Local<RangeLogged>, Local<QuestDoorCache>, Option<Res<crate::codemod_hooks::CodemodWorldHooks>>, Option<Res<crate::codemod_hooks::CodemodDialogueHooks>>, Option<Res<CoopOffCompass>>),
 ) {
     // The player's tweak leaves hostile actors off the compass [design: docs/design/tweaks.md].
     let hide_foes = tweaks.as_ref().is_some_and(|t| t.hide_enemy_markers);
@@ -606,8 +606,8 @@ fn gather(
                 Default::default()
             };
             let listed: Vec<_> = st.markers_of(loc.world).into_iter().filter(|(form, _, _)| !unmapped.contains(form)).collect();
-            let cm_base = fnv_codemod::phase2c1::CODEMOD_MARKER_FORM_BASE;
-            let cm_end = fnv_codemod::phase2c1::CODEMOD_MARKER_FORM_END;
+            let cm_base = crate::codemod_hooks::consts::CODEMOD_MARKER_FORM_BASE;
+            let cm_end = crate::codemod_hooks::consts::CODEMOD_MARKER_FORM_END;
             let in_reach = markers_near(&listed, here, range, &|f| (f >= cm_base && f < cm_end) || sim.present(f));
             let in_range = in_reach.len();
             let mut shown = 0;
@@ -706,18 +706,18 @@ fn gather(
         }
         // Phase 2C.1: active Zero-ESP codemod quest objective markers on the HUD compass.
         if let (Some(b2c1), Some(active_q)) = (p2c1.as_deref(), st.active_quest(None)) {
-            if let Some(cq) = b2c1.quest_by_form(active_q) {
+            if let Some(cq) = b2c1.0.quest_by_form(active_q) {
                 for o in cq.objectives.values() {
-                    if o.state != fnv_codemod::phase2c1::ObjectiveState::Active {
+                    if o.state != crate::codemod_hooks::ObjectiveStateView::Active {
                         continue;
                     }
                     let pos_opt = match o.target {
-                        fnv_codemod::phase2c1::ObjectiveTarget::None => None,
-                        fnv_codemod::phase2c1::ObjectiveTarget::WorldPos { worldspace, position } => {
+                        crate::codemod_hooks::ObjectiveTargetView::None => None,
+                        crate::codemod_hooks::ObjectiveTargetView::WorldPos { worldspace, position } => {
                             (loc.interior.is_none() && loc.world == worldspace).then_some((position, None))
                         }
-                        fnv_codemod::phase2c1::ObjectiveTarget::RefTarget(raw_ref) => {
-                            let resolved = p2c.as_deref().map(|b| b.resolve_world_ref(raw_ref)).unwrap_or(raw_ref);
+                        crate::codemod_hooks::ObjectiveTargetView::RefTarget(raw_ref) => {
+                            let resolved = p2c.as_deref().map(|b| b.0.resolve_world_ref(raw_ref)).unwrap_or(raw_ref);
                             let graph = graph.get_or_insert_with(|| DoorGraph::build(sim.refs));
                             quest_mark_at(&sim, bounds, &destroyed, loc, graph, &mut quest_door_cache.routes, FormId(resolved), None, false)
                                 .map(|(p, door)| (p, door.is_none().then_some(resolved).filter(|id| bodies.contains_key(id))))

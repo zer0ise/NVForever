@@ -951,7 +951,7 @@ pub(crate) fn write_system(
     mut fonts: super::draw::FontKit,
     cameras: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
     mut st: ResMut<VatsTiles>,
-    phase4b: Option<Res<crate::codemod_p4b::Phase4bBridge>>,
+    phase4b: Option<Res<crate::codemod_hooks::CodemodCombatHooks>>,
 ) {
     let Some(rt) = script.rt.as_mut() else {
         st.drawn = false;

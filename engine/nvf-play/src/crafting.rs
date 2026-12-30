@@ -715,7 +715,7 @@ fn keys(
     mut moved: MessageReader<bevy::window::CursorMoved>,
     mut asked: MessageReader<RecipeInput>,
     mut commands: Commands,
-    (mut normal,preferences,mut p2b_hooks):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests,Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
+    (mut normal,preferences,mut p2b_hooks):(crate::menu::normal_services::Commits,crate::maintenance_touch::Requests,Option<ResMut<crate::codemod_hooks::Phase2bEventQueue>>),
 ) {
     let keys = keys.snapshot();
     let asked: Vec<RecipeInput> = asked.read().copied().collect();
@@ -1047,7 +1047,7 @@ fn make_recipe(
     times: u32,
     sounds: &mut MessageWriter<UiSound>,
     corner: Option<&mut crate::corner_messages::CornerMessages>,
-    p2b_hooks: Option<&mut crate::codemod_p2b::Phase2bEventQueue>,
+    p2b_hooks: Option<&mut crate::codemod_hooks::Phase2bEventQueue>,
 ) {
     let made = crate::script::with_world(rt, sim, |rt| {
         let skill = recipe.skill.map_or(0.0, |(av, _)| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, av));
@@ -1105,8 +1105,8 @@ fn make_recipe(
                     rt.game.item_crafted(i, i64::from(k));
                 }
             });
-            if let Some(q) = p2b_hooks.filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Craft)) {
-                q.push(crate::codemod_p2b::Phase2bEvent::Craft {
+            if let Some(q) = p2b_hooks.filter(|q| q.wants(crate::codemod_hooks::Phase2bHook::Craft)) {
+                q.push(crate::codemod_hooks::Phase2bEvent::Craft {
                     recipe: recipe.form,
                     outputs: added.clone(),
                     times,

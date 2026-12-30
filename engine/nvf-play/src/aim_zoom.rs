@@ -239,8 +239,8 @@ impl LensSway {
 
 impl AimZoom {
     /// Zoomed all the way down the sights: `base` unzoomed, `sight` on the camera (tests).
-    #[cfg(test)]
-    pub(crate) fn down_the_sights(base: f32, sight: f32) -> AimZoom {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn down_the_sights(base: f32, sight: f32) -> AimZoom {
         AimZoom { blend: 1.0, aimed: true, sight: Some(sight), base: Some(base), main: 1.0, applied: Some(sight), told: true, ..AimZoom::default() }
     }
 }
@@ -254,14 +254,14 @@ impl Plugin for AimZoomPlugin {
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn zoom(
+pub fn zoom(
     time: Res<Time<Real>>,
     (state, paused): (Res<State<PlayState>>, Option<Res<crate::pause::Paused>>),
     control: Res<PlayerControl>,
     anim: Res<WeaponAnim>,
     combat: Option<Res<Combat>>,
     script: Option<Res<crate::script::ScriptState>>,
-    (free, photo, vats, kill_cam): (Option<Res<FreeCam>>, Option<Res<crate::photo_mode::PhotoMode>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::kill_cam::KillCam>>),
+    (free, photo, vats, kill_cam): (Option<Res<FreeCam>>, Option<Res<crate::camera_hooks::PhotoModeState>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::camera_hooks::KillCamState>>),
     mut z: ResMut<AimZoom>,
     mut scope: ResMut<Scope>,
     lens: Res<Scope3d>,
@@ -269,7 +269,7 @@ pub(crate) fn zoom(
     inertia: Option<Res<crate::inertia::MovementInertia>>,
     mut cams: Query<&mut Projection, With<PlayerCamera>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    (consumed, fx): (Option<Res<crate::codemod_p2b::ControlConsumeState>>, Option<Res<crate::codemod_p3c::Phase3cBridge>>),
+    (consumed, fx): (Option<Res<crate::codemod_hooks::ControlConsumeState>>, Option<Res<crate::codemod_hooks::CodemodFxHooks>>),
     scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
 ) {
     let Ok(mut proj) = cams.single_mut() else { return };

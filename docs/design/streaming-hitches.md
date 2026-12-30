@@ -342,6 +342,11 @@ uGridsToLoad=5).
   run (Goodsprings, 4000 units/s, 40 s) a square was then put off at most 12 frames in a
   row and none was still waiting at the end [observed, 2026-10-31; not measured before
   the change].
+- Done (#10534): on a slower PC one block a frame was not enough. On the same flight on a
+  GTX 1050 a square was put off 39-46 frames in a row, and 35-40 with 0.9.2 and 0.10.2
+  too. Blocks now have a quarter of the budget for themselves when terrain has spent it
+  (`BLOCK_SHARE`, 1 ms at 60 fps) [design]: 4-5 frames in a row, with the same frame times
+  within their spread, fourteen flights each in turns [observed, 2026-12-29].
 
 Where a player's long frame went is in the `hitch` event of their report (#3043,
 [player-reports.md](player-reports.md) §4.4: the threads' stages, streaming, path searches,

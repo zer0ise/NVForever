@@ -1637,7 +1637,7 @@ impl MenuModel {
     /// Open the container menu. Fails when the reference has no inventory.
     pub fn open_container(world: &mut World<'_>, container: FormId) -> Result<MenuModel, SimError> {
         let base = world.get(container)?.base;
-        let title = display_name(world, base);
+        let title = world.renamed(container).filter(|n| !n.trim().is_empty()).map(str::to_string).unwrap_or_else(|| display_name(world, base));
         let mut m = MenuModel::empty(Mode::Container(container), title);
         m.focus = Side::Container;
         m.refresh(world)?;
@@ -1656,7 +1656,7 @@ impl MenuModel {
     /// when either has no inventory.
     pub fn open_barter(world: &mut World<'_>, merchant: FormId, stock: FormId, caps: FormId, skill: f32, discount: i32) -> Result<MenuModel, SimError> {
         let base = world.get(merchant)?.base;
-        let title = display_name(world, base);
+        let title = world.renamed(merchant).filter(|n| !n.trim().is_empty()).map(str::to_string).unwrap_or_else(|| display_name(world, base));
         let mut m = MenuModel::empty(Mode::Barter(merchant), title);
         m.trade = Some(Trade {
             merchant,
@@ -1721,8 +1721,8 @@ impl MenuModel {
         self.refresh(world)
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_empty(mode: Mode) -> MenuModel {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_empty(mode: Mode) -> MenuModel {
         Self::empty(mode, String::new())
     }
 

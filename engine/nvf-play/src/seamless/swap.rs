@@ -125,7 +125,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
             rt.crossed_into(FormId(swap.cell));
             if let Some(speaker) = rt.game.dialogue.as_ref().map(|c| c.through.unwrap_or(c.actor)).filter(|&s| speaker_left_behind(&rt.game.world, s, swap.to)) {
                 info!("seamless: the conversation with {} ends: its speaker stays in the place left", rt.game.data.name(speaker));
-                rt.game.end_dialogue();
+                rt.game.break_off_dialogue();
             }
         });
     }

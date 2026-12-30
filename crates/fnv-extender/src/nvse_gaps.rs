@@ -13,6 +13,15 @@ use std::collections::BTreeMap;
 pub use fnv_game::ext_state::nvse_gaps::{GapsState, RadioSite};
 pub(crate) use fnv_game::ext_state::nvse_gaps::run_snippet;
 
+// [hypothesis] A present actor in a loaded cell models the difference between
+// gaps10 (unloaded) and sb_03 (loaded). The player always has script readback.
+fn tilt_actor_loaded(g: &Game, r: FormId) -> bool {
+    r == FormId::PLAYER_REF
+        || (g.cell_of(r).is_some_and(|cell| g.loaded_cells.contains(&cell))
+            && g.present(r)
+            && fnv_game::functions::base_of(g, r).is_some_and(|base| fnv_game::ai::is_actor_base(g.world.forms, base)))
+}
+
 /// Number of JIP LN weapon sound slots (`0..=13`: `SNAM` 0/1, `XNAM`, `NAM7`, `TNAM`,
 /// `NAM6`, `UNAM`, `NAM9`, `NAM8`, `WMS1` 0/1, `WMS2`, `YNAM`, `ZNAM`)
 /// [documented: GECK wiki GetWeaponSound / SetWeaponSound].
@@ -316,6 +325,21 @@ fn text(args: &[XVal], k: usize) -> String {
 
 fn yes(b: bool) -> XVal {
     XVal::Num(f64::from(u8::from(b)))
+}
+
+/// An axis argument: X, Y, Z as letters, ASCII codes, or 0-2.
+fn axis(args: &[XVal], k: usize) -> Option<usize> {
+    match args.get(k)? {
+        XVal::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "x" => Some(0),
+            "y" => Some(1),
+            "z" => Some(2),
+            _ => None,
+        },
+        XVal::Num(x) if (0.0..3.0).contains(x) => Some(*x as usize),
+        XVal::Num(x) if [88.0, 89.0, 90.0, 120.0, 121.0, 122.0].contains(x) => Some(((*x as u32 - 88) % 32) as usize),
+        _ => None,
+    }
 }
 
 fn parse_json_form(v: Option<&Json>) -> Option<FormId> {
@@ -990,15 +1014,21 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // Attack Condition 0]; 0 head, 1 torso, 3 right arm, 4–5 legs [hypothesis: the
         // order of the condition values].
         "cripplelimb" => {
-            let a = subject.unwrap_or(FormId(0));
+            let Some(a) = subject else { return Some(Ok(zero)) };
             // Perception, Endurance, Left/Right Attack, Left/Right Mobility, Brain Condition
             // (25–31) [observed: w6d6p2_40_cripple_limb_all_indices].
-            let code = match num(args, 0, -1.0) as i64 {
-                k @ 0..=6 => 25 + k as u16,
+            let limb = match num(args, 0, -1.0) as i64 {
+                k @ 0..=6 => k as u16,
                 _ => return Some(Ok(zero)),
             };
-            let now = fnv_game::functions::actor::actor_value(g, a, code).unwrap_or(0.0);
-            fnv_game::functions::actor::add_damage(g, a, code, now.max(0.0));
+            let code = 25 + limb;
+            let Ok(before) = fnv_game::functions::actor::actor_value(g, a, code) else {
+                return Some(Ok(zero));
+            };
+            fnv_game::functions::actor::add_damage(g, a, code, before.max(0.0));
+            if before > 0.0 && fnv_game::functions::actor::actor_value(g, a, code).is_ok_and(|after| after <= 0.0) {
+                g.jip_event("crippledlimb", Some(a), vec![XVal::Num(f64::from(limb))]);
+            }
             zero
         }
         // ---- containers and inventories ----
@@ -1028,16 +1058,28 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let a = subject.unwrap_or(FormId::PLAYER_REF);
             XVal::Num(g.world.carried_weight(a).unwrap_or(0.0))
         }
-        // The base items carried, one each, with a type code only that type [observed:
-        // gaps2, 27; 40 (weapons) 8].
+        // The base items carried, one each, with optional type code and non-playable,
+        // quest-item, and equipped-item exclusions [observed: gaps2; w4_getallitems_filters].
         "getallitems" => {
             let a = subject.unwrap_or(FormId(0));
             let want = num(args, 0, 0.0) as i32;
-            let items: Vec<FormId> = g.world.inventory_mut(a).map(|inv| inv.iter().filter(|&(_, n)| n > 0).map(|(i, _)| i).collect()).unwrap_or_default();
+            let no_non_playable = num(args, 1, 0.0) != 0.0;
+            let no_quest = num(args, 2, 0.0) != 0.0;
+            let no_equipped = num(args, 3, 0.0) != 0.0;
+            let items: Vec<(FormId, bool)> = g
+                .world
+                .inventory_mut(a)
+                .map(|inv| inv.iter().filter(|&(_, n)| n > 0).map(|(i, _)| (i, inv.is_equipped(i))).collect())
+                .unwrap_or_default();
             let items: Vec<XVal> = items
                 .into_iter()
-                .filter(|&i| want == 0 || g.data.sig(i).and_then(|s| fnv_game::functions::items::form_type_code(&s)) == Some(want))
-                .map(|i| XVal::Ref(i.0))
+                .filter(|&(i, equipped)| {
+                    (want == 0 || g.data.sig(g.unclone(i)).and_then(|s| fnv_game::functions::items::form_type_code(&s)) == Some(want))
+                        && (!no_non_playable || !g.is_item_non_playable(i))
+                        && (!no_quest || !g.world.is_quest_item(i))
+                        && (!no_equipped || !equipped)
+                })
+                .map(|(i, _)| XVal::Ref(i.0))
                 .collect();
             list(g, items)
         }
@@ -1050,17 +1092,39 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 _ => XVal::Ref(0),
             }
         }
-        // `item [count] [clearOwnership]`: as Drop [documented: DropAlt; observed: gaps3,
-        // nine stimpaks leave eight].
+        // `itemOrList [count] [clearOwnership]`: drops up to `count` (all when omitted
+        // or `<= 0`) of `item` or each member of a FormList, honoring `clearOwnership`
+        // and triggering `OnDrop` [documented: GECK wiki DropAlt; observed: gaps3,
+        // positive quantity drop]; see `docs/spec-notes/jip-drop-alt.md` for [design]
+        // details (repeated FormList entries, pre-`OnDrop` ownership clearing, and
+        // `SetEventHandler` vs item-block dispatch order) and remaining limitations.
         "dropalt" => {
-            let (Some(a), Some(item)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
-            let n = g.world.item_count(a, item).unwrap_or(0).min(num(args, 1, 1.0).max(1.0) as i32);
-            if n > 0 {
-                g.itr_before_weapon_stack_drop(a, item, n, fnv_sim::inventory::Pick::ANY);
-                if let Ok(made) = g.world.drop_item(a, item, n) {
-                    g.emit(fnv_game::trace::EventKind::ItemRemoved { from: a, item, count: n, silent: false });
-                    for r in made {
-                        fnv_game::functions::objects::note_created(g, r);
+            let (Some(a), Some(target)) = (subject, form(args, 0)) else { return Some(Ok(zero)) };
+            let want = num(args, 1, 0.0) as i32;
+            let clear_owner = num(args, 2, 0.0) != 0.0;
+            let items: Vec<FormId> = if g.unclone_checked(target).and_then(|o| g.data.sig(o)) == Some(*b"FLST") {
+                fnv_game::functions::list_members(g, target)
+            } else {
+                vec![target]
+            };
+            for item in items {
+                let have = g.world.item_count(a, item).unwrap_or(0);
+                let n = if want <= 0 { have } else { want.min(have) };
+                if n > 0 {
+                    g.itr_before_weapon_stack_drop(a, item, n, fnv_sim::inventory::Pick::ANY);
+                    if let Ok(made) = g.world.drop_item(a, item, n) {
+                        g.emit(fnv_game::trace::EventKind::ItemRemoved { from: a, item, count: n, silent: false });
+                        for r in made {
+                            if clear_owner {
+                                if let Ok(state) = g.world.get(r) {
+                                    state.extra.owner = None;
+                                }
+                                g.showoff.temp_owners.remove(&r);
+                            }
+                            fnv_game::functions::objects::note_created(g, r);
+                            g.dispatch_event("OnDrop", vec![XVal::Ref(a.0), XVal::Ref(r.0)], Some(a));
+                            g.item_event(a, item, fnv_game::game::event::ON_DROP, Some(fnv_script::vm::Value::Ref(a.0)));
+                        }
                     }
                 }
             }
@@ -1076,9 +1140,22 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
+        // Reference-only display name (`ref.SetRefName [newName]`): overrides the display
+        // name of `subject` without renaming its base form or sibling references; omitted
+        // or empty string clears the override and restores the base name [documented: GECK
+        // wiki SetRefName; observed: gaps4, GetName does not read it; observed: Fallout:
+        // New Vegas 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30, 2026-12-28, isolated
+        // clean-room staging, `sa_02_set_ref_name_and_clear`
+        // (`tools/capture/nvse/catalogs/stubs_a_set_ref_name.json`): on placed ref
+        // 0x104C0F and placed sibling refs of base 0x434F, `SetRefName` updates only the
+        // targeted ref's `LNGetName` while `GetName`, sibling `LNGetName`, and base
+        // `LNGetName` remain unchanged, and both `""` and 0-arg `SetRefName` restore the
+        // base name; zero DLL, PDB, or third-party source consulted]. Session-only in
+        // NVForever [design].
         "setrefname" => {
             if let Some(r) = subject {
-                g.gaps.ref_names.insert(r, text(args, 0));
+                let name = args.first().map(|_| text(args, 0));
+                g.set_ref_name(r, name);
             }
             zero
         }
@@ -1350,7 +1427,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // 0008809B in the Mojave, unchanged by RefreshCurrentClimate]. ForceClimate's
         // or SetCurrentClimate's when a script set one (`crate::nvse_jip12`).
         "getcurrentclimate" => XVal::Ref(crate::nvse_jip12::current_climate(g).map_or(0, |c| c.0)),
-        "refreshcurrentclimate" => zero,
+        // Requests an immediate outdoor sky rebuild of the active climate with its
+        // current session edits (traits, sun/glare textures, night-sky model, weather
+        // table); returns 0 [documented: RefreshCurrentClimate; observed: w6d10_20,
+        // ref=0; gaps8, GetCurrentClimate unchanged].
+        "refreshcurrentclimate" => {
+            g.other.jip12.climate_refresh_gen = g.other.jip12.climate_refresh_gen.wrapping_add(1);
+            zero
+        }
         // WRLD DATA flags bit by bit [observed: gaps8, WastelandNV only 7].
         "getworldspaceflag" | "setworldspaceflag" => {
             let Some(w) = form(args, 0) else { return Some(Ok(zero)) };
@@ -1531,8 +1615,10 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // An actor can move [documented: IsMobile; observed: gaps7, Doc 1].
         "ismobile" => yes(subject.is_some_and(|r| fnv_game::ai::is_actor_base(g.world.forms, base(g, r)))),
-        // A null form when none is set [observed: plugins2, 00000000].
-        "getcustommapmarker" => XVal::Ref(0),
+        // JohnnyGuitar: the player's active custom map marker reference, or a null form when none is
+        // set [documented: GetCustomMapMarker; observed: plugins2 00000000 when unset;
+        // w6d3p2_21 non-null ref after SetCustomMapMarker and 0 after ClearCustomMapMarker].
+        "getcustommapmarker" => XVal::Ref(g.custom_map_marker_ref().map_or(0, |r| r.0)),
         // `[base]`: the base's item list, one entry each [observed: gaps7, the Nuka-Cola
         // machine 3, Doc 7; hypothesis: each element the item].
         "getbaseitems" => {
@@ -1573,10 +1659,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let cap = fnv_game::functions::actor::actor_value(g, a, fnv_game::actor_values::CARRY_WEIGHT).unwrap_or(0.0);
             XVal::Num(if cap > 0.0 { w / cap * 100.0 } else { 0.0 })
         }
-        // Tracking is on while Hardcore is and ToggleHardcoreTracking has not turned it
-        // off [observed: gaps7 hctracking reads 0 in a game that is not Hardcore, where
-        // gaps5 save.hardcore reads 0, issue #2130].
-        "gethardcoretracking" => yes(g.hardcore() && !g.jip2.hardcore_tracking_off),
+        // Reads 1 only in Hardcore while ToggleHardcoreTracking 0 has paused tracking,
+        // else 0 [observed: gaps7 hctracking reads 0 outside Hardcore (#2130); 2026-11-25
+        // w6d7p2_25b_hardcore_tracking_toggle and 2026-12-29 w4_toggle_hc_polarity in
+        // Hardcore read 0 initially, 1 after ToggleHardcoreTracking 0, and 0 after
+        // ToggleHardcoreTracking 1].
+        "gethardcoretracking" => yes(g.hardcore() && g.jip2.hardcore_tracking_off),
         // `frames "source"` (formatted by the VM, `%r` a new line): the lines run on the
         // calling reference, the player when there is none, at once for 0, else that many
         // frames later [documented: RunScriptSnippet; observed: gaps10, "ModAV Luck 1"
@@ -1660,10 +1748,35 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.teleported.insert(r);
             zero
         }
-        // No tilt shows on a person [observed: gaps10, Doc reads 0 before and after
-        // SetActorTiltAngle X 20].
-        "getactortiltangle" => zero,
-        "setactortiltangle" => zero,
+        // Per-actor X/Y tilt angles in degrees; Z always reads 0, non-actor refs ignore
+        // writes and read 0, and SetActorTiltAngle always returns 0 [documented:
+        // GetActorTiltAngle / SetActorTiltAngle; observed: 2026-12-28, FNV 1.4.0.525 +
+        // xNVSE 6.4.9 + JIP LN 57.30, sb_03_actor_tilt_angle:
+        // p0=0,0,0 -> p1=15,-10,0 ret=0/0/0, doc=0->20(r=0), prop=0->0(r=0), persists
+        // across frames].
+        "getactortiltangle" => {
+            let v = subject
+                .filter(|&r| tilt_actor_loaded(g, r))
+                .and_then(|r| axis(args, 0).filter(|&a| a < 2).map(|a| g.gaps.actor_tilt.get(&r).map_or(0.0, |t| t[a])))
+                .unwrap_or(0.0);
+            XVal::Num(v)
+        }
+        "setactortiltangle" => {
+            if let (Some(r), Some(a)) = (
+                subject.filter(|&r| tilt_actor_loaded(g, r)),
+                axis(args, 0).filter(|&a| a < 2),
+            ) {
+                let angle = num(args, 1, 0.0);
+                if angle.is_finite() {
+                    let entry = g.gaps.actor_tilt.entry(r).or_insert([0.0, 0.0]);
+                    entry[a] = angle;
+                    if *entry == [0.0, 0.0] {
+                        g.gaps.actor_tilt.remove(&r);
+                    }
+                }
+            }
+            zero
+        }
         // On an inventory reference: its condition, 1 as a fraction of the base health;
         // returns 1 [observed: gaps11, 50 reads 50; 0.5 1 reads 40 of the pistol's 80].
         "setitemrefcurrenthealth" | "setweaponrefmodflags" => {
@@ -2010,8 +2123,18 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 _ => XVal::Ref(0),
             }
         }
-        // An unknown patch [observed: gaps2 and gaps4, 0 for both].
-        "getoptionalpatch" | "setoptionalpatch" => zero,
+        // JIP LN optional game patches: case-insensitive lookup of known `[GamePatches]`
+        // keys; unknown keys return 0 and are ignored by SetOptionalPatch; SetOptionalPatch
+        // always returns 0 and coerces non-zero to 1 [documented: GetOptionalPatch /
+        // SetOptionalPatch; observed: 2026-12-28, FNV 1.4.0.525 + xNVSE 6.4.9 + JIP LN
+        // 57.30, sb_04_optional_patch_get_and_set: bIgnoreDTDRFix=1, bProjImpactDmgFix=1,
+        // bHardcoreNeedsFix=1, bEnableFO3Repair=0, bLocalizedDTDR=0, bNPCWeaponMods=0,
+        // NoSuchPatchXYZ=0->0, SetOptionalPatch returns 0 and coerces 2->1].
+        "getoptionalpatch" => yes(g.get_optional_patch(&text(args, 0))),
+        "setoptionalpatch" => {
+            g.set_optional_patch(&text(args, 0), num(args, 1, 0.0) != 0.0);
+            zero
+        }
         _ => return None,
     };
     Some(Ok(v))

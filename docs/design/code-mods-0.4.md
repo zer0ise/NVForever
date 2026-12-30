@@ -44,7 +44,7 @@ Tags follow the charter: **[documented]** and **[observed]** cite their source;
   - `HandleKind::RadioStation` (`MAX_RADIO_STATIONS_PER_MOD = 8`)
   - `HandleKind::MusicStems` (`MAX_MUSIC_STEMS_PER_MOD = 8`)
 - **Validation & resource caps (`crates/fnv-codemod/src/phase4b.rs`,
-  `engine/nvf-play/src/codemod_p4b.rs`):**
+  `engine/nvf-codemods/src/codemod_p4b.rs`):**
   - Tracks per station: `1..=MAX_RADIO_TRACKS` (`128`); track duration in
     `(0, 7200]` s when specified.
   - Transmitter: finite `position`, `radius` in `(0, 1_000_000]`,
@@ -165,8 +165,8 @@ Tags follow the charter: **[documented]** and **[observed]** cite their source;
     `0.0..=1_000_000.0`.
   - `stages`: `<= MAX_FRACTURE_STAGES` (`8`) stages with strictly descending
     `hp_threshold` in `[0, max_hp)`, optional `.glb`/`.gltf`
-    `replacement_asset`, optional `.ogg`/`.wav` `sound_asset`, and optional
-    `vfx_id`.
+    `replacement_asset` (under `assets/`, or `game:/` at `0.4.1`), optional
+    `.ogg`/`.wav` `sound_asset`, and optional `vfx_id`.
   - Debris quotas: `1..=MAX_DEBRIS_CHUNKS_PER_PROP` (`24`) chunks per prop,
     `MAX_ACTIVE_DEBRIS_GLOBAL = 128` active chunks globally, `impulse_scale` in
     `0.0..=100.0`, `lifetime_secs` in `0.25..=60.0`.
@@ -375,7 +375,7 @@ lapses whenever `allow_hosts` changes.*
   each "permanent actor value `actor-value` ≥ `at-least`", written into the game's data
   as the masters write a perk requirement, GetPermanentActorValue ≥ n on the subject),
   `coop-only`.
-- **Engine:** `engine/nvf-play/src/codemod_p2c.rs` `runtime_perk_def` builds the
+- **Engine:** `engine/nvf-codemods/src/codemod_p2c.rs` `runtime_perk_def` builds the
   game's `PerkDef`; `GameData::perk_coop_only` is the mark the level-up list
   (`PerkSheet::of_player`) and the perk lists (ITR's GetAllPerks) read. With no mod
   using it nothing changes: the mark lives in the runtime overlay behind its flag.
@@ -467,7 +467,7 @@ player's mod asks for right after a revive by that player, and `game.write` gate
 item claim.
 
 **Where it is:** the claim and the list of downed players live in the registry bridge
-(`engine/nvf-play/src/codemod_p2c.rs` `revive_item_claim`, `set_coop_downed_peers`; a
+(`engine/nvf-codemods/src/codemod_p2c.rs` `revive_item_claim`, `set_coop_downed_peers`; a
 `Phase2cCommand::SetReviveItem`, so a claim is retired with its mod);
 `coop_mates::revive_item_with_claim` is the one place the claim is read;
 `engine/nvforever/src/coop/codemod_revive.rs` sends the events
@@ -563,7 +563,7 @@ row on) it keeps the prompt and the press, so the two never show at once.
   read confined to the package (`Package::read_asset`); nothing in the tools changes.
 - **API:** `language() -> string` and `translate(text) -> string`. No permission: a mod
   reads only its own package. Ungated in the capability tables (`V04_UNGATED`).
-- **Host:** `Host::set_language` (nvf-play gives `fnv_util::words::language()` when it
+- **Host:** `Host::set_language` (nvf-codemods gives `fnv_util::words::language()` when it
   makes the host); the words are read once per mod at load (`crate::lang`,
   `Package::lang_words`) and kept with its config state. English reads no file.
 - **Limits:** 256 KiB a file, 4096 lines, 2048 bytes a side; a file that is not a words

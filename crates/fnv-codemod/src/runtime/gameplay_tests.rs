@@ -526,6 +526,35 @@ fn cold_gameplay_queries_preserve_serialized_world_and_simulation_rng() {
 }
 
 #[test]
+fn sound_falloff_requires_audio_control_and_is_purged_with_its_owner() {
+    let fixture_game = WorldFixture::new();
+    let mut game = fixture_game.game();
+    let mut host = host();
+    host.load(&allowed(), &fixture("", "", "", "", "")).unwrap();
+    let mut tier = host.mods[0].gameplay.take().unwrap();
+    let bridge = tier.store.data().bridge.clone();
+    let data = tier.store.data_mut();
+    let name = "NVFSetSoundClassFalloff";
+    let args = vec![types::Value::Text("gunshot_pistol".into())];
+    let call = script::Host::call(data, name.into(), None, args.clone());
+    let err = bridge.drive(&mut host, Some(&mut game), call).unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(game.traits.falloff_classes.is_empty());
+    data.permissions.insert("audio.control".into());
+    let call = script::Host::call(data, name.into(), None, args);
+    bridge.drive(&mut host, Some(&mut game), call).unwrap().unwrap();
+    let owner = data.instance_id;
+    assert_eq!(game.traits.falloff_owner, Some(owner));
+    game.code_mod_purge_boxes(owner + 1);
+    assert!(game.traits.falloff_classes.contains_key("gunshot_pistol"));
+    let revision = game.traits.falloff_revision;
+    game.code_mod_purge_boxes(owner);
+    assert!(game.traits.falloff_classes.is_empty());
+    assert_eq!(game.traits.falloff_owner, None);
+    assert_ne!(game.traits.falloff_revision, revision);
+}
+
+#[test]
 fn script_call_enforces_capability_and_numeric_targets() {
     let fixture_game = WorldFixture::new();
     let mut game = fixture_game.game();
@@ -1041,4 +1070,112 @@ pub(super) fn hello_vm_round_trip(bytes: &[u8], manifest: &Manifest) {
         next.lock().unwrap().snapshot()["hello"].storage["calls"],
         3_u64.to_le_bytes()
     );
+}
+
+/// Maps one `spawn-world-ref` id to a live reference, as the engine's bridge does once
+/// the spawn is made (#8461).
+struct AliasHost {
+    alias: u32,
+    live: u32,
+}
+
+impl crate::phase2c::Phase2cHost for AliasHost {
+    fn allocate_runtime_form(
+        &self,
+        _mod_id: &str,
+        _key: &str,
+        _kind: crate::phase2c::RuntimeFormKind,
+    ) -> Result<u32, String> {
+        Err("not in this test".into())
+    }
+    fn resolve_runtime_form(&self, _mod_id: &str, _key: &str) -> Option<u32> {
+        None
+    }
+    fn allocate_world_ref(&self, _base: u32) -> Result<u32, String> {
+        Err("not in this test".into())
+    }
+    fn apply_actions(&self, _actions: &[crate::phase2c::Phase2cAction]) {}
+    fn resolve_world_ref(&self, ref_id: u32) -> u32 {
+        if ref_id == self.alias {
+            self.live
+        } else {
+            ref_id
+        }
+    }
+}
+
+#[test]
+fn gameplay_calls_take_spawned_reference_ids() {
+    const ALIAS: u32 = 0xFF80_0001;
+    let fixture_game = WorldFixture::new();
+    let mut game = fixture_game.game();
+    // Something in the live reference's cell for `refs-near` to find.
+    let cell = Some(FormId(0x00C0_0001));
+    game.world.get(FormId(PLAYER)).unwrap().cell = cell;
+    let item = game.world.place(FormId(ITEM), cell, [0.0; 3], [0.0; 3], 1).unwrap();
+    let mut host = host();
+    host.set_phase2c_host(std::sync::Arc::new(AliasHost {
+        alias: ALIAS,
+        live: PLAYER,
+    }))
+    .unwrap();
+    host.load(&allowed(), &fixture("", "", "", "", "")).unwrap();
+    let mut tier = host.mods[0].gameplay.take().unwrap();
+    let bridge = tier.store.data().bridge.clone();
+    let data = tier.store.data_mut();
+    macro_rules! run {
+        ($future:expr) => {
+            bridge.drive(&mut host, Some(&mut game), $future).unwrap()
+        };
+    }
+
+    // refs: the alias's pose is the live reference's.
+    run!(refs::Host::set_position(
+        data,
+        ALIAS,
+        types::Vec3 {
+            x: 20.0,
+            y: 30.0,
+            z: 40.0
+        }
+    ))
+    .unwrap();
+    assert_eq!(run!(refs::Host::position(data, PLAYER)).unwrap().y, 30.0);
+    assert_eq!(run!(refs::Host::base(data, ALIAS)).unwrap(), ACTOR);
+    // 0.3.1's actor-query.
+    use super::v031::actor_query;
+    assert_eq!(run!(actor_query::Host::get_position(data, ALIAS)).unwrap().y, 30.0);
+    assert!(run!(actor_query::Host::get_heading(data, ALIAS)).is_ok());
+    assert!(run!(actor_query::Host::get_equipped_weapon(data, ALIAS)).is_ok());
+    // actors and inventory.
+    assert!(!run!(actors::Host::is_dead(data, ALIAS)));
+    assert_eq!(run!(actors::Host::level(data, ALIAS)).unwrap(), 1);
+    run!(inventory::Host::add(data, ALIAS, ITEM, 4, true)).unwrap();
+    assert_eq!(run!(inventory::Host::count(data, PLAYER, ITEM)), 4);
+    assert_eq!(run!(inventory::Host::count(data, ALIAS, ITEM)), 4);
+    // script.call: the reference it runs on and a form argument naming the alias.
+    let x = run!(script::Host::call(
+        data,
+        "GetPos".into(),
+        Some(ALIAS),
+        vec![types::Value::Text("Y".into())]
+    ))
+    .unwrap();
+    assert!(matches!(x, types::Value::Number(y) if y == 30.0), "{x:?}");
+    let distance = run!(script::Host::call(
+        data,
+        "GetDistance".into(),
+        Some(PLAYER),
+        vec![types::Value::Form(ALIAS)]
+    ))
+    .unwrap();
+    assert!(matches!(distance, types::Value::Number(d) if d == 0.0), "{distance:?}");
+    // 0.4's actor-control and world-read.
+    use super::v04::{actor_control_v04, world_read_v04};
+    data.api = crate::ApiVersion::V04;
+    let still = types::Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+    assert!(run!(actor_control_v04::Host::knock_down(data, ALIAS, still)).is_ok());
+    assert!(run!(actor_control_v04::Host::set_held_down(data, ALIAS, true)).is_ok());
+    let near = run!(world_read_v04::Host::refs_near(data, ALIAS, 1000.0, Vec::new(), 8)).unwrap();
+    assert_eq!(near, [item.0]);
 }

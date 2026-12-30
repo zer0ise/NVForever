@@ -354,8 +354,8 @@ mod tests {
     #[test]
     fn tracked_voice_and_ambient_preserve_live_and_start_muffle_across_ticks() {
         use crate::audio_decide::{AudioDecision, AudioPipeline, ControlSlot, SoundInfo, SoundParams, next_sound_id};
-        use fnv_codemod::modifiers::{InstanceGeneration, OwnerScope, SessionEpoch, TierKind};
-        let owner = OwnerScope::new(SessionEpoch(1), "audio", InstanceGeneration(1), TierKind::Gameplay);
+        use crate::codemod_hooks::OwnerScopeKey as OwnerScope;
+        let owner = OwnerScope::new(1, "audio", 1, 0, 0);
         let mut app = App::new();
         let mut phys = PhysState::default();
         *phys.world = walled();

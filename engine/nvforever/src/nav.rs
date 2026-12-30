@@ -144,7 +144,7 @@ pub struct Phase2bNavSlot {
 
 impl Phase2bNavSlot {
     /// Build the thread-safe `NavPathProvider` callback backed by this slot.
-    pub fn provider(&self) -> nvf_play::codemod_p2b::NavPathProvider {
+    pub fn provider(&self) -> nvf_codemods::codemod_p2b::NavPathProvider {
         let active = self.active.clone();
         std::sync::Arc::new(move |from, to| {
             let guard = active
@@ -179,7 +179,7 @@ impl Phase2bNavSlot {
 
 /// Register the live navmesh pathfinder callback on `Phase2bBridge` at startup.
 pub fn install_phase2b_nav_provider(
-    bridge: Option<Res<nvf_play::codemod_p2b::Phase2bBridge>>,
+    bridge: Option<Res<nvf_codemods::codemod_p2b::Phase2bBridge>>,
     slot: Res<Phase2bNavSlot>,
 ) {
     if let Some(bridge) = bridge {
@@ -550,7 +550,7 @@ pub fn drive(
         let moving = ev == WalkEvent::Moved;
         let stage = (&mut tr.spawned, &mut tr.root);
         let air = tr.walker.air.is_some();
-        if let Err(e) = show_actor(&mut commands, root, visible, actor_world.as_deref(), sim.as_deref().map(|s| &s.world), &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, Who { reference: tr.reference, base: tr.base, creature: false, scale: tr.scale, strafe: false, air, jumped: false, at_once: false, lying: false }, stage, (tr.walker.feet, tr.walker.heading), moving, dt) {
+        if let Err(e) = show_actor(&mut commands, root, visible, actor_world.as_deref(), sim.as_deref().map(|s| &s.world), &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, Who { reference: tr.reference, base: tr.base, creature: false, scale: tr.scale, strafe: false, air, jumped: false, at_once: false, lying: false, tilt: [0.0, 0.0] }, stage, (tr.walker.feet, tr.walker.heading), moving, dt) {
             warn!("nav: {} could not be drawn", tr.label);
             tr.failed = Some(e.into());
         }
@@ -583,6 +583,20 @@ pub(crate) struct Who {
     /// Knocked out and lying ([`crate::knockouts::KnockedOut::stays_put`]): its body stays
     /// where it is, whatever its walker does, unless it is put somewhere (`jumped`).
     pub lying: bool,
+    /// Per-actor X/Y root tilt angles in radians (`SetActorTiltAngle`).
+    pub tilt: [f32; 2],
+}
+
+/// Root orientation of an actor at compass `heading` (radians) with optional X/Y `tilt`
+/// (radians, from `SetActorTiltAngle`).
+pub(crate) fn actor_rotation(heading: f32, tilt: [f32; 2]) -> Quat {
+    let yaw = Quat::from_rotation_z(-heading);
+    if tilt == [0.0, 0.0] {
+        yaw
+    } else {
+        // Positive script angles lean forward (+Y) and left (-X) in actor space.
+        yaw * Quat::from_rotation_x(-tilt[0]) * Quat::from_rotation_y(-tilt[1])
+    }
 }
 
 /// A drawn actor's move in one frame longer than this (units) is a jump, not a step:
@@ -620,10 +634,10 @@ pub(crate) fn show_actor(
     moving: bool,
     dt: f32,
 ) -> Result<(), &'static str> {
-    let Who { reference, base, creature, scale, strafe, air, jumped, at_once, lying } = who;
+    let Who { reference, base, creature, scale, strafe, air, jumped, at_once, lying, tilt } = who;
     if !visible {
         if let Some(e) = root.take() {
-            commands.entity(e).despawn();
+            crate::stray_commands::despawn(commands, e, "nav::show_actor, out of view");
         } else if *spawned {
             // Spawned, its root not found yet: nothing here takes that body away
             // (diagnostic for #2461, a body left standing where it was spawned).
@@ -645,7 +659,7 @@ pub(crate) fn show_actor(
     }
     if !*spawned {
         let at = Vec3::from_array(feet);
-        let rt = bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(scale), Quat::from_rotation_z(-heading), at);
+        let rt = bevy::math::Affine3A::from_scale_rotation_translation(Vec3::splat(scale), actor_rotation(heading, tilt), at);
         let mut ctx = ActorCtx { cache: parts, models };
         // Drawn once its parts are read, on a worker thread, rather than reading them in
         // the frame it comes into view (`readahead::ready_to_draw`) [engineering choice: it
@@ -718,7 +732,7 @@ pub(crate) fn show_actor(
     }
     let before = (t.translation, tr_heading(&t));
     t.translation = Vec3::from_array(feet);
-    t.rotation = Quat::from_rotation_z(-heading);
+    t.rotation = actor_rotation(heading, tilt);
     // Locomotion takes the velocity in the actor's axes and own scale (y forward)
     // and the turn rate (positive = left, counter-clockwise; the compass heading
     // turns the other way).
@@ -917,7 +931,7 @@ mod tests {
     #[test]
     fn phase2b_nav_slot_shares_arc_without_emptying_navgraph_for_concurrent_readers() {
         use fnv_nav::{NavMeshRecord, Triangle};
-        use nvf_play::codemod_p2a::fnv_codemod::phase2b::Phase2bHost;
+        use nvf_codemods::codemod_p2a::fnv_codemod::phase2b::Phase2bHost;
 
         let cell = 0x0001_0001u32;
         let space = Space::Interior(cell);
@@ -950,7 +964,7 @@ mod tests {
 
         let mut nav = NavState::from_graph(std::sync::Arc::new(graph));
         let slot = Phase2bNavSlot::default();
-        let bridge = nvf_play::codemod_p2b::Phase2bBridge::default();
+        let bridge = nvf_codemods::codemod_p2b::Phase2bBridge::default();
         bridge.set_nav_path_provider(Some(slot.provider()));
 
         // Before publish: cleanly returns empty path, and `nav.graph` is live.
@@ -994,7 +1008,7 @@ mod tests {
     #[test]
     fn phase2b_nav_schedule_preserves_non_empty_graph_for_npc_combat_and_coop_readers() {
         use fnv_nav::{NavMeshRecord, Triangle};
-        use nvf_play::codemod_p2a::fnv_codemod::phase2b::Phase2bHost;
+        use nvf_codemods::codemod_p2a::fnv_codemod::phase2b::Phase2bHost;
         use nvf_play::PlaySet;
 
         #[derive(Resource, Default)]
@@ -1048,7 +1062,7 @@ mod tests {
         );
         app.insert_resource(NavState::from_graph(std::sync::Arc::new(graph)))
             .init_resource::<Phase2bNavSlot>()
-            .init_resource::<nvf_play::codemod_p2b::Phase2bBridge>()
+            .init_resource::<nvf_codemods::codemod_p2b::Phase2bBridge>()
             .init_resource::<ObservedCounts>()
             .add_systems(Startup, install_phase2b_nav_provider)
             .add_systems(
@@ -1061,7 +1075,7 @@ mod tests {
                     .after(PlaySet::Activation)
                     .before(PlaySet::Scripts),
                     // Mirrors `PlaySet::Scripts` code-mod query.
-                    (|bridge: Res<nvf_play::codemod_p2b::Phase2bBridge>,
+                    (|bridge: Res<nvf_codemods::codemod_p2b::Phase2bBridge>,
                       mut obs: ResMut<ObservedCounts>| {
                         let pts = bridge
                             .find_navmesh_path([20.0, 20.0, 0.0], [180.0, 180.0, 0.0])
@@ -1097,5 +1111,18 @@ mod tests {
         assert_eq!(obs.npc_combat_tris, vec![2, 2, 2], "npc_combat::fight must always see full NavGraph");
         assert!(obs.codemod_waypoints.iter().all(|&n| n >= 2), "codemod find_navmesh_path must return waypoints");
         assert_eq!(obs.residents_got_mut, vec![true, true, true], "residents::drive must get zero-copy &mut NavGraph");
+    }
+
+    #[test]
+    fn actor_rotation_applies_xy_tilt_and_preserves_zero_tilt_yaw() {
+        let heading = 0.75_f32;
+        assert_eq!(actor_rotation(heading, [0.0, 0.0]), Quat::from_rotation_z(-heading));
+        let angle = 20.0_f32.to_radians();
+        let forward = actor_rotation(0.0, [angle, 0.0]) * Vec3::Z;
+        let left = actor_rotation(0.0, [0.0, angle]) * Vec3::Z;
+        assert!(forward.abs_diff_eq(Vec3::new(0.0, angle.sin(), angle.cos()), 1e-6));
+        assert!(left.abs_diff_eq(Vec3::new(-angle.sin(), 0.0, angle.cos()), 1e-6));
+        let east = actor_rotation(std::f32::consts::FRAC_PI_2, [angle, 0.0]) * Vec3::Z;
+        assert!(east.x > 0.0 && east.y.abs() < 1e-6);
     }
 }

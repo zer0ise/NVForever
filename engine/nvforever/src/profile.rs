@@ -37,6 +37,9 @@
 //! particles whose mesh was rebuilt, and those left out because no active camera drawing
 //! their layers could see them (their render entity hidden): [`ParticleCull`].
 //!
+//! `profile particle cover: <n> frames; per frame: regular squares over <d> screens` (#9463):
+//! how many layers over the main camera's whole picture the model systems' squares make.
+//!
 //! `profile changes:` counts the meshes, images and game materials made, changed and
 //! dropped per frame, and `profile change sources:` splits the changed meshes and game
 //! materials by the system holding them when they changed (faces, vertex morphs,
@@ -552,6 +555,9 @@ pub struct ParticleCull {
     unseen_quads: [u64; 2],
     /// The largest square count of one system in the window.
     most_quads: [u64; 2],
+    /// The model systems' squares, in layers over the main camera's whole picture, summed
+    /// over the window (#9463).
+    covered: f64,
     /// Active cameras summed over the frames (once a frame, from the regular build).
     views: u64,
 }
@@ -571,6 +577,12 @@ impl ParticleCull {
         self.secs[k] += secs;
         self.unseen_quads[k] += unseen as u64;
         self.most_quads[k] = self.most_quads[k].max(quads as u64);
+    }
+
+    /// A model system's squares cover `screens` of the main camera's picture (1: all of it,
+    /// once).
+    pub fn covered(&mut self, screens: f64) {
+        self.covered += screens;
     }
 
     /// A system with live particles this frame: rebuilt when `seen`, else left out.
@@ -609,6 +621,7 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
     }
     info!("{}", particles_line(c.frames, c.published, c.culled));
     info!("{}", particle_build_line(&c));
+    info!("{}", particle_cover_line(&c));
     *c = ParticleCull { every: c.every, ..default() };
 }
 
@@ -628,6 +641,14 @@ fn particle_build_line(c: &ParticleCull) -> String {
         )
     };
     format!("profile particle builds: {} frames; per frame: regular {}; effect {}; {:.2} views", c.frames, kind(0), kind(1), per(c.views as f64))
+}
+
+/// `profile particle cover: <n> frames; per frame: regular squares over <d> screens` (#9463):
+/// the layers of particle squares over the main camera's picture, what stands before them
+/// not taken off. An upscaler that draws the particles a second time for its masks (fsr.rs
+/// `particle_layer`) shades them twice.
+fn particle_cover_line(c: &ParticleCull) -> String {
+    format!("profile particle cover: {} frames; per frame: regular squares over {:.3} screens", c.frames, c.covered / f64::from(c.frames.max(1)))
 }
 
 /// The mesh change sync's counts of a window (`mesh_asset_sync`, #7556): Modified mesh
@@ -1878,6 +1899,14 @@ mod tests {
             "profile particles: 10 frames; per frame: regular 2.10 published, 12.30 culled; effect 0.00 published, 0.10 culled"
         );
         assert!(particles_line(0, [0; 2], [0; 2]).starts_with("profile particles: 0 frames; per frame: regular 0.00 published"));
+    }
+
+    #[test]
+    fn the_particle_cover_line_gives_per_frame_layers() {
+        let mut c = ParticleCull { frames: 4, ..default() };
+        c.covered(3.0);
+        c.covered(2.0);
+        assert_eq!(particle_cover_line(&c), "profile particle cover: 4 frames; per frame: regular squares over 1.250 screens");
     }
 
     #[test]

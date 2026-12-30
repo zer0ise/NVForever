@@ -111,9 +111,7 @@ pub fn run(cmd: NavCmd) -> anyhow::Result<Value> {
         NavCmd::Observed { w, samples, min_walk } => with_lo(&w, |lo, schema| crate::nav_path::observed_cmd(lo, schema, &samples, min_walk)),
         NavCmd::Path { w, ends, opts } => with_lo(&w, |lo, schema| crate::nav_path::path_cmd(lo, schema, &ends, &opts, &w)),
         NavCmd::Walk { w, ends, opts, walk } => {
-            let data_dir = w.lo.data_dir.clone();
-            let esm_schema = w.schema.clone();
-            with_lo(&w, |lo, schema| crate::nav_path::walk_cmd(lo, schema, &ends, &opts, &walk, (&data_dir, &esm_schema)))
+            with_lo(&w, |lo, schema| crate::nav_path::walk_cmd(lo, schema, &ends, &opts, &walk, &w))
         }
     }
 }

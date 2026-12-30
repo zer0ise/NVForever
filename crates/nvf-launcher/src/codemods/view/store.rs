@@ -1,14 +1,15 @@
 //! The page's storefront (#8187): a grid of cards, and one mod's details in its place.
 
 use super::*;
+use crate::skin_paint;
 use crate::theme;
 use crate::codemods::install::Package;
 use crate::codemods::needs::origin_words;
 use eframe::egui::{text::LayoutJob, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
 
-const CARD_HEIGHT: f32 = 224.0;
+const CARD_HEIGHT: f32 = 190.0;
 const GAP: f32 = 8.0;
-const PICTURE_HEIGHT: f32 = 64.0;
+const PICTURE_HEIGHT: f32 = 36.0;
 const SWITCH_WIDTH: f32 = 110.0;
 const CHANGED: &str = "Changed without a new version";
 const NO_MATCH: &str = "No code mods match these filters.";
@@ -187,9 +188,7 @@ impl Browser {
 
     /// Whether `id` runs: switched on, with all code mods on.
     fn is_on(&self, id: &str) -> bool {
-        self.local
-            .as_ref()
-            .is_some_and(|l| l.all_on && l.is_on(id))
+        self.local.as_ref().is_some_and(|l| l.all_on && l.is_on(id))
     }
 
     /// The on/off button of an installed, readable mod on the Installed tab.
@@ -374,9 +373,9 @@ impl Browser {
                     .and_then(|l| l.installed.get(&entry.id))
                     .and_then(Option::as_ref);
                 let extras = self.mod_extras(repo, &entry.id);
-                let pic_req = extras.and_then(|e| e.picture.as_ref()).map(|info| {
-                    (repo.clone(), info.clone(), self.is_offline(repo))
-                });
+                let pic_req = extras
+                    .and_then(|e| e.picture.as_ref())
+                    .map(|info| (repo.clone(), info.clone(), self.is_offline(repo)));
                 (
                     Card {
                         key,
@@ -602,7 +601,10 @@ impl Browser {
     /// The selected mod in the grid's place, with the way back.
     pub(super) fn details(&mut self, ui: &mut egui::Ui, home: &EngineHome) -> Option<Action> {
         let (repo, id) = self.selected.clone()?;
-        if ui.add(theme::button(theme::Kind::Regular, "Back")).clicked() {
+        if ui
+            .add(theme::button(theme::Kind::Regular, "Back"))
+            .clicked()
+        {
             self.back_to = self.selected.take().map(|key| (key, false));
             self.rollback = None;
             ui.ctx().request_repaint();
@@ -681,7 +683,13 @@ impl Browser {
     }
 
     /// Everything about the selected mod, under its name and main button.
-    fn inspect(&mut self, ui: &mut egui::Ui, home: &EngineHome, repo: Repo, id: String) -> Option<Action> {
+    fn inspect(
+        &mut self,
+        ui: &mut egui::Ui,
+        home: &EngineHome,
+        repo: Repo,
+        id: String,
+    ) -> Option<Action> {
         if repo == LOCAL {
             self.inspect_local(ui, &id);
             return None;
@@ -752,7 +760,7 @@ impl Browser {
             .zip(owned)
             .is_some_and(|(entry, receipt)| changed_listed(receipt, entry));
         ui.horizontal_wrapped(|ui| {
-            ui.heading(entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
+            skin_paint::name(ui, entry.map_or_else(|| local.name(&id), |e| &e.current.info.name));
             if switchable {
                 switch_button(ui, &id, on, can_change, &mut asked);
             }
@@ -775,10 +783,16 @@ impl Browser {
             } else {
                 return;
             };
-            let button = theme::button(theme::Kind::Own, RichText::new(label).color(theme::p().on_gold))
-                .fill(theme::p().gold);
+            let button = theme::button(
+                theme::Kind::Own,
+                RichText::new(label).color(theme::p().on_gold),
+            )
+            .fill(theme::p().gold);
             if ui
-                .add_enabled(can_change && reviewed.compatible() && offline.is_none(), button)
+                .add_enabled(
+                    can_change && reviewed.compatible() && offline.is_none(),
+                    button,
+                )
                 .clicked()
             {
                 action = Some(Action::Install {
@@ -799,12 +813,13 @@ impl Browser {
             let height = (width * 9.0 / 16.0).round();
             let (frame, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
             let p = theme::p();
-            ui.painter().rect_filled(frame, p.radius(4), p.button);
+            ui.painter().rect_filled(frame, p.radius(4), theme::box_fill(ui, p.button));
             let [tw, th] = tex.size();
             let (img_rect, uv) = crate::theme_picture::place(
                 frame,
                 egui::vec2(tw as f32, th as f32),
                 crate::custom_theme::Fit::Contain,
+                egui::vec2(0.5, 0.5),
             );
             ui.painter().image(tex.id(), img_rect, uv, Color32::WHITE);
         }
@@ -875,8 +890,7 @@ impl Browser {
                         theme::selectable_value(ui, &mut self.rollback, None, "Current release");
                         for old in releases().filter(history) {
                             theme::selectable_value(
-                                ui,
-                                &mut self.rollback,
+                                ui, &mut self.rollback,
                                 Some(old.info.version.clone()),
                                 &old.info.version,
                             );
@@ -899,7 +913,10 @@ impl Browser {
                     action = Some(Action::Pin(id.clone(), receipt.clone(), !receipt.pinned));
                 }
                 if ui
-                    .add_enabled(can_change, theme::button(theme::Kind::Regular, "Uninstall…"))
+                    .add_enabled(
+                        can_change,
+                        theme::button(theme::Kind::Regular, "Uninstall…"),
+                    )
                     .clicked()
                 {
                     self.confirmation = Some(Confirm::Uninstall(id.clone(), receipt.clone()));
@@ -922,7 +939,7 @@ impl Browser {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.heading(&package.name);
+            skin_paint::name(ui, &package.name);
             if package.broken.is_none() {
                 switch_button(ui, id, on, can_change, &mut asked);
             }
@@ -962,7 +979,10 @@ fn switch_button(
 ) {
     ui.label(if on { "On" } else { "Off" });
     let label = if on { "Turn off" } else { "Turn on" };
-    if ui.add_enabled(enabled, theme::button(theme::Kind::Regular, label)).clicked() {
+    if ui
+        .add_enabled(enabled, theme::button(theme::Kind::Regular, label))
+        .clicked()
+    {
         *asked = Some((id.to_owned(), !on));
     }
 }
@@ -1016,7 +1036,7 @@ fn draw_card(
     painter.rect(
         rect,
         p.radius(6),
-        p.card,
+        theme::box_fill(ui, p.card),
         Stroke::new(
             if lit { 2.0 } else { 1.0 },
             if lit { p.gold } else { p.line },
@@ -1025,13 +1045,14 @@ fn draw_card(
     );
     let area = rect.shrink(10.0);
     let picture = Rect::from_min_size(area.min, egui::vec2(area.width(), PICTURE_HEIGHT));
-    painter.rect_filled(picture, p.radius(4), p.button);
+    painter.rect_filled(picture, p.radius(4), theme::box_fill(ui, p.button));
     if let Some(tex) = &card.texture {
         let [tw, th] = tex.size();
         let (img_rect, uv) = crate::theme_picture::place(
             picture,
             egui::vec2(tw as f32, th as f32),
             crate::custom_theme::Fit::Contain,
+            egui::vec2(0.5, 0.5),
         );
         painter.image(tex.id(), img_rect, uv, Color32::WHITE);
     } else {
@@ -1045,7 +1066,7 @@ fn draw_card(
             picture.center(),
             egui::Align2::CENTER_CENTER,
             initial,
-            crate::fonts::title(30.0),
+            crate::fonts::title(24.0),
             if card.opens { p.accent_text } else { p.weak },
         );
     }
@@ -1077,7 +1098,10 @@ fn draw_card(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding.y = 1.0;
                 let label = if *on { "Turn off" } else { "Turn on" };
-                if ui.add_enabled(can_change, theme::button(theme::Kind::Regular, label)).clicked() {
+                if ui
+                    .add_enabled(can_change, theme::button(theme::Kind::Regular, label))
+                    .clicked()
+                {
                     *asked = Some((id.clone(), !*on));
                 }
                 ui.label(RichText::new(if *on { "On" } else { "Off" }).color(if *on {

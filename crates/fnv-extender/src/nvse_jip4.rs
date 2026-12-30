@@ -380,11 +380,13 @@ impl NvseJip4Own for Game<'_> {
     /// failed are the quest's state; 2 and 3 are the record's DATA bits of the same
     /// number; 4 (set running on reset) is DATA bit 0, "Start Game Enabled" [documented:
     /// the page's note, Start Game Enabled is flags 0 and 4]; 5 (shown in the Pip-Boy)
-    /// reads an explicit `SetQuestFlag q 5 0/1` override first, otherwise bit `0x20` or
-    /// a named quest that has completed or displayed/completed an objective [observed:
-    /// `w6d2_26_quest_flag_5_clear_and_all_bits`, running named `VCG01` starts `0`,
-    /// `SetQuestFlag 5 1` -> `1`, `SetQuestFlag 5 0` -> `0`; hypothesis: objective/
-    /// completion fallback]; 7 unknown, kept as set.
+    /// reads an explicit `SetQuestFlag q 5 0/1` override first (persistence of an
+    /// explicit override across `ResetQuest` is [hypothesis]), otherwise bit `0x20` or
+    /// a named quest that has latched an objective (`journal_added`), completed, or has a
+    /// displayed/completed objective [observed: `w6d2_26_quest_flag_5_clear_and_all_bits`
+    /// and `fix_qf_01_getquestflag`, a running named quest starts `0`, `StartQuest` leaves
+    /// `0`, `SetObjectiveDisplayed 10 1` latches `1` and `SetObjectiveDisplayed 10 0`
+    /// keeps `1`, `SetQuestFlag 5 0/1` overrides]; 7 starts `0` and toggles `0`/`1`.
     fn jip4_quest_flag(&self, q: FormId, id: i64) -> bool {
         let s = self.quests.get(&q);
         let bits = self.jip4_quest_bits(q);
@@ -400,7 +402,11 @@ impl NvseJip4Own for Game<'_> {
                 }
                 bits & 0x20 != 0
                     || (self.data.quests.get(&q).is_some_and(|d| d.name.as_deref().is_some_and(|n| !n.is_empty()))
-                        && s.is_some_and(|s| s.completed || s.objectives.values().any(|o| o.displayed || o.completed)))
+                        && s.is_some_and(|s| {
+                            s.journal_added
+                                || s.completed
+                                || s.objectives.values().any(|o| o.displayed || o.completed)
+                        }))
             }
             7 => bits & 0x80 != 0,
             _ => false,

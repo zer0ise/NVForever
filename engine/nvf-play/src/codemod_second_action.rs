@@ -1,7 +1,7 @@
 //! A code mod's second action on the object under the crosshair (Code Mods 0.4
 //! `second-action-v04`, #9732; docs/design/code-mods-0.4.md §11c) [design].
 //!
-//! A mod claims one reference (`crate::codemod_p2c::Phase2cBridge::second_action_for`).
+//! A mod claims one reference (`crate::codemod_hooks::WorldHooks::second_action_for`).
 //! While that reference is under the crosshair the prompt shows the object's own action
 //! and the mod's word on Ready Item (`crate::reticle`, `Prompt::with_mod_second`).
 //! Activate does what it always does. Ready Item on it calls the mod's
@@ -18,7 +18,7 @@
 
 use crate::activate::Target;
 use crate::bindings::{Control, ControlInput};
-use crate::codemod_p2c::Phase2cBridge;
+use crate::codemod_hooks::CodemodWorldHooks;
 use crate::script::ScriptState;
 use crate::sim::SimState;
 use crate::PlayState;
@@ -37,7 +37,7 @@ pub struct ShownSecond(pub Option<u32>);
 fn press(
     input: ControlInput,
     state: Res<State<PlayState>>,
-    p2c: Option<Res<Phase2cBridge>>,
+    p2c: Option<Res<CodemodWorldHooks>>,
     target: Option<Res<Target>>,
     shown: Res<ShownSecond>,
     mut took: ResMut<crate::campfire::SecondAction>,
@@ -56,7 +56,8 @@ fn press(
     if shown.0 != Some(id) {
         return;
     }
-    let Some(claim) = p2c.as_deref().and_then(|b| b.second_action_for(id)) else { return };
+    let Some(hooks) = p2c else { return };
+    let Some(claim) = hooks.0.second_action_for(id) else { return };
     took.took = true;
     if locks.is_some_and(|l| l.movement) {
         let by = crate::seamless::fade::lock_holder(crossing.as_deref(), idle_hold.as_deref(), crate::control::group::MOVEMENT);
@@ -66,7 +67,7 @@ fn press(
     let Some(mut script) = script else { return };
     let Some(rt) = script.rt.as_mut() else { return };
     info!("second action: {} on 0x{id:08X}", claim.mod_id);
-    crate::codemods::dispatch_second_action(rt, &mut sim, &claim.mod_id, claim.target);
+    hooks.0.dispatch_second_action(rt, &mut sim, &claim.mod_id, claim.target);
 }
 
 pub struct SecondActionPlugin;

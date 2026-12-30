@@ -173,7 +173,7 @@ pub fn spawn(exe: &Path, start: &Start, extra: &[String], mod_layers: &[PathBuf]
     }
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // The pipe is read only until this process ends: a load handoff's new run must not
-    // inherit it (#8657, engine/nvforever/src/handoff.rs).
+    // inherit it (#8657, engine/nvf-platform/src/handoff.rs).
     c.env(fnv_install::LAUNCHER_STDERR_ENV, "1");
     c.spawn()
 }
@@ -252,7 +252,7 @@ pub fn exit_message(code: Option<i32>, success: bool, logs: Option<&Path>) -> Op
         return None;
     }
     // STATUS_IN_PAGE_ERROR [documented: Microsoft, "NTSTATUS Values"]: a page of a mapped file
-    // could not be read back (#9936; the run log's words: `engine/nvforever/src/crash.rs`
+    // could not be read back (#9936; the run log's words: `engine/nvf-platform/src/crash.rs`
     // `IN_PAGE_WORDS`).
     if code.map(|c| c as u32) == Some(0xC000_0006) {
         let first = "The game stopped because a file could not be read back from the disk (exit code 0xC0000006). Check the drive the game and its data are on: it may be failing, or have been disconnected.";

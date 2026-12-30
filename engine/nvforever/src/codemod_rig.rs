@@ -39,8 +39,8 @@ use fnv_collide::Iso;
 use fnv_phys::{BodyMode as PhysMode, MotorTarget as PhysTarget, RagdollStart};
 use nvf_assets::bone_overrides::BoneOverrideSystems;
 use nvf_assets::data::GameData;
-use nvf_play::codemod_p4a::fnv_codemod::phase4a::{BodyMode, RigBalance, RigBodyState, RigCommand, RigContact, RigInfo};
-use nvf_play::codemod_p4a::{MotionFrame, Phase4aBridge, PLAYER};
+use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{BodyMode, RigBalance, RigBodyState, RigCommand, RigContact, RigInfo};
+use nvf_codemods::codemod_p4a::{MotionFrame, Phase4aBridge, PLAYER};
 use nvf_play::phys::PhysState;
 use nvf_play::player::Player;
 use nvf_play::DrawOnly;
@@ -151,7 +151,7 @@ impl Powered {
 }
 
 /// Seconds after a rig stops being stunned during which the actor still counts as
-/// getting up from the mod's fall (`nvf_play::codemod_p4a::MotionFrame::rising`): the engine's own
+/// getting up from the mod's fall (`nvf_codemods::codemod_p4a::MotionFrame::rising`): the engine's own
 /// idles do not take its pose (a cower started as it fell held a settler down for its
 /// 12 s; observed: owner, 2026-12-13, a Goodsprings settler that never got up)
 /// [design: longer than the mod's get-up clips, at most 2.5 s].

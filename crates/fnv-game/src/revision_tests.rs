@@ -56,6 +56,7 @@ fn skilled_starts(g: &mut Game, id: u32) {
         worn: None,
         inactive: false,
         scripted: false,
+        flags: 0,
         aid_state: Default::default(),
     });
     crate::functions::actor::add_modifier(g, P, BARTER, 5.0).unwrap();

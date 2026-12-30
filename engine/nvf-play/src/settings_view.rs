@@ -399,11 +399,8 @@ pub struct Visibility {
     pub hidden: Vec<(usize, usize)>,
 }
 
-pub(crate) fn package_rows(launch: Option<&crate::codemods::Launch>) -> usize {
-    let Some(launch) = launch else { return 0 };
-    launch.packages().map(|(id, _)| {
-        1 + if launch.enabled(id) { launch.schema(id).map_or(0, |s| s.keys.len()) } else { 0 }
-    }).sum()
+pub(crate) fn package_rows(launch: Option<&crate::codemod_hooks::CodemodLaunchHooks>) -> usize {
+    launch.map_or(0, |l| l.0.package_rows())
 }
 
 impl Visibility {

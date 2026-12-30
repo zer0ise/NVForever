@@ -931,6 +931,43 @@ end
         .unwrap();
     assert!(h.gameplay_active("v02-weather-dyn"));
 }
+
+/// A script mod kept outside this repository, played over stand-ins for the game: its
+/// `tests/stubs.luau`, its own scripts in the manifest's order, then `tests/drive.luau`,
+/// which stores "ok" as `result`. Bunker Rounds (#8460) in NVForever-Codemods has them:
+/// `NVF_CODEMOD_PLAY_DIR=<NVForever-Codemods>/mods/bunker-rounds cargo test --release
+/// --locked -p fnv-codemod --lib -- --ignored a_script_mod_plays_over_its_stand_ins`.
+#[test]
+#[ignore = "needs NVF_CODEMOD_PLAY_DIR, a script mod's folder"]
+fn a_script_mod_plays_over_its_stand_ins() {
+    let folder = std::path::PathBuf::from(std::env::var_os("NVF_CODEMOD_PLAY_DIR").expect("set NVF_CODEMOD_PLAY_DIR"));
+    let own = Package::open(&folder).expect("open the mod");
+    host().check(&own).expect("the mod passes the preflight check");
+    let manifest = fs::read_to_string(folder.join("codemod.toml")).unwrap();
+    let table: toml::Table = toml::from_str(&manifest).unwrap();
+    let scripts = table["scripts"].as_array().expect("a script mod").clone();
+    // One script: only within one does Luau see that a global (`inventory`, …) was replaced.
+    let play: Vec<String> = std::iter::once("tests/stubs.luau")
+        .chain(scripts.iter().map(|s| s.as_str().unwrap()))
+        .chain(["tests/drive.luau"])
+        .map(|name| fs::read_to_string(folder.join(name)).expect(name))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("play.luau"), play.join("\n")).unwrap();
+    let one: Vec<&str> = manifest
+        .lines()
+        .map(|l| if l.starts_with("scripts = [") && l.ends_with(']') { r#"scripts = ["play.luau"]"# } else { l })
+        .collect();
+    fs::write(dir.path().join("codemod.toml"), one.join("\n")).unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    let result = h.snapshot()[&own.manifest.id].storage.get("result").cloned().unwrap_or_default();
+    assert_eq!(String::from_utf8_lossy(&result), "ok");
+}
+
 #[test]
 fn luau_v031_script_call_reaches_get_pos() {
     // #8471: `api = "0.3.1"` is newer than 0.2, so the `script.call` binding
@@ -1068,6 +1105,228 @@ end
         .unwrap();
     assert!(h.gameplay_active("v04-v031"));
     assert_eq!(h.snapshot()["v04-v031"].storage["v031"], b"1");
+}
+
+/// `input.control_state` (`game-controls.state`, #8650) and `combat.melee_strike`
+/// (`player-melee.strike`, #8651) reach the engine bridges from Luau, and the host
+/// refuses an unknown control and out-of-range strikes.
+#[test]
+fn luau_v031_reads_game_controls_strikes_in_melee_and_moves_the_viewmodel() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "melee-controls"
+name = "Melee and controls"
+version = "0.1.0"
+api = "0.3.1"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "game-controls and player-melee"
+permissions = ["save", "input.bind", "combat.write", "anim.play"]
+script-permissions = ["save", "input.bind", "combat.write", "anim.play"]
+function-prefix = "MC_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    local st = assert(input.control_state("activate"))
+    assert(st.pressed and st.just_pressed and not st.just_released, "Activate as the host set it")
+    local none, err = input.control_state("Not A Control")
+    assert(none == nil and err ~= nil, "an unknown control is an error")
+    assert(combat.melee_strike({ damage = 40 }))
+    assert(combat.melee_strike({ damage = 5, reach = 120, delay = 0.2 }))
+    local bad, berr = combat.melee_strike({ damage = -1 })
+    assert(bad == nil and berr ~= nil, "negative damage is refused")
+    local far, ferr = combat.melee_strike({ damage = 1, reach = 5000 })
+    assert(far == nil and ferr ~= nil, "a reach over 1000 is refused")
+    assert(viewmodel.play_motion({
+        keys = {
+            { time = 0.08, offset = { x = 0, y = 14, z = -2 }, turn = { x = 12, y = -8, z = 0 } },
+            { time = 0.16, offset = { x = 0, y = 4, z = 0 }, turn = { x = 2, y = 0, z = 0 } },
+        },
+        settle = 0.2,
+    }))
+    local nk, nkerr = viewmodel.play_motion({ keys = {}, settle = 0.1 })
+    assert(nk == nil and nkerr ~= nil, "a motion with no keys is refused")
+    local back, berr2 = viewmodel.play_motion({
+        keys = { { time = 0.2, offset = { x = 0, y = 0, z = 0 }, turn = { x = 0, y = 0, z = 0 } },
+                 { time = 0.1, offset = { x = 0, y = 0, z = 0 }, turn = { x = 0, y = 0, z = 0 } } },
+        settle = 0,
+    })
+    assert(back == nil and berr2 ~= nil, "keys out of order are refused")
+    assert(viewmodel.stop_motions())
+    storage.set("ok", "1")
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    let p2b = crate::phase2b::RecordingPhase2bHost::default();
+    p2b.set_control(
+        "Activate",
+        crate::phase2b::ControlState { pressed: true, just_pressed: true, just_released: false },
+    );
+    h.set_phase2b_host(Arc::new(p2b)).unwrap();
+    let p2b1 = crate::phase2b1::RecordingPhase2b1Host::default();
+    h.set_phase2b1_host(Arc::new(p2b1.clone())).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("melee-controls"));
+    assert_eq!(h.snapshot()["melee-controls"].storage["ok"], b"1");
+    let strikes: Vec<_> = p2b1
+        .commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            crate::phase2b1::Phase2b1Command::MeleeStrike { spec, .. } => Some(spec),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strikes,
+        vec![
+            crate::phase2b1::MeleeStrikeSpec { damage: 40.0, reach: None, delay: None },
+            crate::phase2b1::MeleeStrikeSpec { damage: 5.0, reach: Some(120.0), delay: Some(0.2) },
+        ]
+    );
+    let commands = p2b1.commands();
+    let motions: Vec<_> = commands
+        .iter()
+        .filter_map(|c| match c {
+            crate::phase2b1::Phase2b1Command::PlayViewMotion { spec, .. } => Some(spec.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(motions.len(), 1, "only the valid motion is played");
+    assert_eq!(motions[0].keys.len(), 2);
+    assert_eq!(motions[0].keys[0].offset, [0.0, 14.0, -2.0]);
+    assert_eq!(motions[0].keys[0].turn, [12.0, -8.0, 0.0]);
+    assert!((motions[0].length() - 0.36).abs() < 1e-5);
+    assert_eq!(
+        commands.iter().filter(|c| matches!(c, crate::phase2b1::Phase2b1Command::StopViewMotions { .. })).count(),
+        1
+    );
+}
+
+/// Code Mods 0.3.1 `game-controls.set-blocked` (#8669), `ai-pursuit` (#8668),
+/// `player-barrier` (#8670) and `player-weapons` (#8671) through the Luau host.
+#[test]
+fn luau_v031_blocks_controls_spreads_attackers_walls_the_player_and_swaps_weapons() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "round-kit"
+name = "Round kit"
+version = "0.1.0"
+api = "0.3.1"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "set-blocked, ai-pursuit, player-barrier, player-weapons"
+permissions = ["save", "input.bind", "ai.control", "world.build", "game.write"]
+script-permissions = ["save", "input.bind", "ai.control", "world.build", "game.write"]
+function-prefix = "RK_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    assert(input.set_control_blocked("Menu Mode", true))
+    local nb, nberr = input.set_control_blocked("Not A Control", true)
+    assert(nb == nil and nberr ~= nil, "an unknown control is an error")
+    assert(ai.set_approach(0x00FF0001, 140))
+    local wide, werr = ai.set_approach(0x00FF0001, 5000)
+    assert(wide == nil and werr ~= nil, "a ring over 1000 is refused")
+    assert(player_barrier.set_wall("w1", { x = 0, y = 0, z = 0 }, { x = 100, y = 0, z = 0 }, 0, 200))
+    local low, lerr = player_barrier.set_wall("w2", { x = 0, y = 0, z = 0 }, { x = 1, y = 0, z = 0 }, 50, 10)
+    assert(low == nil and lerr ~= nil, "a top below the bottom is refused")
+    local long, gerr = player_barrier.set_wall("w3", { x = 0, y = 0, z = 0 }, { x = 5000, y = 0, z = 0 }, 0, 10)
+    assert(long == nil and gerr ~= nil, "a wall over 2000 long is refused")
+    assert(player_barrier.remove_wall("w1"))
+    assert(player_weapons.swap_to(0x000E3778))
+    storage.set("ok", "1")
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    let p2b = crate::phase2b::RecordingPhase2bHost::default();
+    p2b.set_control("Menu Mode", crate::phase2b::ControlState::default());
+    h.set_phase2b_host(Arc::new(p2b)).unwrap();
+    let p2b1 = crate::phase2b1::RecordingPhase2b1Host::default();
+    h.set_phase2b1_host(Arc::new(p2b1.clone())).unwrap();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("round-kit"));
+    assert_eq!(h.snapshot()["round-kit"].storage["ok"], b"1");
+    use crate::phase2b1::Phase2b1Command as C;
+    let cmds = p2b1.commands();
+    assert!(cmds.iter().any(|c| matches!(c, C::SetControlBlocked { name, blocked: true, .. } if name == "Menu Mode")));
+    assert!(cmds.iter().any(|c| matches!(c, C::SetAiApproach { actor: 0x00FF0001, ring, .. } if *ring == 140.0)));
+    assert_eq!(cmds.iter().filter(|c| matches!(c, C::SetAiApproach { .. })).count(), 1, "the refused ring is not recorded");
+    assert!(cmds.iter().any(|c| matches!(c, C::SetPlayerWall { key, wall, .. } if key == "w1" && wall.b == [100.0, 0.0] && wall.top == 200.0)));
+    assert_eq!(cmds.iter().filter(|c| matches!(c, C::SetPlayerWall { .. })).count(), 1);
+    assert!(cmds.iter().any(|c| matches!(c, C::RemovePlayerWall { key, .. } if key == "w1")));
+    assert!(cmds.iter().any(|c| matches!(c, C::SwapWeapon { item: 0x000E3778, .. })));
+}
+
+/// The Luau `refs` table (#8681): the WIT `refs` interface, read and moved.
+#[test]
+fn luau_refs_read_a_reference_and_move_it() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("codemod.toml"),
+        r#"id = "refs-luau"
+name = "Refs"
+version = "0.1.0"
+api = "0.3.1"
+runtime = "luau"
+scripts = ["main.luau"]
+authors = ["Test"]
+license = "MIT"
+description = "refs"
+permissions = ["save", "game.read", "game.write"]
+script-permissions = ["save", "game.read", "game.write"]
+function-prefix = "RF_"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("main.luau"),
+        r#"
+function on_init()
+    assert(refs.player() == 0x14, "the player's reference")
+    assert(refs.base(0x106) == 0x108, "the base form")
+    local p = refs.position(0x106)
+    assert(p.x == 3 and p.y == 4 and p.z == 0, "where it stands")
+    local a = refs.angle(0x106)
+    assert(a.z == 1, "its angle")
+    refs.set_position(0x106, { x = 10, y = 20, z = 0 })
+    local ok = pcall(refs.set_position, 0x106, { x = 0 / 0, y = 0, z = 0 })
+    assert(not ok, "a position must be finite")
+    storage.set("ok", "1")
+end
+"#,
+    )
+    .unwrap();
+    let pkg = Package::open(dir.path()).unwrap();
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert!(h.gameplay_active("refs-luau"), "{:?}", h.snapshot()["refs-luau"]);
+    assert_eq!(h.snapshot()["refs-luau"].storage["ok"], b"1");
 }
 
 /// A Luau package for the #10036 calls.
@@ -1239,4 +1498,35 @@ end
             .unwrap();
         assert_eq!(h.snapshot()["forms-ui"].storage["done"], b"1", "{api}");
     }
+}
+
+/// A number of 2^31 and above is a table key like any other. Luau casts such a key to a
+/// C int to look for an array slot; without `-fno-strict-float-cast-overflow`
+/// (tools/codemod_wasm/build.sh) the compiler dropped the check that the cast kept the
+/// value, and what was stored under a created reference's id (0xFF......) read as nil.
+#[test]
+fn luau_tables_take_reference_ids_as_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = forms_package(
+        dir.path(),
+        "0.3.1",
+        r#""save""#,
+        r#"
+function on_init()
+    for _, key in { 5, 0x7FFFFFFF, 0x80000000, 0xFF000001, 0xFF800001, 2^32, 2^40, -3, 1.5 } do
+        local t = { [0x14] = "player" }
+        t[key] = "here"
+        assert(t[key] == "here", "lost under " .. key)
+        t[key] = nil
+        assert(t[key] == nil and t[0x14] == "player")
+    end
+    storage.set("done", "1")
+end
+"#,
+    );
+    let world = WorldFixture::new();
+    let mut game = world.game();
+    let mut h = host();
+    h.load_package_in_game(&pkg, dir.path(), None, &mut game).unwrap();
+    assert_eq!(h.snapshot()["forms-ui"].storage["done"], b"1");
 }

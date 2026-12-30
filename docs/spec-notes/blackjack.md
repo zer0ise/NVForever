@@ -2,7 +2,7 @@
 
 The original's blackjack minigame: a table of the Strip's casinos opens a menu where the
 player bets the casino's chips against a dealer. Rules: `fnv_game::blackjack`; the menu:
-nvf-play `blackjack.rs`; the table, the cards and the chips: nvforever `blackjack_view.rs`.
+nvf-minigames `blackjack.rs`; the table, the cards and the chips: nvforever `blackjack_view.rs`.
 
 Sources: FalloutNV.esm (the CSNO records, the tables' scripts, SOUN and MESG records),
 `menus\black_jack_menu.xml`, the models in `meshes\terminals\nv_blackjack\`, the GECK wiki
@@ -64,10 +64,9 @@ Laid out in `schemas/fnv/objects.json` [documented: xEdit wbDefinitionsFNV.pas]:
 - **The shoe**: the casino's number of decks, shuffled; before a deal, when the dealt
   share has reached the casino's share, it is shuffled again [documented: §2; hypothesis:
   checked between rounds only].
-- **Luck**: away from 5, a card that would bust the player's hand (high Luck) or the
-  dealer's (low Luck) may go back into the shoe for another ([casino-luck.md](casino-luck.md)
-  §6; the Luck loading screen gives Luck a small effect on gambling [observed:
-  `fnvtool esm decode --edid LuckLoadScreen09`, LSCR 0x0002B39D]).
+- **Luck**: from 7 up the player, up to 3 the dealer, gets the best of two to five cards of the
+  shoe, from the second card on ([casino-luck.md](casino-luck.md) §6 [hypothesis: tested on
+  fresh hands of the original]).
 - **Betting**: the bet starts at the table's minimum and moves by the steps of §5 between
   the minimum and the smaller of the maximum and the chips carried. The bet is taken from
   the chips as the cards are dealt [hypothesis].

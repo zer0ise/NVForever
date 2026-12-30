@@ -38,6 +38,16 @@ pub fn plugin_support(stem: &str) -> Option<PluginSupport> {
     })
 }
 
+/// Canonical registered plugin name for a registered name or DLL/alias stem (used so
+/// `[PluginVersions]` overrides keyed by registered name apply to DLL-stem checks too)
+/// [design].
+pub fn canonical_plugin_name(stem: &str) -> Option<&'static str> {
+    jip::PLUGINS.iter().find_map(|&(name, aliases, _)| {
+        (name.eq_ignore_ascii_case(stem) || aliases.iter().any(|alias| alias.eq_ignore_ascii_case(stem)))
+            .then_some(name)
+    })
+}
+
 /// A script value. Numbers are kept as `f64` [observed: float variables keep
 /// 16777217, 0.1 and 3000000000.5 exactly, so they are not single precision;
 /// docs/spec-notes/scripts.md §4.1]. A reference is a load-order FormID; 0 is "none".
@@ -201,6 +211,10 @@ pub enum VmError {
     /// extender error does [observed: nvse-inv foreach.read.after, "script call failed"].
     #[error("{0} called on no reference")]
     NoReference(String),
+    /// One of the game's own functions called on an empty reference, on a line of its own,
+    /// where that stops the script ([`Host::empty_line_call`], which traced it).
+    #[error("{0} called on an empty reference")]
+    EmptyReference(String),
     /// A host command whose invalid argument aborts the calling script at runtime in
     /// both strict and default modes (for example `SetClass` given a non-CLAS or null
     /// class argument) [observed: w4g_05_isactordetected_and_setclass_invalid].
@@ -249,6 +263,34 @@ pub const MAX_ARRAY_NESTING: usize = 256;
 /// otherwise make 2^depth copies or pieces of text.
 pub const MAX_ARRAYS_WALKED: usize = 100_000;
 
+/// What a call on an empty reference, on a line of its own, does ([`Host::empty_line_call`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyLine {
+    /// Not settled for this kind of script: one of the game's functions gives 0 and the
+    /// script goes on, an extender's called by name stops it.
+    Unmeasured,
+    /// The run ends there.
+    Stop,
+    /// The call acts on this form.
+    ActsOn(u32),
+}
+
+/// A call the script made, for what a later one on an empty reference acts on
+/// ([`Host::last_call`]; docs/spec-notes/scripts.md §4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastCall {
+    /// On a line of its own, on this form.
+    On(u32),
+    /// Without a reference in front, on a line of its own or in a `set` that holds no
+    /// other call.
+    Without,
+    /// In an `if` or a `let`, or on a reference in a `set`.
+    Elsewhere,
+    /// `Call` on a line of its own: what runs inside the function is not known to leave the
+    /// reference alone.
+    Function,
+}
+
 /// What the VM needs from the game. Every method may fail with a message; a failure
 /// aborts the running script (the host decides which problems are failures and which
 /// are logged and answered with 0).
@@ -275,6 +317,16 @@ pub trait Host {
     fn allows_null_receiver(&self, _name: &str) -> bool {
         false
     }
+
+    /// A call on an empty reference, on a line of its own: what it does depends on what
+    /// kind of script runs (docs/spec-notes/scripts.md §4.2). `opcode`: one of the game's
+    /// own functions, which the host traces when it stops the script; `None`: an
+    /// extender's, for which [`Host::no_reference_call`] follows.
+    fn empty_line_call(&mut self, _opcode: Option<u16>) -> EmptyLine {
+        EmptyLine::Unmeasured
+    }
+    /// The script made this call, as a later one on an empty reference may act on the same.
+    fn last_call(&mut self, _call: LastCall) {}
 
     /// The statement whose run caused the skips reported since the last call: the
     /// innermost that holds them (for the mod log, which names the line).
@@ -332,6 +384,13 @@ pub trait Host {
     /// GetModIndex, by the function's lower-case name) and read `answer`: for a host
     /// that keeps what the load order's scripts look for.
     fn plugin_asked(&mut self, _function: &str, _name: &str, _answer: f64) {}
+    /// User/config override for `IsPluginInstalled` / `GetPluginVersion`, checked BEFORE
+    /// the built-in table (`Some(Some(v))` reports installed at version `v`; `Some(None)`
+    /// reports absent `0` / `-1`; `None` falls through to built-in + dynamic lookup)
+    /// [design].
+    fn plugin_version_override(&self, _name: &str) -> Option<Option<f64>> {
+        None
+    }
     /// Dynamic plugin version override for plugins gated on installed mod data (for example
     /// `"yUI"` reported at `140.0` only when yUI/ySI files exist in Data, leaving unmodded
     /// vanilla sessions unchanged) [design].
@@ -353,8 +412,9 @@ pub trait Host {
     fn calling_plugin(&mut self) -> Option<String> {
         None
     }
-    /// The script form the running code belongs to; `None` for a result script or a
-    /// runtime-compiled one (GetCurrentScript).
+    /// The script form the running code belongs to (including runtime-compiled `SCPT`
+    /// handles such as `CompileScript` UDFs); `None` for result scripts and ownerless
+    /// runtime queries/console chunks (GetCurrentScript).
     fn current_script(&mut self) -> Option<u32> {
         None
     }
@@ -665,6 +725,12 @@ pub struct Vm<'t, 'h> {
     /// Statement lists and extended expressions being run inside each other
     /// ([`VM_NESTING`]).
     nest: usize,
+    /// In the value of a `set` or the condition of an `if`: an extender's function called on
+    /// an empty reference gives 0 there and the script goes on ([`Vm::eval`]).
+    in_classic: bool,
+    /// The calls made in expressions since the last [`Host::last_call`]: 1, one without a
+    /// reference; 2, another.
+    seen: u8,
 }
 
 impl<'t, 'h> Vm<'t, 'h> {
@@ -685,6 +751,8 @@ impl<'t, 'h> Vm<'t, 'h> {
             loop_labels: Vec::new(),
             in_stray_arm: 0,
             nest: 0,
+            in_classic: false,
+            seen: 0,
         }
     }
 
@@ -756,6 +824,11 @@ impl<'t, 'h> Vm<'t, 'h> {
     }
 
     fn skip(&mut self, e: &VmError) {
+        // A function that stopped at one of the game's functions on an empty reference: the
+        // host traced it there, once, and its caller may run every frame (#1112).
+        if matches!(e, VmError::Host(e) if e.ends_with(" called on an empty reference")) {
+            return;
+        }
         self.skips += 1;
         self.host.skipped(e);
     }
@@ -932,6 +1005,13 @@ impl<'t, 'h> Vm<'t, 'h> {
     /// [observed: 2026-12-12, the script profiler, 244-plugin load order: about 1 µs per
     /// statement, ~900 ns even in scripts of plain math and variables].
     pub fn eval(&mut self, e: &Expr) -> Result<Value, VmError> {
+        let outer = std::mem::replace(&mut self.in_classic, true);
+        let v = self.eval_in(e);
+        self.in_classic = outer;
+        v
+    }
+
+    fn eval_in(&mut self, e: &Expr) -> Result<Value, VmError> {
         let mut stack = EvalStack::new();
         for t in &e.0 {
             let v = match t {
@@ -1057,7 +1137,9 @@ impl<'t, 'h> Vm<'t, 'h> {
             let mark = self.skips;
             match &stmts[i] {
                 Stmt::Set { target, expr } => {
+                    self.report_seen(false);
                     let v = self.eval(expr)?;
+                    self.report_seen(true);
                     // A call in the expression that stops the script (a call on an
                     // empty reference) leaves the variable unchanged.
                     if self.host.take_return() {
@@ -1101,7 +1183,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                 }
                 Stmt::Return => return Ok(Flow::Return),
                 Stmt::Call { call } => {
-                    let v = self.call(call)?;
+                    let v = self.line_call(call)?;
                     if self.capture_last {
                         self.record_last(v);
                     }
@@ -1110,7 +1192,19 @@ impl<'t, 'h> Vm<'t, 'h> {
                 // with the next line [documented: Let; NVSE Error]; strict runs (tests)
                 // stop.
                 Stmt::Let { expr } | Stmt::Eval { expr } => {
-                    match self.xeval(expr) {
+                    let v = match (&stmts[i], expr) {
+                        (Stmt::Eval { .. }, XExpr::Call { call }) => self.line_xcall(call),
+                        (_, XExpr::Assign { classic: true, .. }) => {
+                            self.report_seen(false);
+                            let outer = std::mem::replace(&mut self.in_classic, true);
+                            let v = self.xeval(expr);
+                            self.in_classic = outer;
+                            self.report_seen(true);
+                            v
+                        }
+                        _ => self.xeval(expr),
+                    };
+                    match v {
                         Ok(v) => {
                             if self.capture_last {
                                 self.record_last(v);
@@ -1303,11 +1397,117 @@ impl<'t, 'h> Vm<'t, 'h> {
         }
     }
 
+    /// Tell the host about the calls made in expressions; `set`: they stood in one `set`.
+    fn report_seen(&mut self, set: bool) {
+        match std::mem::take(&mut self.seen) {
+            0 => {}
+            1 if set => self.host.last_call(LastCall::Without),
+            _ => self.host.last_call(LastCall::Elsewhere),
+        }
+    }
+
+    /// A call on a line of its own: on an empty reference the kind of script decides
+    /// ([`Host::empty_line_call`]).
+    fn line_call(&mut self, c: &Call) -> Result<XVal, VmError> {
+        self.report_seen(false);
+        let Some(r) = c.on else {
+            let v = self.call(c);
+            self.seen = 0;
+            self.host.last_call(LastCall::Without);
+            return v;
+        };
+        let on = self.host.ref_value(r).map_err(VmError::Host)?;
+        if let Some(form) = on.as_form() {
+            let v = self.call_on(c, Some(on), None);
+            self.seen = 0;
+            self.host.last_call(LastCall::On(form));
+            return v;
+        }
+        let (name, opcode) = match self.table.get(c.opcode) {
+            Some(f) => (f.name.clone(), Some(c.opcode)),
+            None => match self.table.classic_extender(c.opcode) {
+                Some(name) => (name.to_ascii_lowercase(), None),
+                None => return self.call(c),
+            },
+        };
+        match self.empty_line(&name, opcode) {
+            EmptyLine::Unmeasured => self.call_on(c, Some(on), None),
+            EmptyLine::ActsOn(form) => self.call_on(c, Some(Value::Ref(form)), Some(form)),
+            EmptyLine::Stop if opcode.is_some() => Err(VmError::EmptyReference(name)),
+            EmptyLine::Stop => {
+                let call = XCall { on: Some(Box::new(XExpr::Ref { r })), func: FuncId::Name(name.clone()), args: vec![] };
+                self.host.no_reference_call(&name, Some(on), &call);
+                Err(VmError::NoReference(name))
+            }
+        }
+    }
+
+    /// [`Vm::line_call`] for an extended statement. A calling reference that is itself an
+    /// expression (`a[0].Disable`) was not measured and stays as it is in an expression.
+    fn line_xcall(&mut self, c: &XCall) -> Result<XVal, VmError> {
+        self.report_seen(false);
+        if c.on.is_none() {
+            let v = self.xcall(c);
+            self.seen = 0;
+            let runs = matches!(&c.func, FuncId::Name(n) if n.eq_ignore_ascii_case("call"));
+            self.host.last_call(if runs { LastCall::Function } else { LastCall::Without });
+            return v;
+        }
+        let Some(e @ (XExpr::Var { .. } | XExpr::Ref { .. })) = c.on.as_deref() else { return self.xcall(c) };
+        let Ok(on) = self.xeval(e)?.value() else { return self.xcall(c) };
+        if let Some(form) = on.as_form() {
+            let v = self.xcall(c);
+            self.seen = 0;
+            self.host.last_call(LastCall::On(form));
+            return v;
+        }
+        let (name, opcode) = match &c.func {
+            FuncId::Name(n) => (n.to_ascii_lowercase(), None),
+            FuncId::Opcode(o) => match self.table.get(*o) {
+                Some(f) => (f.name.clone(), Some(*o)),
+                None => return self.xcall(c),
+            },
+        };
+        match self.empty_line(&name, opcode) {
+            EmptyLine::Unmeasured => self.xcall(c),
+            EmptyLine::ActsOn(form) => {
+                self.xcall(&XCall { on: Some(form_expr(form)), ..c.clone() })
+            }
+            EmptyLine::Stop if opcode.is_some() => Err(VmError::EmptyReference(name)),
+            EmptyLine::Stop => {
+                self.host.no_reference_call(&name, Some(on), c);
+                Err(VmError::NoReference(name))
+            }
+        }
+    }
+
+    /// [`Host::empty_line_call`], but for the functions measured to take an empty reference
+    /// themselves ([`Host::allows_null_receiver`]; ProjectUITile, [`Vm::host_function`]).
+    fn empty_line(&mut self, name: &str, opcode: Option<u16>) -> EmptyLine {
+        if opcode.is_none() && (name == "projectuitile" || self.host.allows_null_receiver(name)) {
+            return EmptyLine::Unmeasured;
+        }
+        self.host.empty_line_call(opcode)
+    }
+
     fn call(&mut self, c: &Call) -> Result<XVal, VmError> {
+        self.seen |= if c.on.is_none() { 1 } else { 2 };
+        let on = match c.on {
+            Some(r) if self.table.get(c.opcode).is_some() || self.table.classic_extender(c.opcode).is_some() => {
+                Some(self.host.ref_value(r).map_err(VmError::Host)?)
+            }
+            _ => None,
+        };
+        self.call_on(c, on, None)
+    }
+
+    /// [`Vm::call`] with its calling reference already read; `other`: the form it acts on
+    /// in place of the empty one it names ([`EmptyLine::ActsOn`]).
+    fn call_on(&mut self, c: &Call, on: Option<Value>, other: Option<u32>) -> Result<XVal, VmError> {
         self.step()?;
         if self.table.get(c.opcode).is_none() {
             if let Some(name) = self.table.classic_extender(c.opcode) {
-                return self.call_classic_extender(name.to_owned(), c);
+                return self.call_classic_extender(name.to_owned(), c, on, other);
             }
             let e = VmError::UnknownOpcode(c.opcode);
             if self.opts.strict {
@@ -1316,10 +1516,6 @@ impl<'t, 'h> Vm<'t, 'h> {
             self.skip(&e);
             return Ok(XVal::from_value(Value::ZERO));
         }
-        let on = match c.on {
-            Some(r) => Some(self.host.ref_value(r).map_err(VmError::Host)?),
-            None => None,
-        };
         let mut args = CallArgs::new(c.args.len());
         for a in &c.args {
             match self.arg(a)? {
@@ -1337,7 +1533,7 @@ impl<'t, 'h> Vm<'t, 'h> {
         self.host.call(c.opcode, on, args.as_slice()).map(XVal::from_value).map_err(VmError::Host)
     }
 
-    fn call_classic_extender(&mut self, name: String, c: &Call) -> Result<XVal, VmError> {
+    fn call_classic_extender(&mut self, name: String, c: &Call, on: Option<Value>, other: Option<u32>) -> Result<XVal, VmError> {
         let Some(args) = c.args.iter().map(classic_extender_arg).collect::<Option<Vec<_>>>() else {
             let error = VmError::Raw("parameter");
             if self.opts.strict {
@@ -1347,12 +1543,14 @@ impl<'t, 'h> Vm<'t, 'h> {
             return Ok(XVal::from_value(Value::ZERO));
         };
         let call = XCall {
-            on: c.on.map(|r| Box::new(XExpr::Ref { r })),
+            on: match other {
+                Some(form) => Some(form_expr(form)),
+                None => c.on.map(|r| Box::new(XExpr::Ref { r })),
+            },
             func: FuncId::Name(name.clone()),
             args,
         };
-        if let Some(r) = c.on {
-            let on = self.host.ref_value(r).map_err(VmError::Host)?;
+        if let Some(on) = on {
             if on.as_form().is_none() {
                 let lname = name.to_ascii_lowercase();
                 self.host.no_reference_call(&lname, Some(on), &call);
@@ -1399,6 +1597,11 @@ impl<'t, 'h> Vm<'t, 'h> {
             Arg::Raw(_) => return Ok(None),
         }))
     }
+}
+
+/// A form as a calling reference: its FormID as a number ([`Value::as_form`]).
+fn form_expr(form: u32) -> Box<XExpr> {
+    Box::new(XExpr::Num { value: f64::from(form), text: form.to_string() })
 }
 
 fn classic_extender_arg(arg: &Arg) -> Option<XExpr> {
@@ -2388,7 +2591,7 @@ impl Vm<'_, '_> {
                 }
                 xbinary(*op, a, b)?
             }
-            XExpr::Assign { op, target, value } if !matches!(target.as_ref(), XExpr::Var { .. }) => {
+            XExpr::Assign { op, target, value, .. } if !matches!(target.as_ref(), XExpr::Var { .. }) => {
                 // `let s[i] := v` / `let s[a:b] := v` on a `string_var`
                 // [documented: NVSE Expressions, Subscript / Slice].
                 if let XExpr::Binary { op: XOp::Subscript, l, r } = target.as_ref() {
@@ -2415,7 +2618,7 @@ impl Vm<'_, '_> {
                 self.set_element(&holder, &key, v.clone())?;
                 v
             }
-            XExpr::Assign { op, target, value } => {
+            XExpr::Assign { op, target, value, .. } => {
                 let XExpr::Var { var, .. } = target.as_ref() else { unreachable!("guarded above") };
                 let v = self.xeval(value)?;
                 let v = match op {
@@ -2531,6 +2734,7 @@ impl Vm<'_, '_> {
     }
 
     fn xcall(&mut self, c: &XCall) -> Result<XVal, VmError> {
+        self.seen |= if c.on.is_none() { 1 } else { 2 };
         let opcode = match &c.func {
             FuncId::Opcode(o) => *o,
             FuncId::Name(n) => return self.ext_function(n, c),
@@ -4043,7 +4247,10 @@ impl Vm<'_, '_> {
             // (`jip::PLUGINS`): reported installed at the version their functions follow.
             "isplugininstalled" | "getpluginversion" => {
                 let p = text(val(self, 0)?).unwrap_or_default();
-                let found = plugin_version(&p).or_else(|| self.host.dynamic_plugin_version(&p));
+                let found = match self.host.plugin_version_override(&p) {
+                    Some(overridden) => overridden,
+                    None => plugin_version(&p).or_else(|| self.host.dynamic_plugin_version(&p)),
+                };
                 let answer = match (n, found) {
                     ("isplugininstalled", f) => f64::from(u8::from(f.is_some())),
                     (_, Some(v)) => v,
@@ -4270,6 +4477,9 @@ impl Vm<'_, '_> {
                 };
                 if on.is_some_and(|v| v.as_form().is_none()) {
                     self.host.no_reference_call("call", on, c);
+                    if self.in_classic {
+                        return Ok(XVal::Num(0.0));
+                    }
                     return Err(VmError::NoReference("call".to_string()));
                 }
                 let f = arg(self, 0)?;
@@ -4578,7 +4788,9 @@ impl Vm<'_, '_> {
         let explicit_null = matches!(on, Some(Value::Ref(0))) || matches!(on, Some(Value::Num(x)) if x == 0.0);
         if on.is_some_and(|v| v.as_form().is_none()) && !(explicit_null && self.host.allows_null_receiver(lname)) {
             self.host.no_reference_call(lname, on, c);
-            if lname == "projectuitile" {
+            // In a `set` or an `if` it gives 0 [observed: capture p169, IsInventoryRef;
+            // scripts.md §4.2].
+            if lname == "projectuitile" || self.in_classic {
                 return Ok(Some(XVal::Num(0.0)));
             }
             return Err(VmError::NoReference(lname.to_string()));

@@ -620,12 +620,19 @@ Two player reports had the third-person body crouch or bend over during the atta
   cameras (`kill_cam.rs`) only read the player, the mouse is held, and a marked shot kicks
   no view, so no camera's look gets into it. The weights stay within 0 and 1, so the body
   bends no further than the aim-up and aim-down clips. For the reported shot (an ant 811
-  units away) the aim-down clip's share is under a tenth. The body does not turn to the
-  next mark until its shot leaves, as before [design].
+  units away) the aim-down clip's share is under a tenth.
+- **Before the shot (classic):** the target screen turns the view, and the player with it,
+  from the eye onto the part looked at, about 39° down for a dog 75 units away. The player
+  kept that angle until the shot left, and the attack camera showed the body bent double
+  [observed: NVForever, base game, two rifles]. Now the player faces the first mark as the
+  playback starts and each later one as its attack camera starts (`turn_to_led_mark`), and
+  the third-person body is at that aim in the first frame the camera shows it
+  (`vats_aim::catch_up`) [design]. Dead Eye and swings are as before.
 - **Log** (`player_body/vats_aim.rs`, the pose after each shot, seen from outside): `vats
   mode: body aim at shot K: pitch P° (Q° from the eye to the mark), stance S; clips: NAME
   weight (to target, faded in ease), …`, the clips being the hold's and the attack's. A mod's
-  own clip in their place is named here.
+  own clip in their place is named here. `vats mode: body aim as the playback starts: …`
+  gives the same before the first shot.
 - **Open:** what bent the body in the reports. A mod's animations in place of the aim or
   attack clips are the likelier cause [hypothesis]; the line tells.
 
@@ -791,13 +798,17 @@ wanted.
   long). No rounds.
 - **Firing**, each mark in order (`fnv_combat::vats::MeleeRun`):
   1. **Teleport**: the player is put on the ground beside the mark
-     (`PhysState::place_player`, the ground looked for from 150 units above to 600
-     below), on the line from where they stand to the mark's point, `stand_off` from it
+     (`vats_mode::melee_feet`, then `PhysState::place_player`: the ground looked for from
+     150 units above the mark, or from just under a ceiling over the mark when one is
+     nearer, to 600 below; #10424, a hovering robot's mark in Old World Blues' X-8 put the
+     player on the room's roof), on the line from where they stand to the mark's point, `stand_off` from it
      across the ground: half the weapon's reach (`damage::melee_reach`: `fCombatDistance`
      107 × the WEAP Reach, combat-rules.md §10, plus the player's capsule radius 22: the reach
-     from the eye) plus 32 units [design]; the view turns to the mark. Nothing
-     checks the spot is free beyond the character's own placing [design: the mark was
-     within 5 m and in sight, so the spot is too in practice].
+     from the eye) plus 32 units [design]; the view turns to the mark. A wall between the
+     mark and the spot (at the height the ground is looked for from), or no ground under
+     it, and the player stays where they are (`vats mode: no free place beside <name>
+     <ref> (<part>), <d> units away: the player stays`) [design, #10424]; beyond that only
+     the character's own placing checks the spot.
   2. **Swing**: the next frame (the mark is within the weapon's reach plus `CLOSE_SLACK`,
      64 units, across the ground; `APPROACH_LIMIT`, 2.5 game s, is the fallback should it
      not be), one tap of Use for combat's own swing (`fnv_combat::melee`: its clip,
@@ -811,7 +822,7 @@ wanted.
      mark. No power attacks and no chained swings [design: one plain swing a mark].
 - `AFTER_LAST` after the last swing the mode ends, as for shots. The player stays where
   the last teleport put them.
-- Log: `vats mode: teleported to <name> <ref> (<part>), <d> units away, now <s>`, then
+- Log: `vats mode: teleported to <name> <ref> (<part>), <d> units away, now <s>; feet <h> in height` (the feet's change in height, #10424), then
   `vats mode: swing <k> of <n> at <name> <ref> (<part>), <d> units across, <cost> AP
   spent`; at the strike `combat: vats mode blow on <ref> (<part>): <d> units across,
   struck` before combat's own hit line.
@@ -1300,7 +1311,7 @@ on the player with the target as target, while:
   `fKillCameraCooldown`; 15 the player's death; design: #6910].
 - A GetDistance naming no reference measures to the target [hypothesis].
 - The area functions read the room measured by rays at the moment of the kill
-  (`nvf_play::kill_cam::measure_room`): AreaFree, how far the way is free from the
+  (`nvf_play_photo::kill_cam::measure_room`): AreaFree, how far the way is free from the
   attacker's middle to its right, left, back and front of the level line from the
   attacker to the target; TargetVisible, the same from the target's middle (up to 1024
   units) [hypothesis: from the names; the paths pick a side camera only where these
@@ -1312,7 +1323,7 @@ landed, so its Shoot and Fly shots have passed].
 
 ### 19.4 Playing a shot
 
-`nvf_play::kill_cam`:
+`nvf_play_photo::kill_cam`:
 
 - It plays for its Max Time in real seconds (0.5 to 10, plus `CLASSIC_HOLD + KILL_HOLD`
   on the last shot of a kill camera) [hypothesis: with nothing to cut to sooner, the most
@@ -1388,7 +1399,7 @@ loaded but not played: the death camera is the owner's own design (`death_cam.rs
   <n> skipped, <n> off`
 - Unit: `fnv-game` `camera_paths` (tree order, shot data, hit shots) and the
   `camera_paths` test file (the choice on a synthetic tree; the masters' tree with
-  `FNVLAB_DATA_DIR`), `nvf-assets` `camera_shot`, `nvf-play` `kill_cam` (frame, look
+  `FNVLAB_DATA_DIR`), `nvf-assets` `camera_shot`, `nvf-play-photo` `kill_cam` (frame, look
   point, length, the setting's names, the held requests).
 - Smoke: `vats-kill-cam` (one mark on a Goodsprings dog left with 1 health, the Fiends
   about it killed first: the shot kills it, a path and its shots play, the HUD goes and

@@ -253,7 +253,8 @@ actors yet).
   floor under the reference, e.g. a trigger's centre: a stand-in for walking there; the
   trigger test then fires as for a walk), `activate:<reference>` (E on it, wherever the
   crosshair is). Names are Editor IDs, hex FormIDs, `player`, or the runner's
-  `scripted:<SCPT>` / `placed:<base>`.
+  `scripted:<SCPT>` / `placed:<base>` / `door-to:<cell>` (the load door nearest the player,
+  in its interior or worldspace, that leads into the cell; #9505).
 - `NVF_PLAY_TEST_SCRIPT_MENUS=<seconds>|off`: every menu or box a script opens is
   answered with OK / Done (button 0) once it has been on screen that long. Unattended
   runs (any `NVF_PLAY_TEST_*` variable, or `--auto-walk`) default to 0.25 s, so checks

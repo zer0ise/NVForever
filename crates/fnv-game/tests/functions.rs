@@ -45,6 +45,9 @@ const IMAD_WHITE: u32 = 0x881;
 const IMGS: u32 = 0x882;
 const WRLD: u32 = 0x900;
 const EXT_CELL: u32 = 0x910;
+/// A second worldspace and its cell (#10423).
+const WRLD_2: u32 = 0x901;
+const EXT_CELL_2: u32 = 0x911;
 const CELL: u32 = 0x200;
 const ACTI_REF: u32 = 0x300;
 const SECOND_ACTI_REF: u32 = 0x302;
@@ -186,6 +189,9 @@ fn plugin_bytes() -> Vec<u8> {
     let wrld = record(b"WRLD", 0, WRLD, &[sub(b"EDID", z("TestWorld"))]);
     let ext = record(b"CELL", 0, EXT_CELL, &[sub(b"EDID", z("TestExterior")), sub(b"XCLC", [0i32.to_le_bytes(), 0i32.to_le_bytes()].concat())]);
     let world_children = group(WRLD.to_le_bytes(), 1, &group(0i32.to_le_bytes(), 4, &group(0i32.to_le_bytes(), 5, &ext)));
+    let wrld_2 = record(b"WRLD", 0, WRLD_2, &[sub(b"EDID", z("TestWorldAcross"))]);
+    let ext_2 = record(b"CELL", 0, EXT_CELL_2, &[sub(b"EDID", z("TestExteriorAcross")), sub(b"XCLC", [0i32.to_le_bytes(), 0i32.to_le_bytes()].concat())]);
+    let world_2_children = group(WRLD_2.to_le_bytes(), 1, &group(0i32.to_le_bytes(), 4, &group(0i32.to_le_bytes(), 5, &ext_2)));
     let cell = record(b"CELL", 0, CELL, &[sub(b"EDID", z("TestCell"))]);
     let refs = [
         placed(b"REFR", ACTI_REF, ACTI, [0.0; 3]),
@@ -223,7 +229,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"IMGS", &imgs),
         top(b"TACT", &tact),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
-        top(b"WRLD", &[wrld, world_children].concat()),
+        top(b"WRLD", &[wrld, world_children, wrld_2, world_2_children].concat()),
     ]
     .concat()
 }
@@ -1038,6 +1044,38 @@ fn ownership_destruction_regions_challenges_and_calendar() {
     g.player_entered(Some(FormId(CELL)));
     g.player_entered(Some(FormId(EXT_CELL)));
     assert!(!g.player.fast_travel.travel_disabled);
+    // #10423 [observed: base game, capture p154_fast_travel_ban_10423]: a walk across
+    // exterior cells and the console's cow into another worldspace leave the ban; a
+    // script's MoveTo of the player lifts it, wherever it goes; coc from an interior to
+    // outdoors leaves it. The raft back from the Fort moves the player by a script.
+    call(&mut g, 0x1111, None, &[n(0.0), n(1.0), n(0.0)]);
+    g.player_entered(Some(FormId(EXT_CELL)));
+    assert!(g.player.fast_travel.travel_disabled, "walked within the worldspace: still banned");
+    g.other.console_cell_move = true;
+    g.player_entered(Some(FormId(EXT_CELL_2)));
+    assert!(g.player.fast_travel.travel_disabled, "cow to another worldspace: still banned");
+    call(&mut g, 0x109E, Some(PLAYER), &[r(SECOND_ACTI_REF)]);
+    assert!(!g.player.fast_travel.travel_disabled, "MoveTo: allowed again");
+    // MoveTo into the interior and coc back outdoors: the ban set inside stays.
+    call(&mut g, 0x1111, None, &[n(0.0), n(1.0), n(0.0)]);
+    g.other.console_cell_move = true;
+    g.player_entered(Some(FormId(EXT_CELL)));
+    assert!(g.player.fast_travel.travel_disabled, "coc from an interior: still banned");
+    assert!(!g.other.console_cell_move, "the mark is spent on that cell");
+    // With the keep flag a cell change leaves it, but MoveTo lifts it all the same
+    // [observed: base game, capture p154b_fast_travel_ban_moveto_10423].
+    call(&mut g, 0x1111, None, &[n(0.0), n(1.0), n(1.0)]);
+    g.player_entered(Some(FormId(CELL)));
+    g.player_entered(Some(FormId(EXT_CELL)));
+    assert!(g.player.fast_travel.travel_disabled, "kept: out of an interior, still banned");
+    call(&mut g, 0x109E, Some(PLAYER), &[r(ACTI_REF)]);
+    assert!(!g.player.fast_travel.travel_disabled, "kept: MoveTo lifts it all the same");
+    call(&mut g, 0x1111, None, &[n(1.0), n(1.0), n(0.0)]);
+    // Through a door, from the interior outdoors: allowed again (untested in the original).
+    call(&mut g, 0x1111, None, &[n(0.0), n(1.0), n(0.0)]);
+    g.player_entered(Some(FormId(CELL)));
+    g.player_entered(Some(FormId(EXT_CELL_2)));
+    assert!(!g.player.fast_travel.travel_disabled, "out of an interior: allowed again");
     // 18 October 2281 (month 9 counted from 0) is a Friday on the game's calendar, five
     // days after Sunday 13 October (observed: 25 October 2281 read 5, a Friday).
     assert_eq!(call(&mut g, 0x10AA, None, &[]), 5.0);
@@ -1867,7 +1905,7 @@ fn reset_3d_state_forgets_the_animation() {
     let mut g = game(&f);
     let on = FormId(ADULT_REF);
     g.anims.driven = true;
-    g.ask_anim(fnv_game::anims::AnimRequest { on, group: 1, name: Some("Forward".into()), start: fnv_game::anims::Start::Normal });
+    g.ask_anim(fnv_game::anims::AnimRequest { passes: None, on, group: 1, name: Some("Forward".into()), start: fnv_game::anims::Start::Normal });
     assert_eq!(g.anims.playing(on), Some(1));
     assert_eq!(g.anims.asked(on), Some((1, "Forward")));
     call(&mut g, 0x1146, Some(ADULT_REF), &[]);
@@ -1887,7 +1925,7 @@ fn a_group_the_model_lacks_gives_back_the_one_it_replaced() {
     let f = fixture();
     let mut g = game(&f);
     let on = FormId(ADULT_REF);
-    let ask = |g: &mut Game, group: u16, name: &str| g.ask_anim(fnv_game::anims::AnimRequest { on, group, name: Some(name.into()), start: fnv_game::anims::Start::Normal });
+    let ask = |g: &mut Game, group: u16, name: &str| g.ask_anim(fnv_game::anims::AnimRequest { passes: None, on, group, name: Some(name.into()), start: fnv_game::anims::Start::Normal });
     ask(&mut g, 1, "Forward");
     ask(&mut g, 0xFF00, "Open");
     assert_eq!(g.anims.asked(on), Some((0xFF00, "Open")));

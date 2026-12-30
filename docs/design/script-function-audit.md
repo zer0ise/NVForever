@@ -490,7 +490,7 @@ what writes it now).
 | ShowAllMapMarkers | 0x11F8 | 2/0 | writes `all_markers` | Pip-Boy map reads | matches |  |
 | ShowBarberMenu / ShowPlasticSurgeonMenu / ShowTutorialMenu | 0x11F1 / 0x11F2 / 0x11E3 | 4/2/2 | stub | — | stub |  |
 | ShowBarterMenu | 0x1173 | 168/0 | opens 1053 + request | engine menu.rs | matches |  |
-| ShowBlackJackMenuParams | 0x1254 | 6 | `blackjack_requests` → nvf-play `blackjack` | the casino, bets and max winnings of the call; refused without chips or when banned | implemented 2026-10-17 | docs/spec-notes/blackjack.md |
+| ShowBlackJackMenuParams | 0x1254 | 6 | `blackjack_requests` → nvf-minigames `blackjack` | the casino, bets and max winnings of the call; refused without chips or when banned | implemented 2026-10-17 | docs/spec-notes/blackjack.md |
 | ShowRoulette / SlotMachine MenuParams | 0x1256 / 0x1252 | 6/5 | stub | — | stub |  |
 | ShowCaravanMenu / AddCardToPlayer | 0x125A / 0x125B | 29/0, 4/0 | stub | — | stub |  |
 | ShowLoveTesterMenuParams | 0x1245 | 1/0 | opens 1074 | engine | matches |  |

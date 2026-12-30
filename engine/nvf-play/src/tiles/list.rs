@@ -357,8 +357,10 @@ pub fn write_value(ui: &mut Ui, list: TileId, value: f64) {
 
 /// [`write_value`] on a scrollbar by its own tile: a bar that is no list's `lb_scrollbar`.
 pub fn write_bar_value(ui: &mut Ui, bar: TileId, value: f64) {
-    ui.set_trait(bar, "_current_value", Value::Num(value));
-    ui.set_trait(bar, "_SetInCode", Value::Num(1.0));
+    // A drag expression can settle after these writes. Keep both through
+    // that update while the marker still receives its pointer inputs.
+    ui.set_trait_for_update(bar, "_current_value", Value::Num(value));
+    ui.set_trait_for_update(bar, "_SetInCode", Value::Num(1.0));
 }
 
 /// Write the highlight: `selected` the row's top and height before the scroll, none hiding it
@@ -493,8 +495,8 @@ fn marker_beside(ui: &Ui, menu: TileId, (x, y): (f64, f64)) -> Option<TileId> {
 }
 
 /// The value for the pointer at `pointer_y` with the marker held: the marker's place over the
-/// file's `_step_height`, whole values [documented: scrollbar_vert.xml's `_drag_value`; design:
-/// the marker's own drag traits are not built, as the wait menu's slider].
+/// file's `_step_height`, whole values [documented: scrollbar_vert.xml's `_drag_value`].
+/// [design] The list uses its own grab for the command. XML receives drag traits separately.
 pub fn value_under(ui: &Ui, drag: Drag, pointer_y: f64) -> Option<f64> {
     let bar = drag.bar;
     if !ui.is_live(bar) {

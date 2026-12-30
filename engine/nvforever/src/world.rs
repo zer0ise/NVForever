@@ -219,8 +219,7 @@ pub fn enabled(lo: &LoadOrder, schema: &EsmSchema, p: &Placement, depth: usize) 
 }
 
 /// Marks the root that maps game space (Z up) to Bevy space (Y up).
-#[derive(Component)]
-pub struct WorldRoot;
+pub use nvf_platform::quality_probe::WorldRoot;
 
 /// [design, #5771] The second world root, seamless doors': the staged place (the far side
 /// of the door near the player, drawn ahead) hangs under it as the current place hangs
@@ -2487,7 +2486,7 @@ pub fn travel(
     script: Option<Res<nvf_play::script::ScriptState>>,
     (seamless, slots, current, children, layered): TravelSlots,
     (mut budget, mut trim, mut limits): TravelMemory,
-    p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
+    p3b: Option<Res<nvf_codemods::codemod_p3b::Phase3bBridge>>,
     mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
     mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
 ) {
@@ -2549,7 +2548,7 @@ pub(crate) struct ZeroEspClimateBackup(pub(crate) Option<SavedZeroEspClimate>);
 fn sync_zero_esp_cell_climate(
     world: &WorldData,
     sky: &mut crate::sky::SkyState,
-    p3b: Option<&nvf_play::codemod_p3b::Phase3bBridge>,
+    p3b: Option<&nvf_codemods::codemod_p3b::Phase3bBridge>,
     interior: Option<u32>,
     saved_climate: &mut Option<SavedZeroEspClimate>,
 ) {
@@ -2603,7 +2602,7 @@ pub fn cell_lighting(
     streamer: Res<Streamer>,
     world: Res<WorldData>,
     script: Option<Res<nvf_play::script::ScriptState>>,
-    p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
+    p3b: Option<Res<nvf_codemods::codemod_p3b::Phase3bBridge>>,
     mut sky: ResMut<crate::sky::SkyState>,
     mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
     mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
@@ -3342,6 +3341,8 @@ pub enum SpawnMode {
     /// As the loaded cells draw it: rigs for what moves, stored poses, emitters, the mesh
     /// terrain blend's census, the error marker for a model that did not load.
     Full,
+    /// A live replacement keeps the old model instead of adding an error marker.
+    Refresh,
     /// Drawn only, for the full-detail ring (full_detail.rs, #2701): the static model's
     /// shapes baked as the file stores them (billboard nodes still turn, damage stages
     /// still follow the game), a moveable static's idle sequence playing, every entity
@@ -3350,11 +3351,18 @@ pub enum SpawnMode {
     Scenery,
 }
 
+fn refresh_drawable(model: &PreparedModel, rig: Option<&nvf_assets::model::Rig>) -> bool {
+    rig.map_or(!model.shapes.is_empty(), |r| !r.shapes.is_empty())
+        || model.particles
+        || model.nodes.iter().any(|n| n.addon.is_some())
+}
+
 /// Draw a reference's model as children of `parent`, `rt` being the reference's
 /// transform in the parent's space: an exterior or interior cell, or the world root for
 /// imposters (`imposters.rs`); `mode`: [`SpawnMode`]. Whether a shape of the model was
 /// spawned (false: no model, hidden, a marker, a model that did not load or has no shape;
-/// the full-detail ring's Scenery mode then spawns nothing at all). `ajar_doors`: whether
+/// the full-detail ring's Scenery mode then spawns nothing at all). Refresh also counts
+/// particle systems and add-on nodes. `ajar_doors`: whether
 /// every load door with bounds swings as one piece under a holder for the seamless ajar pose (doors.rs).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_model(
@@ -3398,7 +3406,7 @@ pub fn spawn_model(
     // With the base's alternate textures on the shapes they name (texture-swaps.md §4).
     let Some(model) = models.model_swapped(&path, false, &base.world_alt_textures) else {
         stats.refs_no_model += 1;
-        if !scenery && spawn_error_marker(commands, parent, r, rt, models) {
+        if mode == SpawnMode::Full && spawn_error_marker(commands, parent, r, rt, models) {
             stats.refs_error_marker += 1;
             // Once per model: a broken mod can place hundreds of one missing model.
             static TOLD: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
@@ -3445,7 +3453,11 @@ pub fn spawn_model(
         true => &base.sig == b"MSTT" && rig.idle.is_some() && idle.is_some() && !rig.shapes.is_empty(),
         false => (rig.idle.is_some() && idle.is_some()) || role.is_some() || scripted || jointed || wreck,
     };
-    if let Some(rig) = model.rig.as_ref().filter(rigged) {
+    let rig = model.rig.as_ref().filter(rigged);
+    if mode == SpawnMode::Refresh && !refresh_drawable(&model, rig) {
+        return false;
+    }
+    if let Some(rig) = rig {
         // Animated (Idle sequence): its own node hierarchy per reference.
         // "Random Anim Start" bases start their idle at a phase spread by reference
         // (fnv_actor::anims::random_anim_start; animation.md §8).
@@ -3574,7 +3586,8 @@ pub fn spawn_model(
     };
     let mut boards = nvf_assets::model::BakedBillboards::default();
     let mut skins_posed = 0;
-    for (index, s) in model.shapes.iter().enumerate() {
+    // Without the parts a weapon's holder shows (#10622).
+    for (index, s) in model.shapes_at_rest() {
         // A skinned shape of a posed reference: baked in its pose, a mesh of its own (#8961).
         let (mesh, shape) = nvf_play::clutter_pose::shape_mesh(posed.as_ref(), s, &mut models.meshes);
         skins_posed += usize::from(mesh != s.mesh);
@@ -3667,10 +3680,9 @@ pub fn spawn_model(
             None => spawn_emitters(commands, parent, r, &model, &path, rt),
         }
     }
-    // A model without shapes draws nothing (counted as drawn by the loaded cells, as
-    // before; not by the full-detail ring).
+    // Refresh already rejected empty models. Scenery never spawns emitters.
     stats.refs_drawn += usize::from(!scenery || !model.shapes.is_empty());
-    !model.shapes.is_empty()
+    mode == SpawnMode::Refresh || !model.shapes.is_empty()
 }
 
 /// [design] The mesh terrain blend's census of a STAT or SCOL reference (#2661;
@@ -4232,6 +4244,21 @@ pub(crate) mod tests {
 
     use super::*;
 
+    #[test]
+    fn refresh_draws_particle_or_addon_only_models() {
+        let mut model = PreparedModel::default();
+        assert!(!refresh_drawable(&model, None));
+        model.particles = true;
+        assert!(refresh_drawable(&model, None));
+        model.particles = false;
+        model.nodes.push(nvf_assets::model::ModelNode {
+            name: None, parent: None, local: Affine3A::IDENTITY, billboard: None, addon: Some(7), damage_stages: None,
+        });
+        assert!(refresh_drawable(&model, None));
+        model.nodes[0].addon = None;
+        assert!(!refresh_drawable(&model, None));
+    }
+
     /// #7331: a screen still compiling restarts its pipeline cap whenever a pipeline is made
     /// (fewer busy than the frame before), on every platform; more asked, or none made, does not.
     #[test]
@@ -4703,6 +4730,7 @@ pub(crate) mod tests {
             missing_diffuse: None,
             block: 0,
             skin: None,
+            hidden_at_rest: false,
         };
         let glow = shape(Some(1), Affine3A::from_translation(glow_at) * own);
         let stick = shape(Some(0), Affine3A::IDENTITY);
@@ -5699,13 +5727,13 @@ mod late_mesh_tests {
 mod zero_esp_climate_tests {
     use super::*;
     use crate::authored_test_records::{record, sub, tes4, top, z};
-    use nvf_play::codemod_p3b::{EnvironmentKind, EnvironmentSpec, Phase3bBridge};
-    use nvf_play::codemods::host_api::owned_handles::HandleToken;
-    use nvf_play::codemods::host_api::phase2b1::Rgba;
-    use nvf_play::codemods::host_api::phase3b::{
+    use nvf_codemods::codemod_p3b::{EnvironmentKind, EnvironmentSpec, Phase3bBridge};
+    use nvf_codemods::codemods::host_api::owned_handles::HandleToken;
+    use nvf_codemods::codemods::host_api::phase2b1::Rgba;
+    use nvf_codemods::codemods::host_api::phase3b::{
         InteriorCellSpec, Phase3bAction, Phase3bCommand, Phase3bHost, SpawnPoint,
     };
-    use nvf_play::codemods::host_api::modifiers::{
+    use nvf_codemods::codemods::host_api::modifiers::{
         InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
     };
 

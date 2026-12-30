@@ -140,13 +140,30 @@ fn ai_record(g: &Game, f: FormId) -> Option<FormId> {
     g.data.actors.contains_key(&f).then_some(f)
 }
 
-/// The services as they stand for the actor record `rec` ([`ai_record`] of `f`, the form
+/// [`ai_record`] for the service flags, which an actor base a code mod defined has too
+/// (`Game::services`, #10305).
+fn service_record(g: &Game, f: FormId) -> Option<FormId> {
+    ai_record(g, f).or_else(|| g.data.runtime_actor(f).map(|_| f))
+}
+
+/// The services as they stand for the actor record `rec` ([`service_record`] of `f`, the form
 /// the script named): SetServiceFlag's, else the AI data `f` uses (its own, or its
 /// template's with "Use AI Data"). The template is resolved from `f`, not `rec`, so a
 /// placed reference whose template is a leveled list reads the actor the list picked for
-/// it, as `Game::services` does (#7032).
+/// it, as `Game::services` does (#7032). An actor a code mod defined is no record of the load
+/// order and has its definition's (#10305).
 fn services_of(g: &Game, rec: FormId, f: FormId) -> u32 {
-    g.other.lutana.services.get(&rec).copied().unwrap_or_else(|| ai_source(g, f).and_then(|s| g.data.actors.get(&s)).map_or(0, |d| d.services))
+    if let Some(&s) = g.other.lutana.services.get(&rec) {
+        return s;
+    }
+    if g.world.placed.get(f).is_some() || g.world.peek(f).is_some() {
+        return g.template_source_resolved(rec, f, |d| d.template_ai).map_or(0, |(_, d)| d.services);
+    }
+    // A base: its own record's, or a plugin template's, as far as `base_template_source`
+    // follows it.
+    let Some(own) = g.data.runtime_actor(f) else { return 0 };
+    let start = if g.data.actors.contains_key(&f) { Some(f) } else { own.template.filter(|_| own.template_ai) };
+    start.and_then(|s| g.data.actors.get(&g.data.base_template_source(s, |d| d.template_ai))).map_or(own.services, |d| d.services)
 }
 
 /// The aggro radius as it stands for the actor record `rec` ([`ai_record`] of `f`):
@@ -437,7 +454,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // [observed: 2026-11-25, FNV 1.4.0.525 + JIP LN 57.30,
         // w6d9_38_vendor_service_flags_and_masks: pete(w=0->1->0,m3=0:1:1)].
         "getserviceflag" => {
-            let Some((f, rec)) = form(args, 0).and_then(|f| Some((f, ai_record(g, f)?))) else { return Some(Ok(zero)) };
+            let Some((f, rec)) = form(args, 0).and_then(|f| Some((f, service_record(g, f)?))) else { return Some(Ok(zero)) };
             let flags = services_of(g, rec, f);
             let bit = num(args, 1).map_or(0, |b| b as i64 as u32);
             yes(flags & bit != 0)
@@ -445,7 +462,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // `npc flag on`: changes the NPC record's flags, which the vendor's services read
         // unless "Autocalc Service" takes the class's (`Game::services`).
         "setserviceflag" => {
-            let (Some((f, rec)), Some(bit)) = (form(args, 0).and_then(|f| Some((f, ai_record(g, f)?))), num(args, 1).map(|b| b as i64 as u32)) else { return Some(Ok(zero)) };
+            let (Some((f, rec)), Some(bit)) = (form(args, 0).and_then(|f| Some((f, service_record(g, f)?))), num(args, 1).map(|b| b as i64 as u32)) else { return Some(Ok(zero)) };
             let now = services_of(g, rec, f);
             let new = if num(args, 2).unwrap_or(0.0) != 0.0 { now | bit } else { now & !bit };
             g.other.lutana.services.insert(rec, new);

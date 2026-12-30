@@ -469,6 +469,12 @@ between them in the original [observed: owner playtest, #2739].
     settles; a thrown grenade (a fuse, no proximity, not Detonates) rolls instead, below. It explodes when its timer runs out, or, when it has a proximity radius,
     once armed (after the timer) when an actor other than the thrower comes within
     the radius.
+  - **A hit that is not finite** [design, #10431]. A grenade that meets a surface whose
+    place or normal is no number stays where it last was and goes off there on its fuse; a
+    mine or a remote charge settles there; a round that goes off where it lands takes a
+    surface with only its normal missing as facing it, and otherwise goes off where it last
+    was. A blast at a place that is not finite reaches nobody and pushes nothing. The log
+    names the object and the surface of such a hit (`combat: a ray from … met …`).
   - **A thrown grenade rolls** (issue #1785; owner 2026-11-06: only thrown grenades
     roll, launcher rounds go off where they first land). At a contact the speed into the
     surface keeps `fGrenadeRestitution` of itself, out of it (0.01 in FalloutNV.esm
@@ -1018,6 +1024,28 @@ Examples [observed, seed 1, skill 50, 100 HP target]:
   targets retain 24; widened low creatures can be hit with a short weapon at the
   blocking stop, looking level or down. Candidate lookup expands by the same margin;
   the arc, height limits and first-hit obstruction rays remain unchanged.
+  [observed: 2026-12-26, #10187, original Steam Fallout: New Vegas 1.4.0.525 + xNVSE
+  6.4.9 + JIP LN 57.30, `FalloutNV.esm` only, `GSGasStation`, isolated disposable
+  session, global AI off, god mode on, combat stopped, two restrained actors, committed
+  probe `tools/capture/probes/melee_ordinary_target/` (`gr_melee.txt`, `meleeHit.gek`,
+  `meleeKey.gek`, `meleeTick.gek`, `extra.gek`, `strike.gek`) and printed output
+  `tools/capture/probes/melee_ordinary_target/summary.txt`] 18 standing ordinary lead-pipe swings (12 centered
+  across `±25`/`±32`/`±48` and reversed `±32`, plus 6 aimed `±18°` directly at either
+  actor) each produced one player `OnHit` event and damaged one actor. [observed: p126a_ordinary_swing_two_targets_10187,
+  original base game, maintainer's measurements in #10190] Ordinary super sledge
+  and machete swings also hit one of the two living actors per swing.
+  In the same measurements a super sledge's power attack (4) and a punch (6) at two people
+  side by side each hit one of them; the other lost no health and got no `OnHit` (#10289).
+  [design, #10187, #10289: `projectile::primary_swing_target`,
+  `nvf_play::combat::strikes_one_target`]
+  The player's swings, power attacks and unarmed attacks narrow `swing_reaching`'s eligible
+  hits to one primary target — living actors before dead bodies, then the actor met by the
+  straight-ahead crosshair ray, then most aligned horizontally across the ground with the
+  look direction, then nearest hit distance, then deterministic `ActorId` tie-break —
+  before impacts, weapon wear, `OnHit`, and damage. Not measured in the original, and
+  left as they were (each may strike everyone in reach): unarmed special moves, held
+  automatic melee weapons, and a V.A.T.S. swing that falls back to an ordinary one. NPCs'
+  blows were not measured either and are not changed.
   Measured 2026-11-01 (campaign o14_reach, `nvfairport` runway, god-mode player standing
   still, NCR troopers of the leveled list given one weapon each, every game loop) [observed]:
   the centre-to-centre distance at which a swing starts (GetAnimAction entering 2 or 3;
@@ -1329,6 +1357,11 @@ Goodsprings, read from its log [observed in NVForever, 2026-12-24].
   - is the hit of whoever set it off, with that weapon: the shooter of the projectile
     that exploded, the actor who detonated a placed charge, the attacker whose hit
     reached a destruction stage. A stage reached by burning down has no attacker
+    [design]. In a co-op game it has: burning down is the doing of the hit that took the
+    object to the stage it burns in, and what a hit's scripts do to an object (a gas
+    cloud's OnHitWith) is that hit's, so that the friendly fire setting covers these
+    blasts and their kills have an owner [design, co-op only, #5574]. There too, one a
+    script set burning, or that burned already when the save was made, has no attacker
     [design]. Until 2026-10-19 every blast was the player's, with the player's weapon:
     an NPC's Incinerator or grenade on another NPC gave the player XP and a hit marker,
     ran OnHit with the player as the attacker, and was left out of the `npc hits
@@ -1689,6 +1722,7 @@ From the ESM audit (gap 5). Code: `fnv_combat::data::ProjectileStats::lands_as_w
   - The clip is the one for where the hit landed: `mt_hithead`, `mt_hittorso`,
     `mt_hitarmleft`/`right` or `mt_hitlegleft`/`right` (`idleanims`, the `_male`
     folder) [observed: the clips exist; design: which location plays which].
+  - Its clip moves the actor, and a wall stops it (#10463; actors.md §8.14).
   - The log names each one ("hit reaction: … staggers").
 - **Power attacks break blocks** (`damage::against_block`) [design: the owner's
   request, 2026-10-16; no page documents the original's rule]: a power attack (the

@@ -69,7 +69,18 @@ on screen).
   [observed: `fnvtool nif anim` / `nif decode`]. Creatures have their own:
   `idleanims\specialidle_getupfaceup.kf` / `…facedown.kf` (ghoul, mirelurk, behemoth,
   maintenance robot), `idleanims\mtspecialidle_getupright.kf` / `…left.kf` (dog,
-  brahmin). `NPCUnconscious` (0x00060C7D, condition GetUnconscious == 1) and the
+  brahmin). More creature folders have get-up clips under other names, all in `idleanims\`
+  [observed: the listing of `Fallout - Meshes.bsa`, #10474; the add-ons' own archives and
+  which of these creatures can be knocked down were not looked through]:
+  - `mtspecialidle_knockdownfaceup` / `…facedown`: protectron;
+  - `mtspecialidle_knockdownfaceleft` / `…faceright`: radscorpion, giant ant, mantis (which
+    has `specialidle_getup` as well);
+  - `specialidle_getupleft` / `…right`: sentry bot; `specialidle_ getupleft` / `…right`, with
+    a space in the name: centaur; `getupleft` / `getupright`: mole rat, giant rat;
+  - a single clip: `specialidle_getup` (radroach, bloatfly, eyebot, giant ant queen),
+    `specialidle_knockdowngetup` (Mister Gutsy, robobrain), `getup` (gecko, bighorner).
+
+  `NPCUnconscious` (0x00060C7D, condition GetUnconscious == 1) and the
   `…Unconscious` creature idles are folders without a clip.
 
 ## 2. Rules (`crates/fnv-game/src/unconscious.rs`)
@@ -277,7 +288,11 @@ on screen).
   (`Game::downed_foe`). One knocked down or paralysed counts when it would attack the
   player standing; one down for any cause counts while it is still in combat with the
   player. One dead, restrained, set unconscious by a script, or out cold with its fight
-  over does not. What actors decide by (`would_attack`) is unchanged. How the original
+  over does not. A measurement taken between its going down and its lying as a body hides
+  the player from it and does not take the player off its targets
+  (`Game::observe_threat`, #10475): forgetting ended its fight there, and with it the hit it
+  held against the player, so the mark went and it got up calm. An essential knockout still
+  ends the fight (npc-behaviour-compare.md §16.5). What actors decide by (`would_attack`) is unchanged. How the original
   marks them was not looked at.
 - Dialogue: `Game::start_dialogue` refuses a knocked-out or SetUnconscious actor; the
   player's activation shows "<Name> is unconscious." in the corner (the GMST's text after
@@ -305,12 +320,16 @@ on screen).
   (IsFacingUp) [design]. It also reads whether the left side is up: the sum of left −
   right over the skeleton's bones paired by " L " / " R " in their names points up,
   which creature skeletons have as well (`knockouts::left_up`), and tells the game
-  (IsLeftUp) [design]. Which get-up clip a quadruped plays still follows the front
-  (§1's hypothesis that its "right" clip is the face-up one); which clip goes with the
-  left side up is not known (#7380).
+  (IsLeftUp) [design].
 - **Getting up**: the ragdoll leaves the physics world and the get-up clip of that side
   plays once from its first frame (`mt_knockdownfaceup.kf` or `…facedown.kf` from the
-  skeleton's `idleanims` folder, the creature names of §1 for creatures). The actor is
+  skeleton's `idleanims` folder, the creature names of §1 for creatures). With a left
+  and a right clip (§1) the one is played whose first pose has the same side up as the body
+  on the ground, both measured alike (`engine/nvforever/src/get_ups.rs`) [design, #10474:
+  whether a name's "left" is the side that is up or the one it lies on is not documented;
+  before, the "right" clip was taken for lying face up, a hypothesis, #7380]. That rule is
+  left only where the first poses do not tell the clips apart. A single clip serves both
+  sides. The log names the clip. The actor is
   first turned and moved so that the clip's first frame lies where the ragdoll lay:
   pelvis on pelvis, the pelvis → head line along the ragdoll's [design]. Without a clip
   the actor simply stands again. After the clip the actor walks and fights as before.
@@ -612,6 +631,26 @@ Five pushes: force 10 three times (the session restarted twice for a plugin faul
 - Not measured: an explosion's knockdown (`BLAST_KNOCKDOWN_SPEED` and its lift stay
   design), the distance a body slides on open ground (every push here ended at a wall or
   inside the gas station), a negative force.
+
+### 5.6 Co-op guest knockdowns (#8415)
+
+- [documented] [Disable](https://geckwiki.com/index.php?title=Disable) hides a reference.
+  [Enable](https://geckwiki.com/index.php?title=Enable) makes the reference available again.
+- [observed: NVForever's own interior pair, host and guest, 2026-12-20, #8415 and #9296; not
+  the original game] On 20e437a6d1 the guest showed two falls and one get-up after a host knockdown, Disable,
+  SetUnconscious 0 and Enable. On 7e14c2434a the guest showed one fall and zero
+  get-ups. The guest view showed the actor lying, then hidden, then standing.
+- [design] While a disabled actor stays hidden, its presentation has no get-up.
+  An enabled actor follows the latest host pose. A Disable followed by an Enable
+  in one guest update still ends the old knockout before applying that pose.
+  Recent reliable enabled flags take precedence over the older presence pages.
+  A host save restart or a guest departure ends the lifetime of those cached
+  flags and NPC poses. A lingering live actor keeps its lying flag while the
+  host still reports a knockdown.
+- [design] When the host starts to load a save, the guest drops what the old run sent and
+  the guest has not applied yet: changes to the world, actor poses and limb losses
+  (`Repl::drop_old_world`). The new run sends its own world whole. Script effects on the
+  guest's player stay.
 
 ### Wave 6D-7 Live Observation (2026-11-25)
 - **`GetLifeState` and `SetUnconscious 1` on dead actors** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 528`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_40_set_unconscious_dead_and_get_life_state_all`]: `GetLifeState` returns `0` alive, `2` dead, and `3` unconscious; calling `SetUnconscious 1` on a dead actor transitions it into unconscious state and `Resurrect 0` restores alive state (`ls(init=0,u=3/1,a=0,d=2,td=0.0000,dU=1/3,res=0/0/d=0)`).

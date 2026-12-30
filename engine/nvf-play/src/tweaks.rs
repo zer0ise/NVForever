@@ -702,6 +702,12 @@ pub struct TweakSettings {
     /// per weapon base form while magazine ammo counts are already tracked per weapon
     /// via `magazine_ammo`].
     pub keep_chosen_ammo: bool,
+    /// `[Remember Weapon Ammos] bIncludeCount` [documented: lStewieAl's Tweaks 10.00
+    /// `Stewie Tweaks Readme.txt` (`Options (Remember Weapon Ammos): bIncludeCount`);
+    /// no DLL or source consulted]: gates VHeyes `GetStoredAmmoRounds` / `GetStoredClip`
+    /// alongside `keep_chosen_ammo` (`bRememberWeaponAmmos`). Off by default; modular
+    /// `Tweaks\INIs\*.ini` overrides can set it.
+    pub keep_chosen_ammo_include_count: bool,
 }
 
 /// The colours a companion's compass pip may take, ours; the first leaves it as anyone's.
@@ -1134,6 +1140,7 @@ impl Default for TweakSettings {
             compass_quest_height: false,
             compass_marker_height: false,
             keep_chosen_ammo: false,
+            keep_chosen_ammo_include_count: false,
         }
     }
 }
@@ -3425,6 +3432,10 @@ pub fn apply_modular_overrides_to_settings(overrides: &fnv_game::stewie_inis::St
     bool_tweak!("bCompassQuestHeightIndicator", compass_quest_height);
     bool_tweak!("bPlacedMarkerHeightIndicator", compass_marker_height);
     bool_tweak!("bRememberWeaponAmmos", keep_chosen_ammo);
+    if let Some(v) = overrides.get_bool("Remember Weapon Ammos", "bIncludeCount") {
+        settings.keep_chosen_ammo_include_count = v;
+        applied += 1;
+    }
 
     if let Some(style) = overrides.get_i32("Tweaks", "iDateFormat").filter(|&s| s >= 0) {
         let max = crate::wait::model::DATE_STYLES.len() - 1;
@@ -3483,7 +3494,7 @@ pub(crate) fn sync(
     crate::combat::set_broken_kept(tweaks.game.equip_broken_items, tweaks.game.keep_broken_equipped);
     crate::radiation::set_rad_decimals(if tweaks.precise_rad_meter { tweaks.rad_decimals.max(1) } else { 0 });
     crate::combat::set_weapon_volume(tweaks.player_weapon_volume / 100.0, tweaks.npc_weapon_volume / 100.0);
-    crate::kill_cam::set_move_during(tweaks.move_during_kill_cam);
+    crate::camera_hooks::set_move_during(tweaks.move_during_kill_cam);
     crate::console::set_model_details(tweaks.console_model_details);
     crate::reticle::set_stack_figures(tweaks.stack_figures);
     SEATED_WIDE.store(tweaks.seated_wide, std::sync::atomic::Ordering::Relaxed);
@@ -3615,10 +3626,26 @@ pub(crate) fn sync(
             q.hidden = hidden;
         }
     }
-    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    if rt.game.tweaks != tweaks.game {
-        info!("tweaks: the game takes {:?}", tweaks.game);
-        rt.game.tweaks = tweaks.game.clone();
+    let npc_mods = crate::script::optional_patch_setting(&mut script, "bNPCWeaponMods", tweaks.game.npc_weapon_mods);
+    let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
+    let mut effective = tweaks.game.clone();
+    effective.npc_weapon_mods = npc_mods;
+    let tweaks_changed = rt.game.tweaks != effective;
+    let vheyes_changed = rt.game.remember_weapon_ammos_enabled() != tweaks.keep_chosen_ammo
+        || rt.game.remember_weapon_ammo_count_enabled() != tweaks.keep_chosen_ammo_include_count;
+    if tweaks_changed || vheyes_changed {
+        if tweaks_changed {
+            info!("tweaks: the game takes {:?}", effective);
+        }
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            if tweaks_changed {
+                rt.game.tweaks = effective;
+            }
+            if vheyes_changed {
+                rt.game.set_remember_weapon_ammos(tweaks.keep_chosen_ammo);
+                rt.game.set_remember_weapon_ammo_count(tweaks.keep_chosen_ammo_include_count);
+            }
+        }
     }
 }
 
@@ -3934,12 +3961,16 @@ mod tests {
         assert_eq!(apply_modular_overrides_to_settings(&invalid_map, &mut invalid_settings), 0);
         assert!(!invalid_settings.keep_chosen_ammo);
 
-        // Modular Tweaks/INIs/10_enable.ini enables keep_chosen_ammo.
-        std::fs::write(inis.join("10_enable.ini"), "; Stewie 10.05 modular override\n[Tweaks]\nbRememberWeaponAmmos = 1\n").unwrap();
+        // Modular Tweaks/INIs/10_enable.ini enables keep_chosen_ammo and bIncludeCount.
+        std::fs::write(
+            inis.join("10_enable.ini"),
+            "; Stewie 10.05 modular override\n[Tweaks]\nbRememberWeaponAmmos = 1\n[Remember Weapon Ammos]\nbIncludeCount = 1\n",
+        )
+        .unwrap();
         let (files_on, map_on) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
         assert_eq!(files_on, 1);
 
-        // Unmentioned in NVForever.ini: modular bRememberWeaponAmmos=1 stays enabled.
+        // Unmentioned in NVForever.ini: modular bRememberWeaponAmmos=1 and bIncludeCount=1 stay enabled.
         let nvf_unmentioned = root.join("NVForever-unmentioned.ini");
         std::fs::write(&nvf_unmentioned, "[Settings]\n").unwrap();
         let mut app_on = App::new();
@@ -3947,11 +3978,13 @@ mod tests {
         app_on.insert_resource(crate::settings::SettingsFile(Some(nvf_unmentioned)));
         {
             let mut settings = app_on.world_mut().resource_mut::<TweakSettings>();
-            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 1);
+            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 2);
             assert!(settings.keep_chosen_ammo);
+            assert!(settings.keep_chosen_ammo_include_count);
         }
         crate::settings::apply_stored(app_on.world_mut());
         assert!(app_on.world().resource::<TweakSettings>().keep_chosen_ammo);
+        assert!(app_on.world().resource::<TweakSettings>().keep_chosen_ammo_include_count);
 
         // Explicit NVForever.ini off wins over modular bRememberWeaponAmmos=1.
         let nvf_off = root.join("NVForever-off.ini");
@@ -3961,20 +3994,30 @@ mod tests {
         app_user_off.insert_resource(crate::settings::SettingsFile(Some(nvf_off)));
         {
             let mut settings = app_user_off.world_mut().resource_mut::<TweakSettings>();
-            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 1);
+            assert_eq!(apply_modular_overrides_to_settings(&map_on, &mut settings), 2);
             assert!(settings.keep_chosen_ammo);
+            assert!(settings.keep_chosen_ammo_include_count);
         }
         crate::settings::apply_stored(app_user_off.world_mut());
         assert!(!app_user_off.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini off wins");
 
-        // Later modular file setting bRememberWeaponAmmos=0 turns it back off,
+        // Later modular file setting bRememberWeaponAmmos=0 and bIncludeCount=0 turns both back off,
         // overrides base INI for query_value, and still yields to explicit NVForever.ini=1.
-        std::fs::write(inis.join("20_disable.INI"), "[tweaks]\nbRememberWeaponAmmos = 0\n").unwrap();
+        std::fs::write(
+            inis.join("20_disable.INI"),
+            "[tweaks]\nbRememberWeaponAmmos = 0\n[remember weapon ammos]\nbIncludeCount = 0\n",
+        )
+        .unwrap();
         let (files_off, map_off) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
         assert_eq!(files_off, 2);
-        let mut disabled = TweakSettings { keep_chosen_ammo: true, ..TweakSettings::default() };
-        assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut disabled), 1);
+        let mut disabled = TweakSettings {
+            keep_chosen_ammo: true,
+            keep_chosen_ammo_include_count: true,
+            ..TweakSettings::default()
+        };
+        assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut disabled), 2);
         assert!(!disabled.keep_chosen_ammo, "later modular file with 0 disables keep_chosen_ammo");
+        assert!(!disabled.keep_chosen_ammo_include_count, "later modular file with 0 disables bIncludeCount");
 
         assert!(mod_files.write_bytes("NVSE/Plugins/Tweaks/INIs/20_disable.INI", b"[tweaks]\nbRememberWeaponAmmos = 0\n"));
         assert_eq!(fnv_game::stewie_inis::query_value(&mod_files, "bRememberWeaponAmmos", "Tweaks").as_deref(), Some("0"));
@@ -3986,8 +4029,9 @@ mod tests {
         app_user_on.insert_resource(crate::settings::SettingsFile(Some(nvf_on)));
         {
             let mut settings = app_user_on.world_mut().resource_mut::<TweakSettings>();
-            assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut settings), 1);
+            assert_eq!(apply_modular_overrides_to_settings(&map_off, &mut settings), 2);
             assert!(!settings.keep_chosen_ammo);
+            assert!(!settings.keep_chosen_ammo_include_count);
         }
         crate::settings::apply_stored(app_user_on.world_mut());
         assert!(app_user_on.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini on wins");
@@ -4081,6 +4125,47 @@ mod tests {
         assert!(ini_off.contains("npc-weapon-mods=0"), "persisted OFF: {ini_off}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn optional_patch_npc_weapon_mods_override_survives_tweaks_sync() {
+        let mut app = App::new();
+        app.add_plugins(TweaksPlugin);
+        app.insert_resource(crate::script::ScriptState::over_no_plugins());
+        app.world_mut().run_system_cached(sync).unwrap();
+
+        // Setting defaults off; script enables bNPCWeaponMods via SetOptionalPatch.
+        {
+            let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let g = &mut st.rt.as_mut().unwrap().game;
+            assert!(!g.get_optional_patch("bNPCWeaponMods"));
+            g.set_optional_patch("bNPCWeaponMods", true);
+            assert!(g.get_optional_patch("bNPCWeaponMods"));
+            assert!(g.tweaks.npc_weapon_mods);
+        }
+
+        // Subsequent tweaks::sync frames must NOT erase the script override.
+        for _ in 0..3 {
+            app.world_mut().run_system_cached(sync).unwrap();
+        }
+        {
+            let st = app.world().resource::<crate::script::ScriptState>();
+            let g = &st.rt.as_ref().unwrap().game;
+            assert!(g.get_optional_patch("bNPCWeaponMods"), "GetOptionalPatch must remain 1 across sync frames");
+            assert!(g.tweaks.npc_weapon_mods, "effective Game::tweaks.npc_weapon_mods must stay true across sync frames");
+        }
+
+        // Conversely, script disabling bNPCWeaponMods overrides an enabled setting across sync frames.
+        app.world_mut().resource_mut::<TweakSettings>().game.npc_weapon_mods = true;
+        {
+            let mut st = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            st.rt.as_mut().unwrap().game.set_optional_patch("bNPCWeaponMods", false);
+        }
+        app.world_mut().run_system_cached(sync).unwrap();
+        let st = app.world().resource::<crate::script::ScriptState>();
+        let g = &st.rt.as_ref().unwrap().game;
+        assert!(!g.get_optional_patch("bNPCWeaponMods"));
+        assert!(!g.tweaks.npc_weapon_mods);
     }
 
     #[test]

@@ -94,8 +94,8 @@ pub fn plugin(app: &mut App) {
     watch_parts(app);
     app.init_resource::<PlayerRigMaterials>()
         // Clips that drive actors' part materials (the Securitron screens), once posed.
-        .add_systems(Update, pose.after(crate::locomotion::drive).run_if(nvf_play::photo_mode::view_live))
-        .add_systems(Update, pose_own.run_if(nvf_play::photo_mode::view_live))
+        .add_systems(Update, pose.after(crate::locomotion::drive).run_if(nvf_play_photo::photo_mode::view_live))
+        .add_systems(Update, pose_own.run_if(nvf_play_photo::photo_mode::view_live))
         .add_systems(Update, pose_player.after(nvf_play::player::BodySet));
 }
 

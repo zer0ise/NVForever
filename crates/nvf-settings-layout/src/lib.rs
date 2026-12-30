@@ -16,6 +16,7 @@ pub mod gpu;
 pub mod known_crash;
 pub mod menu;
 pub mod mod_overlap;
+pub mod mod_runtime;
 
 /// Where a row is shown: its tab, the Tweaks tab's group, the category (heading) over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -141,18 +142,22 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 32] = [
+pub const NVF_FEATURES_KEYS: [&str; 34] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
     "weapon-handling",
     "advanced-recoil",
     "sprint",
+    "sprint-ap-combat-only",
     "poker-tables",
     "PipBoyGlance",
     // The glance's two sizes beside its switch [owner 2026-12-23, #9746].
     "pipboy-glance-size-first-person",
     "pipboy-glance-size-third-person",
+    // Terminals on their own screens (#10281), moved from Gameplay > Camera [owner
+    // 2026-12-28, #10519].
+    "real-terminals",
     "weapon-inertia",
     "animation-smoothing",
     "camera-motion",
@@ -207,6 +212,8 @@ pub const SECTIONS: &[Section] = &[
     // 2026-12-08, #6536].
     // The vanity camera on a key after the holstered camera spot, its three sliders right
     // after it [owner 2026-12-07, #6536].
+    // Terminals on their own screens, the view going up to them, after the other switches
+    // [design, #10281; NVF Features is the owner's call, recommended to them, not moved there].
     section("Gameplay", Some("Camera"), &["detached-camera", "detached-camera-sneak", "detached-camera-weapon-out", "detached-camera-idles", "detached-camera-lean", "detached-camera-turn", "detached-camera-face-turn", "holstered-camera", "holstered-camera-x", "holstered-camera-z", "aim-shoulder-camera", "aim-shoulder-camera-x", "aim-shoulder-camera-z", "aim-shoulder-camera-distance", "vanity-camera-key", "vanity-camera-swing-x", "vanity-camera-swing-y", "vanity-camera-distance", "true-iron-sights", "first-person-body", "weapon-lower", "gore-shake"]),
     section("Gameplay", Some("Dialogue"), &["dialogue-zoom", "dialogue-free-camera", "dialogue-look", "dialogue-recentre", "menu-pause"]),
     section("Gameplay", Some("Saving"), &["autosave-travel", "autosave-fast-travel", "autosave-wait", "autosave-sleep", "autosave-scripts"]),
@@ -390,8 +397,8 @@ pub const SECTIONS: &[Section] = &[
     section(COOP_TAB, None, &["coop", "coop-connection", "coop-router-port", "coop-relay", "name-tags", "name-tag-near", "name-tag-far", "coop-voice", "coop-voice-input", "coop-voice-mode", "coop-voice-threshold", "coop-voice-mic", "coop-voice-volume", "coop-skip-scenes"]),
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
-    // Sprint after Advanced Recoil (#3000).
-    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person"]),
+    // Sprint after Advanced Recoil (#3000), followed by its combat-only AP switch.
+    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "sprint-ap-combat-only", "poker-tables", "PipBoyGlance", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "real-terminals"]),
     // Third-person body motion after Camera Motion: its main switch, the list, the switch,
     // then the sliders [owner 2026-12-07, #6536]. NPC diagonal movement last [owner 2026-12-23].
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "npc-diagonal-movement"]),
@@ -1238,9 +1245,11 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     // The door transition applies only with Seamless doors on (#8227).
     ("seamless-door-transition", "seamless-doors", "Needs Seamless doors."),
     ("aim-slowdown", "aim-assist", "Needs Aim Assist."),
-    // Sprint's Hold or Toggle (#6634): the Global Toggle first, then Sprint's own switch.
+    // Sprint's Hold or Toggle (#6634) and combat-only AP row: the Global Toggle first, then Sprint's own switch.
     ("sprint-mode", "advanced-movement", "Needs Global Toggle."),
     ("sprint-mode", "sprint", "Needs Sprint."),
+    ("sprint-ap-combat-only", "advanced-movement", "Needs Global Toggle."),
+    ("sprint-ap-combat-only", "sprint", "Needs Sprint."),
     ("aim-lock", "aim-assist", "Needs Aim Assist."),
     ("shadow-filter", "sun-shadows", "Needs Sun Shadows."),
     ("shadow-distance", "sun-shadows", "Needs Sun Shadows."),

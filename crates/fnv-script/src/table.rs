@@ -120,6 +120,8 @@ pub enum EncodingSource {
     /// Derived from the xEdit condition parameter types by the rule in encodings.json
     /// (`xedit_types`), for functions shipped scripts never call [hypothesis].
     XeditType,
+    /// Inferred from a related command, pending a compiled example.
+    Hypothesis,
     /// Every parameter a tagged value (the rule for all other functions).
     Default,
 }
@@ -354,7 +356,7 @@ impl FunctionTable {
             let mut ops: Vec<u16> = strings(func.get("opcodes")).iter().filter_map(|s| parse_hex16(s)).collect();
             ops.extend(console_ops.get(&i));
             let name = func.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-            let params: Vec<Param> = func
+            let mut params: Vec<Param> = func
                 .get("params")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -366,6 +368,18 @@ impl FunctionTable {
                     optional: p.get("optional").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect();
+            // The wiki lists Idle and flags but describes a count. Use PlayGroup's
+            // group encoding and insert the count before flags [hypothesis:
+            // activators.md §5]. command_opcodes.json numbers LoopGroup as 4116.
+            let loop_group = name == "LoopGroup" && ops.is_empty();
+            if loop_group {
+                ops.push(0x1014);
+                params = vec![
+                    Param { name: "AnimGroup".into(), wiki_type: None, kind: "string".into(), optional: false },
+                    Param { name: "Count".into(), wiki_type: None, kind: "int".into(), optional: false },
+                    Param { name: "Flags".into(), wiki_type: None, kind: "int".into(), optional: true },
+                ];
+            }
             // The registration identifies the command. A native argument layout
             // needs capture evidence. Compile source by name meanwhile (#5737).
             ops.retain(|&op| op != 0x40DE);
@@ -392,6 +406,8 @@ impl FunctionTable {
             for &op in &ops {
                 let (encodings, trailer, source) = if let Some((p, tr)) = observed.get(&op) {
                     (p.clone(), tr.clone(), EncodingSource::Observed)
+                } else if loop_group {
+                    (vec![ParamEnc::Enum("anim_group".into()), ParamEnc::Value, ParamEnc::Value], Vec::new(), EncodingSource::Hypothesis)
                 } else if n("script_calls") > 0 {
                     // Called by shipped scripts and not listed: every call decodes with
                     // tagged values only.
@@ -606,6 +622,18 @@ pub const AV_NAMES: [&str; 77] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_group_decodes_a_bare_group_and_tagged_count_and_flag() {
+        let t = FunctionTable::builtin().unwrap();
+        assert_eq!(t.by_name("LoopGroup"), Some(0x1014));
+        let bytes = [0x14, 0x10, 14, 0, 3, 0, 3, 0, b'n', 4, 0, 0, 0, b'n', 2, 0, 0, 0];
+        let decoded = crate::decode(&bytes, &t);
+        assert_eq!(decoded.report.raw_total(), 0);
+        let [crate::Stmt::Call { call }] = decoded.program.top.as_slice() else { panic!("expected one call") };
+        assert_eq!(call.opcode, 0x1014);
+        assert_eq!(call.args, [crate::Arg::Enum(3), crate::Arg::Int(4), crate::Arg::Int(2)]);
+    }
 
     #[test]
     fn enum_code_takes_every_actor_value_name_the_compiler_takes() {

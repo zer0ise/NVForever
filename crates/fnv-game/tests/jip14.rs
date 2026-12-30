@@ -337,6 +337,14 @@ fn anim_sequence_frequency_semantics_and_sanitization() {
     assert_eq!(g.anim_frequency(stat, "Idle"), Some(1.5));
     assert_eq!(n(&mut g, "StatRef.GetAnimSeqFreq \"FORWARD\""), 2.25);
 
+    // For an actor's own clips: a file or a sequence's name before "*", per reference.
+    let set = g.anim_frequencies(stat);
+    assert_eq!(set.len(), 2, "{set:?}");
+    assert!(g.anim_frequencies(acti).is_empty());
+    let of = |name: &str, path: &str| fnv_extender::nvse_jip14::clip_frequency(&set, name, path);
+    assert_eq!((of("Forward", "x\\a.kf"), of("Idle", "FORWARD"), of("Idle", "x\\a.kf")), (Some(2.25), Some(2.25), Some(1.5)));
+    assert_eq!(fnv_extender::nvse_jip14::clip_frequency(&[], "Forward", ""), None);
+
     // 0.0 (pause) and negative values clamp to 0.0 without producing -0.0.
     q(&mut g, "StatRef.SetAnimSequenceFrequency \"Forward\" 0");
     assert_eq!(g.anim_frequency(stat, "Forward"), Some(0.0));

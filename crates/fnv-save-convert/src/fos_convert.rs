@@ -1262,6 +1262,7 @@ pub fn convert_fos_with_cosave(
                     worn: None,
                     inactive,
                     scripted: false,
+                    flags: ae.flags,
                     aid_state: Default::default(),
                 });
                 inc_ok("player_active_effects");
@@ -2102,6 +2103,10 @@ pub fn convert_fos_with_cosave(
             Err(why) => inc_skip("said_info", why),
         }
     }
+
+    // Not converted: the dialogue topics the player knows (Add Topics, `AddTopic`). Where the
+    // original keeps them is not decoded (docs/spec-notes/save-files.md §8, #10550), so a
+    // converted game knows none of them [design: no guessed layout].
 
     // 14b. Encounter zones (ECZN bit 1 never_resets, bit 31 locked zone level; [observed]).
     for ezres in fos.encounter_zones() {

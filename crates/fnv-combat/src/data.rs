@@ -1189,7 +1189,9 @@ impl CombatForms {
     /// the first choice. The lists put the plain round first (AmmoList10mm: 10mm,
     /// 10mm Hollow Point, 10mm JHP) [observed]; owner's account of the game 2026-10-09:
     /// a weapon defaults to the plain round unless only another type is carried, going
-    /// down the list [hypothesis until captured].
+    /// down the list [hypothesis until captured]. That it is asked anew on every equip,
+    /// so that a type the player picked is lost on a weapon switch, is the original's
+    /// behaviour [documented: docs/spec-notes/combat-data.md §2, #9778].
     pub fn ammo_for(&self, weapon: FormId, mut has: impl FnMut(FormId) -> bool) -> Option<FormId> {
         let choices = self.ammo_choices(self.weapons.get(&weapon)?);
         choices.iter().copied().find(|&a| has(a)).or_else(|| choices.first().copied())

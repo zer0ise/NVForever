@@ -74,7 +74,7 @@ pub(super) struct Shared {
     /// news ([`Shared::hear`]).
     quest_anchor: Option<Anchor>,
     any_anchor: Option<Anchor>,
-    settled: bool,
+    pub(super) settled: bool,
     /// A guest's: the quest lines shown for the host's quests ([`Told`]), so the story's and
     /// the active quest's lines never say the same twice.
     pub(super) told: std::collections::BTreeSet<Told>,

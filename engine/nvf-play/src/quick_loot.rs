@@ -51,6 +51,7 @@ use crate::{PlayState, RefChanged};
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
+use fnv_extender::traits::NvseShowoffGame;
 use fnv_sim::forms::BaseData;
 use fnv_sim::FormId;
 use fnv_game::game::event;
@@ -197,6 +198,9 @@ pub struct Shown {
     /// The target's OnActivate block, which passes the activation on, has yet to run for
     /// this showing: the first take runs it ([`take_allowed`], #9700).
     block: bool,
+    /// When Shift is held with Quick Use (`bQuickUse`) enabled and the selected row is
+    /// quick-usable, holds the live action verb ("Equip" or "Use") [design].
+    quick_use_verb: Option<&'static str>,
 }
 
 impl Shown {
@@ -298,7 +302,8 @@ impl Spec {
             .collect();
         let steal = s.crime;
         // NVForever's own words in the chosen language (`lang/*.toml`, `fnv_util::words`).
-        let mut prompts = vec![format!("{} {}", key(Control::Activate), tr(if steal { STEAL } else { TAKE }))];
+        let first_verb = s.quick_use_verb.map_or_else(|| tr(if steal { STEAL } else { TAKE }), tr);
+        let mut prompts = vec![format!("{} {}", key(Control::Activate), first_verb)];
         if s.kind != Kind::Pocket {
             prompts.push(format!("{} {}", key(Control::ReadyItem), if steal { tr(STEAL_ALL) } else { crate::pipboy::labels::label("sTakeAll", tr(TAKE_ALL)) }));
         }
@@ -814,7 +819,7 @@ fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut 
     // Read with the world attached, as `wanted` was (`script::with_world`).
     let block = kind != Kind::Pocket && crate::script::with_world(rt, sim, |rt| on_activate_block(id, &rt.game));
     match opened {
-        Ok(model) => Some(Shown { target: t.form_id, holder, kind, crime: t.crime, title: t.name.clone(), model, since_read: 0.0, block }),
+        Ok(model) => Some(Shown { target: t.form_id, holder, kind, crime: t.crime, title: t.name.clone(), model, since_read: 0.0, block, quick_use_verb: None }),
         Err(e) => {
             warn!("quick loot: 0x{:08X} {}: cannot be listed: {e}", t.form_id, t.name);
             None
@@ -822,10 +827,10 @@ fn open(t: &crate::activate::Targeted, kind: Kind, sim: &mut SimState, rt: &mut 
     }
 }
 
-/// A take from a container or a body is the player's activation of it, without the menu:
-/// the extender's OnActivate and ShowOff:OnPreActivate run as for E's full menu, so a mod that
-/// plays a loot animation on them (B42 Loot) hears each take [design, #9036;
-/// `fnv_game::Game::quick_loot_activation`]. `false`: a pre-activation handler vetoed it.
+/// A take from a container or a body notifies the extender's `OnActivate` handlers without
+/// firing `ShowOff:OnPreActivate` [design, #9036; `fnv_game::Game::quick_loot_activation`]:
+/// T still uses the cancellable opening path. Mod hook choices remain a hypothesis.
+/// `false`: activation on the target is refused.
 /// A pocket's take sends none, as E's pickpocket menu sends none (`activate::activate` opens
 /// it before any script runs).
 ///
@@ -844,12 +849,24 @@ fn take_allowed(kind: Kind, target: u32, block: bool, sim: &mut SimState, rt: Op
     }
 }
 
+/// Hotkeys toggle worn apparel off. Quick Use must only equip it.
+fn row_quick_use(id: FormId, sim: &mut SimState) -> Option<&'static str> {
+    let item = sim.forms.item(id)?;
+    let verb = crate::activate::quick_use_verb(&item)?;
+    if item.kind == fnv_sim::forms::ItemKind::Armor
+        && sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|inv| inv.is_equipped(id))
+    {
+        return None;
+    }
+    Some(verb)
+}
+
 type Overlays<'w> = (
     Option<Res<'w, crate::weapon_wheel::WeaponWheel>>,
     Option<Res<'w, crate::vats_mode::VatsMode>>,
     Option<Res<'w, crate::creator::CreatorMenu>>,
     Option<Res<'w, crate::player::ViewDriven>>,
-    Option<Res<'w, crate::kill_cam::KillCam>>,
+    Option<Res<'w, crate::camera_hooks::KillCamState>>,
     Option<Res<'w, crate::control::ControlLocks>>,
     Option<Res<'w, crate::hud::HudHidden>>,
 );
@@ -859,6 +876,7 @@ type Out<'w> = (
     MessageWriter<'w, crate::pickpocket::Pickpocketed>,
     MessageWriter<'w, RefChanged>,
     MessageWriter<'w, crate::ui_sounds::UiSound>,
+    Option<MessageWriter<'w, crate::ItemUsed>>,
 );
 
 /// Whether a scripted HUD quick-loot mod is actively showing its own overlay [design].
@@ -913,7 +931,7 @@ pub(crate) fn follow(
     mut sim: ResMut<SimState>,
     script: Option<ResMut<crate::script::ScriptState>>,
     (wheel, vats, creator, driven, kill_cam, locks, hud_hidden): Overlays,
-    (mut taken, mut stolen, mut changed, mut sounds): Out,
+    (mut taken, mut stolen, mut changed, mut sounds, mut used): Out,
 ) {
     let mut script = script;
     let rest_binding = input.bindings.get(Control::Rest);
@@ -986,6 +1004,17 @@ pub(crate) fn follow(
         s.model.apply(&mut sim.world, Command::Scroll(steps));
         info!("quick loot: the controller moves the selection {} to row {}", if steps < 0 { "up" } else { "down" }, s.selected() + 1);
     }
+    // Quick Use (`bQuickUse` / `bRealtimeQuickUse`): holding Shift on a quick-usable row
+    // previews Equip / Use in the prompt and equips/consumes one unit on Activate [design].
+    let quick_held = script.as_deref().and_then(|st| st.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quick_use)
+        && input.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    s.quick_use_verb = if quick_held {
+        s.rows()
+            .get(s.selected())
+            .and_then(|r| row_quick_use(r.item, &mut sim))
+    } else {
+        None
+    };
     let pressed = press(
         input.just_pressed(Control::Activate),
         input.just_pressed(Control::ReadyItem),
@@ -993,7 +1022,7 @@ pub(crate) fn follow(
         s.kind,
         s.rows().is_empty(),
     );
-    let cmd = match pressed {
+    let mut cmd = match pressed {
         None => return,
         Some(Press::Full) => {
             let why = if input.just_pressed(Control::Activate) { " (Activate on an empty list)" } else { "" };
@@ -1013,6 +1042,18 @@ pub(crate) fn follow(
         if let Err(e) = s.model.refresh(&mut sim.world) {
             warn!("quick loot: 0x{:08X} cannot be listed again: {e}", s.target);
         }
+    }
+    let quick_use_item = (cmd == Command::Stack && quick_held)
+        .then(|| {
+            s.rows()
+                .get(s.selected())
+                .filter(|r| row_quick_use(r.item, &mut sim).is_some())
+                .map(|r| (r.item, r.name.clone(), crate::hotkeys::Slot { item: r.item.0, mods: r.mods, condition: r.condition }))
+        })
+        .flatten();
+    if quick_use_item.is_some() {
+        // Quick Use takes one unit from a stack so e.g. Shift+E on 5 Stimpaks uses 1 and leaves 4.
+        cmd = Command::OneSingle;
     }
     let a = s.take(&mut sim, script.as_deref_mut(), cmd);
     if !a.taken.is_empty() || !a.picked.is_empty() {
@@ -1046,6 +1087,24 @@ pub(crate) fn follow(
         // `HOLDS` stays set this frame: the E that was caught is not Activate's as well
         // (it would open the pocket); the next frame lets it go.
         return;
+    }
+    // Quick Use: equip weapon / 0-DT apparel or consume aid/book taken with Shift+E [design].
+    if let Some((item_id, item_name, slot)) = quick_use_item.filter(|_| !a.taken.is_empty() || !a.picked.is_empty()) {
+        let allowed = match script.as_deref_mut().and_then(|st| st.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
+            Some(rt) => crate::script::with_world(rt, &mut sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, item_id, 0, true)),
+            None => true,
+        };
+        if allowed {
+            let r = crate::hotkeys::use_live_slot(&mut sim, script.as_deref_mut(), Some(slot));
+            if let crate::hotkeys::Used::UsedUp(u) = r {
+                if let Some(m) = used.as_mut() {
+                    m.write(crate::ItemUsed { item: u.0, limb: None });
+                }
+            }
+            info!("quick loot: quick use 0x{:08X} {}: {} (tweak)", item_id.0, item_name, r.describe(&item_name));
+        } else {
+            info!("quick loot: quick use 0x{:08X} {} prevented by script", item_id.0, item_name);
+        }
     }
     if let Err(e) = s.model.refresh(&mut sim.world) {
         warn!("quick loot: 0x{:08X} cannot be listed again: {e}", s.target);
@@ -1662,10 +1721,8 @@ End");
         assert_eq!(plain, Some(Kind::Container));
     }
 
-    /// #9036: a take through the list is the player's activation of the container, so a
-    /// loot-animation mod's handlers (B42 Loot) hear it: the extender's OnActivate with the
-    /// container and the player, then ShowOff:OnPreActivate, whose veto stops the take. A
-    /// pocket's take sends neither, as E's pickpocket menu does not.
+    /// Ordinary list takes send OnActivate even with a veto handler installed.
+    /// A pocket take sends neither event.
     #[test]
     fn a_take_sends_the_players_activation_events() {
         use crate::script::ScriptState;
@@ -1683,18 +1740,18 @@ End");
         let XVal::Ref(trunk) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootLootTrunk\nSetFunctionValue r") else { panic!("trunk") };
         let XVal::Ref(mark) = query(rt, &mut sim, "let r := player.PlaceAtMe QuickLootMark\nSetFunctionValue r") else { panic!("mark") };
         // The handlers a loot-animation mod would register (its idle stood in by a record).
-        query(rt, &mut sim, "SetEventHandler \"OnActivate\" (Begin Function {ref object, ref actor}\nSetModLocalData \"loot.object\" object\nSetModLocalData \"loot.actor\" actor\nSetModLocalData \"loot.heard\" ((GetModLocalData \"loot.heard\") + 1)\nEnd)\nSetEventHandlerAlt \"ShowOff:OnPreActivate\" (Begin Function {ref actor, int allowed}\nSetModLocalData \"loot.pre\" ThisAlt\nif ThisAlt == (GetModLocalData \"loot.veto\")\nSetFunctionValue 0\nendif\nEnd)");
+        query(rt, &mut sim, "SetEventHandler \"OnActivate\" (Begin Function {ref object, ref actor}\nSetModLocalData \"loot.object\" object\nSetModLocalData \"loot.actor\" actor\nSetModLocalData \"loot.heard\" ((GetModLocalData \"loot.heard\") + 1)\nEnd)\nSetEventHandlerAlt \"ShowOff:OnPreActivate\" (Begin Function {ref actor, int allowed}\nSetModLocalData \"loot.pre\" 1\nSetFunctionValue 0\nEnd)");
         let read = |rt: &mut crate::script::Runtime, sim: &mut SimState, key: &str| query(rt, sim, &format!("SetFunctionValue (GetModLocalData \"{key}\")"));
         assert!(take_allowed(Kind::Container, trunk, false, &mut sim, Some(&mut *rt)));
         assert_eq!(read(rt, &mut sim, "loot.object"), XVal::Ref(trunk));
         assert_eq!(read(rt, &mut sim, "loot.actor"), XVal::Ref(FormId::PLAYER_REF.0));
-        assert_eq!(read(rt, &mut sim, "loot.pre"), XVal::Ref(trunk));
+        assert_ne!(read(rt, &mut sim, "loot.pre"), XVal::Num(1.0));
         // A pocket's take sends nothing.
         assert!(take_allowed(Kind::Pocket, mark, false, &mut sim, Some(&mut *rt)));
         assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(1.0));
-        // A veto stops the take; the activation was still heard.
-        query(rt, &mut sim, "SetModLocalData \"loot.veto\" (GetModLocalData \"loot.pre\")");
-        assert!(!take_allowed(Kind::Body, trunk, false, &mut sim, Some(&mut *rt)));
+        // The unconditional veto must not run on a body either.
+        assert!(take_allowed(Kind::Body, trunk, false, &mut sim, Some(&mut *rt)));
+        assert_ne!(read(rt, &mut sim, "loot.pre"), XVal::Num(1.0));
         assert_eq!(read(rt, &mut sim, "loot.heard"), XVal::Num(2.0));
     }
 
@@ -2086,5 +2143,44 @@ End");
         assert_eq!(per_weight_text(Some(2.0), Some(5)), "2.5");
         assert_eq!(per_weight_text(None, Some(5)), "--");
         assert_eq!(per_weight_text(Some(1.0), None), "--");
+    }
+
+    #[test]
+    fn quick_use_leaves_worn_apparel_on() {
+        use crate::sim::test_world::{item_base, sim};
+        let id = FormId(0x810);
+        let mut base = item_base(id.0);
+        let BaseData::Item(item) = &mut base.data else { unreachable!() };
+        item.kind = fnv_sim::forms::ItemKind::Armor;
+        item.armor_dt = Some(0.0);
+        let mut sim = sim(vec![base], Vec::new());
+        assert_eq!(row_quick_use(id, &mut sim), Some("Equip"));
+        let inv = sim.world.inventory_mut(FormId::PLAYER_REF).unwrap();
+        inv.add(id, 2);
+        assert!(inv.set_equipped(id));
+        assert_eq!(row_quick_use(id, &mut sim), None);
+        assert!(sim.world.inventory_mut(FormId::PLAYER_REF).unwrap().is_equipped(id));
+    }
+
+    #[test]
+    fn quick_use_verb_matches_bquickuse_rules() {
+        use fnv_sim::forms::{Item, ItemKind};
+        let item = |kind: ItemKind, armor_dt: Option<f32>| {
+            let mut it = Item::minimal(kind, None, None);
+            it.armor_dt = armor_dt;
+            it
+        };
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Weapon, None)), Some("Equip"));
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Aid, None)), Some("Use"));
+        let mut book = item(ItemKind::Book, None);
+        assert_eq!(crate::activate::quick_use_verb(&book), None);
+        book.teaches = Some(32);
+        assert_eq!(crate::activate::quick_use_verb(&book), Some("Use"));
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Armor, None)), Some("Equip"));
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Armor, Some(0.0))), Some("Equip"));
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Armor, Some(6.0))), None);
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Ammo, None)), None);
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Misc, None)), None);
+        assert_eq!(crate::activate::quick_use_verb(&item(ItemKind::Key, None)), None);
     }
 }

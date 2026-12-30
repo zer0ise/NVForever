@@ -341,6 +341,20 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Whether the idle's conditions hold for `actor` when those on the functions `granted`
+    /// (condition indices) are taken to hold: asked of an idle for a state the actor is not
+    /// in yet. An idle whose conditions could not be read is let through: here the answer
+    /// keeps the actor from something (`fnv_ai::furniture`, a work spot's clip) [design].
+    pub fn idle_allowed_but_for(&mut self, actor: FormId, idle: FormId, granted: &[u16]) -> bool {
+        let Some(Some(c)) = self.idle_def(idle).map(|d| d.conditions.as_deref()) else { return true };
+        let c = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(idle), c);
+        let mut results = self.eval_conditions(&c, Some(actor), None, &format!("IDLE {idle}"));
+        for (r, c) in results.iter_mut().zip(c.iter()) {
+            r.passed |= granted.contains(&c.function);
+        }
+        results.is_empty() || crate::cond::combine_results(&results)
+    }
+
     /// The animating layer says what special idle `actor` plays now (`None`: none).
     /// An idle told is also the actor's last idle played (IsLastIdlePlayed).
     pub fn set_idle_playing(&mut self, actor: FormId, idle: Option<FormId>) {

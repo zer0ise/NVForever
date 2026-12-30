@@ -49,6 +49,10 @@ smoke command refuses to run.
   fails on one that does not (#7916). The marks from before that rule that no issue covers
   are listed in [known-failing-no-issue.toml](../known-failing-no-issue.toml), which only
   shrinks.
+  Once a month, `python tools/smoke known-failing` lists the marks whose issues are all
+  closed (one `gh api graphql` call; exit code 1 when there are some; `--all` lists every
+  mark with its issues' states). Each such mark either passes now (a run says "now passes",
+  and the mark goes) or needs an open issue in its reason (smoke/sweep.py).
 - "about N" in the prose is N ± 25 % (rounded outwards); "a dozen" is 9–15; counts
   the prose says vary are not checked beyond "at least one".
 - `paths` are globs over the files a branch changed (`**` any depth); `areas` are
@@ -71,6 +75,15 @@ smoke command refuses to run.
   check whose mark can pass by chance (how many passes it takes to drop it).
 - `data_files = ["Mod.esp", …]`: the scenario is skipped unless the Data folder holds these
   files (a mod the repository cannot ship, such as Just Assorted Mods; names without case).
+- `plain_data = true` (game scenarios): the run gets a Data folder without what mods left
+  loose in this machine's (#7901), for checks that count what loose files add to: the HUD's
+  mod tiles, the Mods page's entries. It is a folder of links under the run's output
+  (`data-views/`) with the game's masters and archives and nothing else, Music and Video
+  included; `data_files` adds what the scenario names from Data (a file, a folder, or a
+  plugin with its archives). Nothing is copied, and nothing is written in the game folder.
+  On Windows the links need the output folder on the game's drive (or Developer Mode); if
+  it is not, set `NVF_SMOKE_DATA_VIEWS` to a folder on that drive, outside the game folder.
+  Without either the scenario is a SKIP that says so (tools/smoke/smoke/dataview.py).
 - NVF_SMOKE_DEV_AIDS=1 says the exe was built with the developer aids (`cargo build --release
   -p nvforever --features dev-aids`; engine/nvforever/src/dev_aids.rs): scenarios that set one
   of those aids require it, the one that checks a release build ignores them runs only

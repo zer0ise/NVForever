@@ -182,7 +182,15 @@ conditions are run on.
   starts at once, heard or not, and interrupts the line on the air, whose end script
   then does not run [design]. A call while the station is still saying a conversation's
   line is not taken [design: the NCR quest asks every ten seconds and its first line
-  lasts 12 s]. Afterwards a broadcasting station starts again from RadioHello, a silent
+  lasts 12 s]. Nor is a call on a station whose every transmitter is disabled, and it is
+  not kept for later: none of its lines' result scripts run (#10215) [hypothesis: the
+  station talks "like normal dialogue conversations", a disabled actor starts none
+  (documented: StartConversation), and a disabled station cannot be tuned to (documented:
+  PipBoyRadio); observer check 10215-disabled-station-conversation]. Before, Anchorage's Outcast signal, placed
+  Initially Disabled, talked within a minute of a new TTW game and its last line started
+  Aiding the Outcasts [observed: NVForever's log, #10215]. Not changed: the continuous
+  programme of a disabled station heard from a receiver (§8), and a conversation begun
+  before the station was disabled. Afterwards a broadcasting station starts again from RadioHello, a silent
   one falls silent [documented: "return to generating looping broadcasts as before"].
   A station that stops broadcasting finishes the line it is saying [design: some lines
   stop their own station in their begin script].
@@ -283,6 +291,29 @@ conditions are run on.
   (Tabitha's `CreatureUniqueTabitha` for her Black Mountain lines; the station has no
   voice type), else the station's [observed: `fnvtool voice line`]; a line with neither lasts its
   fitted text length in silence. Length from the Ogg headers (voice.md §5).
+- MP3 length [design, #10087]. After the Ogg and WAV header check, open a
+  `.mp3` (case insensitive) as non-seekable for the length check alone. Use a
+  nonzero duration from the decoder. Count decoded samples if it has none, if
+  the file is too small to last that long (more than one second for each 1,000
+  bytes), or for any other extension. This keeps playback seekable and leaves
+  the path cache and the choice of mono sidecar alone.
+  [documented: [Rodio 0.22.2](https://docs.rs/rodio/0.22.2/src/rodio/decoder/symphonia.rs.html#107-112)
+  uses the time base and frame count. The
+  [builder](https://docs.rs/rodio/0.22.2/src/rodio/decoder/builder.rs.html#192-195)
+  turns seeking on when given a byte length.
+  [Symphonia 0.5.5](https://docs.rs/symphonia-bundle-mp3/0.5.5/src/symphonia_bundle_mp3/demuxer.rs.html#108-156)
+  can read a frame count from Xing, Info or VBRI even without seeking.
+  Without a tag it [estimates from early frame sizes](https://docs.rs/symphonia-bundle-mp3/0.5.5/src/symphonia_bundle_mp3/demuxer.rs.html#560-610)
+  only on a seekable source. A variable bitrate can skew that estimate.
+  Symphonia [subtracts the encoder delay and padding](https://docs.rs/symphonia-bundle-mp3/0.5.5/src/symphonia_bundle_mp3/demuxer.rs.html#120-133)
+  from the tag's count without a check, so a count of 0 can wrap round to an
+  enormous length. The lowest Layer III bitrate in `header.rs` below is 8 kbit/s,
+  or 1,000 bytes a second.]
+  [documented: the silent test frames use the MPEG-1 Layer III rates and sizes in
+  [header.rs](https://docs.rs/symphonia-bundle-mp3/0.5.5/src/symphonia_bundle_mp3/header.rs.html#110-219),
+  the sample and side information lengths in
+  [common.rs](https://docs.rs/symphonia-bundle-mp3/0.5.5/src/symphonia_bundle_mp3/common.rs.html#147-190)
+  and the tag fields in `demuxer.rs` above, `try_read_info_tag_inner` and `try_read_vbri_tag_inner`.]
 - Loudness [design]: the song SOUN's static attenuation (12.33 dB for the RNV songs
   looked at); DJ voice files at full level. By distance: the station's radio template,
   else the receiver's, else 150 / 1800 units (AMLRadio's), as `sfx::distance_gain`
@@ -310,7 +341,7 @@ conditions are run on.
   tuned to <station> playing <file> [from <s> s]`, `radio: <receiver> (<station>)
   switched on|off`, `radio: <receiver> (<station>) is destroyed: silent`,
   `radio: <station> starts a conversation (StartRadioConversation)`, `… ends its
-  conversation[: silent]`, `pipboy radio: …`, and at the end `radio summary: N receivers
+  conversation[: silent]`, `radio: <station> is disabled: StartRadioConversation not taken`, `pipboy radio: …`, and at the end `radio summary: N receivers
   heard, N songs started, N DJ lines, …; receivers switched N times, N on at exit (N
   more start on)` and `pipboy radio summary: …`.
 - Smoke test (CLAUDE.md): the Prospector Saloon with the jukebox switched off at 20 s

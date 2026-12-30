@@ -18,10 +18,13 @@ Spec: #8809, [mcm.md](../../spec-notes/mcm.md) (§7.2)
 - `requirements[]` entries: `type` (`dll`, `file`, `plugin`, `nvse`), `file`/`name`,
   `version`.
 - `submenus.<id>` keys: `listTitle`, `pageTitle`, `columns`, `enable`, `options`.
-- `options.<id>` keys: `title`, `mouse`, `type`, `enable`, `indent`, `suffix`, `scale`
-  (`valueMin`, `valueMax`, `valueIncrement`, `valueDecimal`), `strings`, `vars` (`form`,
-  `auxVar`, `key`, `configINI`, `iniPath`, `global`, `uiTrait`, `numVar`, `default`),
-  `call` (`type`: `udf`/`file`, `value`).
+- `options.<id>` keys: `title`, `mouse`, `type` (including `6` Action / custom toggle,
+  `7` Text, `8` MultiScale, `9` Color inferred by analogy with MCM 1.5 §2.3–§2.4),
+  `enable` (including `2` visible-disabled), `indent`, `suffix`, `scale` (`valueMin`,
+  `valueMax`, `valueIncrement`, `valueDecimal`), `scales` / `scale1`–`scale3`
+  (conjectured multi-channel scale descriptors), `strings`, `vars` (`form`, `auxVar`,
+  `key`, `configINI`, `iniPath`, `global`, `uiTrait`, `numVar`, `default`), `call`
+  (`type`: `udf`/`file`, `value`).
 - Relative-path rules: whether `saveFile`, `iniPath`, and `requirements[].file` allow
   subfolders under their base directory and reject `..`, absolute paths, or drive
   prefixes (NVForever enforces fail-closed confinement under `mod_files::on_disk` as

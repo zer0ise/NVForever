@@ -628,7 +628,7 @@ mod named_tests {
         assert_eq!(found(&[Stmt::Set { target: local(None), expr: read }]).0, vec![3]);
         let arg = Call { on: None, opcode: 0x1039, has_params: true, args: vec![Arg::Var(local(Some(4)))] };
         assert_eq!(found(&[Stmt::Call { call: arg }]).0, vec![4]);
-        let x = XExpr::Assign { op: XAssign::Set, target: Box::new(XExpr::Var { var: local(Some(5)), form: false }), value: Box::new(XExpr::Ref { r: RefIndex(6) }) };
+        let x = XExpr::Assign { op: XAssign::Set, target: Box::new(XExpr::Var { var: local(Some(5)), form: false }), value: Box::new(XExpr::Ref { r: RefIndex(6) }), classic: false };
         assert_eq!(found(&[Stmt::Let { expr: x.clone() }]).0, vec![5, 6]);
         assert_eq!(found(&[Stmt::While { cond: x.clone(), body: Vec::new() }]).0, vec![5, 6]);
         assert_eq!(found(&[Stmt::Eval { expr: x }]).0, vec![5, 6]);

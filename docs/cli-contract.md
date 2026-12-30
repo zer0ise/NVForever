@@ -869,6 +869,7 @@ Their JSON layouts are defined by the code and the spec notes named; `fnvtool <g
 | `actor gestures` | `fnv.actor.gestures/1` | talking and listening gestures picked from the IDLE tree (spec-notes/idles.md §12) |
 | `actor detect` | `fnv.actor.detect/1` | one actor's detection numbers against a target at several distances (design/detection.md §4) |
 | `actor creator` | `fnv.actor.creator/1` | the character creator's races, hairs, eyes, faces, beards, colours and named FaceGen sliders (spec-notes/character-creator.md §7) |
+| `actor facegen-maps` | `fnv.actor.facegen_maps/1` | the computed FaceGen colour offsets against the game's own colour maps per NPC, by number of modes added (spec-notes/actors.md §4.5) |
 | `actor creature-weapons` | `fnv.actor.creature_weapons/1` | every weapon each placed creature base can carry and whether it is drawn (spec-notes/actors.md §10.4) |
 | `actor tri` | `fnv.actor.tri/1` | FaceGen `.tri` morph labels and whether each matches its model's vertices |
 | `combat fx` | `fnv.combat.fx/1` | a weapon's sounds, casing, projectile and explosion sounds, and impacts by material |

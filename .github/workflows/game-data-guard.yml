@@ -50,6 +50,8 @@ jobs:
       # winit/examples/data/icon.png SHA256 4340d72fb8b5d95a10e3b2c02230f1060dff0950a137bd1d830c63dbc020dd45
       # crates/nvf-launcher/skins/: the pictures of the launcher's styles, by the artist Certified Unlucky and
       # used with their permission; no game art went into them (LEGAL.md, "Licence"; CREDITS in each folder).
+      # docs/images/launcher-heading-font-*.png: launcher-only documentation screenshots (#9516), rendered
+      # with SIL OFL 1.1 Noto Serif ExtraBold (not bundled); no game data or art.
       # The contributor's AI-generated Classic frame is project-owned art (see its README).
       - name: Verify Classic dialogue artwork
         run: echo '8c84a4dffd64c6ef85a560a355da5c11d08db9ece1af4f5f1519a428c4561b46  engine/nvf-play/assets/dialogue/classic.png' | sha256sum --check --strict
@@ -180,6 +182,8 @@ jobs:
             ':(exclude)crates/nvf-launcher/skins/riveted/text_box_frame.webp' \
             ':(exclude)crates/nvf-launcher/skins/riveted/top_bar.webp' \
             ':(exclude)crates/nvf-launcher/skins/riveted/warning_plate.webp' \
+            ':(exclude)docs/images/launcher-heading-font-home.png' \
+            ':(exclude)docs/images/launcher-heading-font-editor.png' \
             ':(exclude)engine/vendor/*')
           if [ -n "$found" ]; then
             echo "::error::Images may be screenshots or textures from the game; only the allow-list in game-data-guard.yml is accepted:"

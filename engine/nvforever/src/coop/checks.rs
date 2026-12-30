@@ -43,6 +43,13 @@ pub const MELEE_LUNGE: f32 = 300.0;
 /// raise it [design: generous, the guard's own bound `nvf_coop::world::HIT_DEALT_MAX`
 /// still caps it].
 pub const DAMAGE_BONUS: f32 = 12.0;
+/// How much farther than its record's radius an explosion may reach [design: Splash Damage
+/// and mods' perks like it widen a player's blasts; the guest's perks are not looked up].
+pub const RADIUS_BONUS: f32 = 1.5;
+/// How far an object's place may be from the part of it a blast reached (units) [design: a
+/// blast reaches a thing by its collision, or a cloud by its volume; a bus, a lorry or a
+/// room of gas goes far past its own origin].
+pub const BLAST_TARGET_SIZE: f32 = 1_024.0;
 /// What an unarmed hit may deal at most [design: about a strong character's power
 /// attack with the unarmed perks, times a sneak critical].
 pub const UNARMED_DEALT_MAX: f32 = 400.0;
@@ -89,9 +96,11 @@ pub mod why {
     pub const HIT_DEALT: &str = "hit dealt more than its weapon can";
     pub const HIT_KIND: &str = "hit on a thing that takes no hits";
     pub const HIT_AMMO: &str = "hit with ammo its weapon does not load";
+    pub const HIT_BLAST: &str = "hit out of its blast's radius";
     pub const UNLOCK_TARGET: &str = "unlock of nothing loaded";
     pub const UNLOCK_KIND: &str = "unlock of a thing with no lock";
     pub const UNLOCK_KEY: &str = "unlock of a lock only its key opens";
+    pub const UNLOCK_WRONG_KEY: &str = "unlock with a key that is not the lock's";
     pub const UNLOCK_REACH: &str = "unlock out of reach";
     pub const DOOR_TARGET: &str = "door of nothing loaded";
     pub const DOOR_KIND: &str = "door that is not a door";
@@ -146,6 +155,8 @@ pub struct Thing {
     pub locked: bool,
     /// Its lock opens only with its key (level 255, or broken).
     pub key_only: bool,
+    /// The key its lock takes (0: none).
+    pub key: u32,
     /// A player's dropped item (`RefState::player_drop`).
     pub player_drop: bool,
     /// A loose object the physics moves (a clutter item, a havok-enabled static).
@@ -172,6 +183,24 @@ pub struct Weapon {
     pub crit_mult: f32,
     /// Its Limb Dmg Mult: a limb takes the hit's damage times this.
     pub limb_mult: f32,
+}
+
+/// What the host's game knows of an object a guest's hit names, beyond [`Thing`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Struck {
+    /// It has destruction stages (a car, a barrel, a gas cloud): it takes hits whatever kind
+    /// of record it is.
+    pub destructible: bool,
+    /// The explosion whose blast the hit is, by the host's own record; `None` for a hit that
+    /// is no blast's, or names an explosion this world does not have.
+    pub blast: Option<BlastOf>,
+}
+
+/// An explosion's numbers, as far as a hit's bounds go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlastOf {
+    pub damage: f32,
+    pub radius: f32,
 }
 
 /// The view of the host's world the checks need.
@@ -209,7 +238,12 @@ fn near(g: &Guest, t: &Thing, reach: f32) -> bool {
 /// ammunition, with one the weapon loads (the weapon itself is the one in the guest's
 /// hand, `nvf_coop::world::check_hit`): the host reads the ammunition's effects from its
 /// own records, and never for a pair no game could fire.
-pub fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView) -> Verdict {
+///
+/// A blast can go off away from the player after a weapon switch. For both actors
+/// and objects the host bounds the distance to the target by the area-wide cap,
+/// and the radius and damage by its own explosion record. A gas cloud's
+/// hit is on a thing with destruction stages (`nvf_coop::world::check_hit` has the rest).
+pub fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView, s: &Struck) -> Verdict {
     let t = w.thing(h.target).ok_or(why::HIT_TARGET)?;
     let object = h.location == HitView::OBJECT;
     match (object, t.kind) {
@@ -217,15 +251,54 @@ pub fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView) -> Verdict {
         (true, ThingKind::Actor) => return Err(why::HIT_KIND),
         // A havok-enabled static (a bottle made as one, a crate) takes a shot like any
         // loose thing; the world's own scenery does not.
-        (true, ThingKind::Other) if !t.loose => return Err(why::HIT_KIND),
+        (true, ThingKind::Other) if !t.loose && !s.destructible => return Err(why::HIT_KIND),
         (true, _) => {}
         (false, _) => return Err(why::HIT_KIND),
+    }
+    if h.flags & nvf_coop::net::hit_flag::GAS != 0 && !s.destructible {
+        return Err(why::HIT_KIND);
     }
     if t.space != g.space {
         return Err(why::HIT_SPACE);
     }
-    let weapon = (h.weapon != 0).then(|| w.weapon(h.weapon)).flatten();
-    let reach = match weapon {
+    if h.blast != 0 {
+        if dist(g.feet, t.pos) > hit_reach(w, h) + SLACK {
+            return Err(why::HIT_RANGE);
+        }
+        // Neither a blast this world does not know nor one that does not say where it was.
+        let (Some(b), Some(at)) = (s.blast, h.at) else { return Err(why::HIT_BLAST) };
+        if dist(at.point, t.pos) > blast_reach(&b, object) {
+            return Err(why::HIT_BLAST);
+        }
+        if !object && h.ammo != 0 && w.weapon(h.weapon).is_some() && !w.fires(h.weapon, h.ammo) {
+            return Err(why::HIT_AMMO);
+        }
+        return if h.dealt > hit_most(w, h, s) { Err(why::HIT_DEALT) } else { Ok(()) };
+    }
+    if dist(g.feet, t.pos) > hit_reach(w, h) + SLACK {
+        return Err(why::HIT_RANGE);
+    }
+    if h.dealt > hit_most(w, h, s) {
+        return Err(why::HIT_DEALT);
+    }
+    // (A weapon this world cannot resolve gives a hit no effects either way.)
+    if h.ammo != 0 && weapon_of(w, h).is_some() && !w.fires(h.weapon, h.ammo) {
+        return Err(why::HIT_AMMO);
+    }
+    Ok(())
+}
+
+/// The weapon hit `h` names, when this world can resolve it.
+fn weapon_of(w: &dyn HostWorld, h: &HitView) -> Option<Weapon> {
+    (h.weapon != 0).then(|| w.weapon(h.weapon)).flatten()
+}
+
+/// How far from the guest the target of hit `h` may stand, before [`SLACK`] (units).
+fn hit_reach(w: &dyn HostWorld, h: &HitView) -> f32 {
+    if h.blast != 0 {
+        return HIT_RANGE_MAX;
+    }
+    match weapon_of(w, h) {
         Some(wp) if wp.melee => MELEE_REACH * wp.reach.max(1.0) + MELEE_LUNGE,
         // A gun fires out to its projectile's range, not its Max Range (the engine's own
         // NPC gun code does the same); with neither in the data, the area-wide cap [design].
@@ -236,23 +309,57 @@ pub fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView) -> Verdict {
         // No weapon, or one the load order has but this world cannot resolve: the
         // unarmed reach [design].
         None => MELEE_REACH + MELEE_LUNGE,
-    };
-    if dist(g.feet, t.pos) > reach + SLACK {
-        return Err(why::HIT_RANGE);
     }
-    let most = match weapon {
+}
+
+/// How far from its target a hit of blast `b` may say the blast was (units); `object`: the
+/// target is not an actor.
+fn blast_reach(b: &BlastOf, object: bool) -> f32 {
+    b.radius.max(0.0) * RADIUS_BONUS + if object { BLAST_TARGET_SIZE } else { HIT_POINT_REACH }
+}
+
+/// The most hit `h` may deal: a blast's by its explosion's damage (0 for one this world does
+/// not have), any other's by its weapon's.
+fn hit_most(w: &dyn HostWorld, h: &HitView, s: &Struck) -> f32 {
+    if h.blast != 0 {
+        return s.blast.map_or(0.0, |b| b.damage.max(0.0)) * DAMAGE_BONUS;
+    }
+    match weapon_of(w, h) {
         Some(wp) => (wp.damage.max(1.0) * wp.projectiles.max(1.0) * wp.crit_mult.max(1.0) * DAMAGE_BONUS).max(UNARMED_DEALT_MAX),
         // Unarmed, or a weapon with no numbers here: the unarmed bound.
         None => UNARMED_DEALT_MAX,
-    };
-    if h.dealt > most {
-        return Err(why::HIT_DEALT);
     }
-    // (A weapon this world cannot resolve gives a hit no effects either way.)
-    if h.ammo != 0 && weapon.is_some() && !w.fires(h.weapon, h.ammo) {
-        return Err(why::HIT_AMMO);
+}
+
+/// The numbers behind a refused hit, for its log line (#10437: the reason alone did not say
+/// whether the target stands elsewhere here, or the limit is too tight): how far the target
+/// is from the guest and how far it may be, how far from the target the guest's game says it
+/// struck (a blast's: how far its centre may be), the damage's limit, and both spaces when
+/// they differ. `guest`: None when the host cannot tell where the guest is.
+pub fn hit_numbers(w: &dyn HostWorld, guest: Option<&Guest>, h: &HitView, s: &Struck) -> String {
+    let mut out = Vec::new();
+    match (guest, w.thing(h.target)) {
+        (None, _) => out.push("the guest is loading or not heard from".to_string()),
+        (_, None) => out.push("the target is not in the host's world, or is disabled".to_string()),
+        (Some(g), Some(t)) if g.space != t.space => out.push(format!("the guest is in {:08X}, the target in {:08X}", g.space, t.space)),
+        (Some(g), Some(t)) => {
+            out.push(format!("the target is {:.0} units from the guest here, at most {:.0}", dist(g.feet, t.pos), hit_reach(w, h) + SLACK));
+            if let Some(at) = h.at {
+                let most = s.blast.map_or(String::new(), |b| format!(", at most {:.0},", blast_reach(&b, h.location == HitView::OBJECT)));
+                out.push(format!("it struck {:.0} units from the target's place here{most} and {:.0} from the guest", dist(at.point, t.pos), dist(at.point, g.feet)));
+            }
+        }
     }
-    Ok(())
+    if h.blast != 0 {
+        let known = match (s.blast, h.at) {
+            (None, _) => " (not an explosion this world has)",
+            (_, None) => " (without its place)",
+            _ => "",
+        };
+        out.push(format!("blast {:08X}{known}", h.blast));
+    }
+    out.push(format!("damage at most {:.1}", hit_most(w, h, s)));
+    out.join("; ")
 }
 
 /// Where a guest's hit says it struck, when that is within [`HIT_POINT_REACH`] of its
@@ -298,10 +405,32 @@ pub fn unlock(w: &dyn HostWorld, g: &Guest, reference: u32, terminal: bool) -> V
     Ok(())
 }
 
-/// A guest's door (`Msg::Door`): a loaded door, not locked, within reach to activate.
+/// A guest's unlock with a key (`Msg::KeyUnlock`, #10433): as [`unlock`], for a door or a
+/// container, and one only its key opens too, when `key` is the key this lock takes in the
+/// host's world. That the guest carries it is its own game's word: only that game knows what
+/// its player carries, and it sends this only for a key it found there [design].
+pub fn key_unlock(w: &dyn HostWorld, g: &Guest, reference: u32, key: u32) -> Verdict {
+    let t = w.thing(reference).ok_or(why::UNLOCK_TARGET)?;
+    if !matches!(t.kind, ThingKind::Door | ThingKind::Container) {
+        return Err(why::UNLOCK_KIND);
+    }
+    if !t.locked {
+        return Ok(());
+    }
+    if key == 0 || t.key != key {
+        return Err(why::UNLOCK_WRONG_KEY);
+    }
+    if !near(g, &t, ACTIVATE_REACH) {
+        return Err(why::UNLOCK_REACH);
+    }
+    Ok(())
+}
+
+/// A guest's door (`Msg::Door`): a loaded door, or a container (its lid: a safe, a first aid
+/// box, a refrigerator, #10432), not locked, within reach to activate.
 pub fn door(w: &dyn HostWorld, g: &Guest, reference: u32) -> Verdict {
     let t = w.thing(reference).ok_or(why::DOOR_TARGET)?;
-    if t.kind != ThingKind::Door {
+    if !matches!(t.kind, ThingKind::Door | ThingKind::Container) {
         return Err(why::DOOR_KIND);
     }
     if t.locked {
@@ -560,6 +689,7 @@ impl HostWorld for SimWorld<'_> {
             pos,
             locked: lock.as_ref().is_some_and(|l| l.locked),
             key_only: lock.as_ref().is_some_and(|l| l.locked && l.level == u8::MAX),
+            key: lock.as_ref().and_then(|l| l.key).map_or(0, |k| k.0),
             player_drop,
             loose: self.phys.is_some_and(|p| p.placed_dynamic.contains_key(&reference) || p.created.get(&reference).is_some_and(|c| c.dynamic)),
         })
@@ -583,6 +713,11 @@ impl HostWorld for SimWorld<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hit on nothing with destruction stages.
+    fn hit(w: &dyn HostWorld, g: &Guest, h: &HitView) -> Verdict {
+        super::hit(w, g, h, &Struck::default())
+    }
 
     /// A world of a few things and weapons, for the checks.
     #[derive(Default)]
@@ -621,7 +756,7 @@ mod tests {
     const CELL: u32 = 0x212;
 
     fn thing(kind: ThingKind, pos: [f32; 3]) -> Thing {
-        Thing { kind, space: SPACE, pos, locked: false, key_only: false, player_drop: false, loose: false }
+        Thing { kind, space: SPACE, pos, locked: false, key_only: false, key: 0, player_drop: false, loose: false }
     }
 
     fn world() -> Fake {
@@ -714,6 +849,56 @@ mod tests {
     }
 
     #[test]
+    fn an_actor_hit_must_be_within_the_blast_it_claims() {
+        let w = world();
+        let s = Struck { blast: Some(BlastOf { damage: 2.0, radius: 40.0 }), ..Struck::default() };
+        let at = |x| Some(nvf_coop::net::HitAt { point: [x, 0.0, 0.0], dir: [1.0, 0.0, 0.0] });
+        let h = HitView { blast: 7, at: at(990.0), ..shot(NPC, PISTOL, 2.0) };
+        let check = |h| super::hit(&w, &guest(), &h, &s);
+        assert_eq!(check(h), Ok(()));
+        assert_eq!(hit(&w, &guest(), &h), Err(why::HIT_BLAST));
+        assert_eq!(check(HitView { at: None, ..h }), Err(why::HIT_BLAST));
+        assert_eq!(check(HitView { at: at(0.0), ..h }), Err(why::HIT_BLAST));
+        assert_eq!(check(HitView { dealt: 2.0 * DAMAGE_BONUS + 1.0, ..h }), Err(why::HIT_DEALT));
+        assert_eq!(check(HitView { ammo: CELL, ..h }), Err(why::HIT_AMMO));
+    }
+
+    /// #5574: a car is a static the physics may not move, and a blast reaches it from
+    /// farther than its weapon does and with more than its weapon deals.
+    #[test]
+    fn a_blast_on_a_car_is_bounded_by_its_explosion_not_its_weapon() {
+        const NUKE: u32 = 0x0001_540D;
+        const CAR: u32 = 0x301;
+        let mut w = world();
+        w.things.insert(CAR, thing(ThingKind::Other, [5000.0, 0.0, 0.0]));
+        let car = Struck { destructible: true, blast: Some(BlastOf { damage: 300.0, radius: 1_200.0 }) };
+        let from = |x: f32| Some(nvf_coop::net::HitAt { point: [x, 0.0, 0.0], dir: [0.0, 0.0, 1.0] });
+        let blast = |dealt: f32| HitView { location: HitView::OBJECT, blast: NUKE, at: from(4_000.0), ..shot(CAR, KNIFE, dealt) };
+        assert_eq!(super::hit(&w, &guest(), &blast(300.0), &car), Ok(()));
+        assert_eq!(super::hit(&w, &guest(), &blast(300.0 * DAMAGE_BONUS + 1.0), &car), Err(why::HIT_DEALT));
+        assert_eq!(super::hit(&w, &guest(), &blast(1.0), &Struck { blast: None, ..car }), Err(why::HIT_BLAST), "an explosion this world does not have");
+        // Only what its explosion reaches, from where it went off.
+        let reach = 1_200.0 * RADIUS_BONUS + BLAST_TARGET_SIZE;
+        assert_eq!(super::hit(&w, &guest(), &HitView { at: from(5_000.0 - reach + 1.0), ..blast(1.0) }, &car), Ok(()));
+        assert_eq!(super::hit(&w, &guest(), &HitView { at: from(5_000.0 - reach - 1.0), ..blast(1.0) }, &car), Err(why::HIT_BLAST));
+        assert_eq!(super::hit(&w, &guest(), &HitView { at: None, ..blast(1.0) }, &car), Err(why::HIT_BLAST), "it says where");
+        assert_eq!(super::hit(&w, &guest(), &blast(300.0), &Struck { destructible: false, ..car }), Err(why::HIT_KIND), "scenery takes none");
+        // Without the blast the weapon's own reach stands.
+        assert_eq!(super::hit(&w, &guest(), &HitView { blast: 0, ..blast(5.0) }, &car), Err(why::HIT_RANGE));
+        w.things.insert(CAR, thing(ThingKind::Other, [HIT_RANGE_MAX + 2.0 * SLACK, 0.0, 0.0]));
+        assert_eq!(super::hit(&w, &guest(), &blast(300.0), &car), Err(why::HIT_RANGE));
+        w.things.insert(CAR, Thing { space: SPACE + 1, ..thing(ThingKind::Other, [50.0, 0.0, 0.0]) });
+        assert_eq!(super::hit(&w, &guest(), &blast(300.0), &car), Err(why::HIT_SPACE));
+        // Gas is a thing with destruction stages; a door is none.
+        let gas = HitView { flags: nvf_coop::net::hit_flag::GAS, dealt: 0.0, location: HitView::OBJECT, ..shot(DOOR, PISTOL, 0.0) };
+        assert_eq!(super::hit(&w, &guest(), &gas, &Struck::default()), Err(why::HIT_KIND));
+        assert_eq!(super::hit(&w, &guest(), &gas, &Struck { destructible: true, blast: None }), Ok(()));
+        // A gun on a car in its reach.
+        w.things.insert(CAR, thing(ThingKind::Other, [500.0, 0.0, 0.0]));
+        assert_eq!(super::hit(&w, &guest(), &HitView { location: HitView::OBJECT, ..shot(CAR, PISTOL, 30.0) }, &Struck { destructible: true, blast: None }), Ok(()));
+    }
+
+    #[test]
     fn a_shot_on_a_loose_havok_static_is_taken_but_not_on_scenery() {
         let mut w = world();
         // A bottle made as a havok-enabled static: the physics moves it (`loose`).
@@ -796,6 +981,43 @@ mod tests {
         assert_eq!(hit(&w, &guest(), &shot(NPC, 0, UNARMED_DEALT_MAX + 1.0)), Err(why::HIT_DEALT));
     }
 
+    /// #10437: the refusal's line carries the numbers that tell a target standing elsewhere
+    /// here from a limit that is too tight.
+    #[test]
+    fn a_refused_hits_numbers_say_where_and_how_much() {
+        let w = world();
+        let at = Some(nvf_coop::net::HitAt { point: [120.0, 0.0, 0.0], dir: [1.0, 0.0, 0.0] });
+        let struck = HitView { at, ..shot(NPC, KNIFE, 10.0) };
+        let numbers = |g: Option<&Guest>, h: &HitView| hit_numbers(&w, g, h, &Struck::default());
+        assert_eq!(hit(&w, &guest(), &struck), Err(why::HIT_RANGE));
+        let line = numbers(Some(&guest()), &struck);
+        assert!(line.contains("1000 units from the guest here, at most 696"), "{line}");
+        assert!(line.contains("struck 880 units from the target's place here and 120 from the guest"), "{line}");
+        assert!(line.contains("damage at most 400.0"), "{line}");
+        let away = numbers(Some(&Guest { space: 0x1234, ..guest() }), &struck);
+        assert!(away.contains("the guest is in 00001234, the target in 000DA726"), "{away}");
+        assert!(numbers(Some(&guest()), &shot(0x999, KNIFE, 1.0)).contains("not in the host's world"));
+        assert!(numbers(None, &struck).contains("loading"));
+    }
+
+    /// A refused blast's numbers are its own rule's: its explosion's radius and damage by the
+    /// host's record, not its weapon's.
+    #[test]
+    fn a_refused_blasts_numbers_are_its_explosions() {
+        const BOOM: u32 = 0x220;
+        let w = world();
+        let s = Struck { blast: Some(BlastOf { damage: 2.0, radius: 40.0 }), ..Struck::default() };
+        let boom = HitView { blast: BOOM, at: Some(nvf_coop::net::HitAt { point: [0.0; 3], dir: [1.0, 0.0, 0.0] }), ..shot(NPC, PISTOL, 1.0) };
+        assert_eq!(super::hit(&w, &guest(), &boom, &s), Err(why::HIT_BLAST));
+        let line = hit_numbers(&w, Some(&guest()), &boom, &s);
+        assert!(line.contains(&format!("at most {:.0};", HIT_RANGE_MAX + SLACK)), "{line}");
+        assert!(line.contains(&format!("struck 1000 units from the target's place here, at most {:.0}, and 0 from the guest", 40.0 * RADIUS_BONUS + HIT_POINT_REACH)), "{line}");
+        assert!(line.contains(&format!("damage at most {:.1}", 2.0 * DAMAGE_BONUS)), "{line}");
+        let unknown = hit_numbers(&w, Some(&guest()), &boom, &Struck::default());
+        assert!(unknown.contains("00000220 (not an explosion this world has)"), "{unknown}");
+        assert!(hit_numbers(&w, Some(&guest()), &HitView { at: None, ..boom }, &s).contains("(without its place)"));
+    }
+
     #[test]
     fn limb_damage_is_bounded_by_the_weapons_limb_multiplier() {
         let w = world();
@@ -840,12 +1062,49 @@ mod tests {
         assert_eq!(unlock(&w, &guest(), SAFE, false), Err(why::UNLOCK_KEY));
     }
 
+    /// #10433: a guest's key opens the lock it fits, one only its key opens too; another key,
+    /// or none, does not, nor does a plain unlock.
+    #[test]
+    fn a_guests_key_opens_the_lock_it_fits() {
+        const KEY: u32 = 0x230;
+        let mut w = world();
+        for key_only in [false, true] {
+            w.things.insert(DOOR, Thing { locked: true, key_only, key: KEY, ..thing(ThingKind::Door, [100.0, 0.0, 0.0]) });
+            assert_eq!(key_unlock(&w, &guest(), DOOR, KEY), Ok(()));
+            assert_eq!(key_unlock(&w, &guest(), DOOR, KEY + 1), Err(why::UNLOCK_WRONG_KEY));
+            assert_eq!(key_unlock(&w, &guest(), DOOR, 0), Err(why::UNLOCK_WRONG_KEY));
+            let far = Guest { feet: [2000.0, 0.0, 0.0], ..guest() };
+            assert_eq!(key_unlock(&w, &far, DOOR, KEY), Err(why::UNLOCK_REACH));
+        }
+        assert_eq!(unlock(&w, &guest(), DOOR, false), Err(why::UNLOCK_KEY));
+        assert_eq!(door(&w, &guest(), DOOR), Err(why::DOOR_LOCKED));
+        // A lock with no key takes none, not even 0; a bed has no lock.
+        assert_eq!(key_unlock(&w, &guest(), SAFE, 0), Err(why::UNLOCK_WRONG_KEY));
+        assert_eq!(key_unlock(&w, &guest(), BED, KEY), Err(why::UNLOCK_KIND));
+        assert_eq!(key_unlock(&w, &guest(), 0x999, KEY), Err(why::UNLOCK_TARGET));
+        // Unlocked already: nothing wrong.
+        w.things.insert(DOOR, Thing { key: KEY, ..thing(ThingKind::Door, [100.0, 0.0, 0.0]) });
+        assert_eq!(key_unlock(&w, &guest(), DOOR, KEY), Ok(()));
+    }
+
+    /// #10432: a container's lid passes as a door does, and a locked container's does not.
+    #[test]
+    fn a_container_lid_passes_as_a_door_does() {
+        const FRIDGE: u32 = 0x108;
+        let mut w = world();
+        w.things.insert(FRIDGE, thing(ThingKind::Container, [100.0, 0.0, 0.0]));
+        assert_eq!(door(&w, &guest(), FRIDGE), Ok(()));
+        assert_eq!(door(&w, &guest(), SAFE), Err(why::DOOR_LOCKED));
+        let far = Guest { feet: [2000.0, 0.0, 0.0], ..guest() };
+        assert_eq!(door(&w, &far, FRIDGE), Err(why::DOOR_REACH));
+    }
+
     #[test]
     fn a_door_in_reach_passes_and_others_are_refused() {
         let mut w = world();
         assert_eq!(door(&w, &guest(), DOOR), Ok(()));
         assert_eq!(door(&w, &guest(), 0x999), Err(why::DOOR_TARGET));
-        assert_eq!(door(&w, &guest(), SAFE), Err(why::DOOR_KIND));
+        assert_eq!(door(&w, &guest(), BED), Err(why::DOOR_KIND));
         let far = Guest { feet: [2000.0, 0.0, 0.0], ..guest() };
         assert_eq!(door(&w, &far, DOOR), Err(why::DOOR_REACH));
         w.things.insert(DOOR, Thing { locked: true, ..thing(ThingKind::Door, [100.0, 0.0, 0.0]) });

@@ -321,7 +321,9 @@ the eligibility flag.
 This is separate from `ToggleHardcoreTracking` and `GetHardcoreTracking`, whose
 existing needs-tracking switch is unchanged. `GetHardcoreTracking` reads 0 while the game
 is not Hardcore [observed: extender lab gaps7 `hctracking` 0 where gaps5 `save.hardcore`
-(IsHardcore) reads 0, #2130], and 1 in Hardcore until `ToggleHardcoreTracking 0`.
+(IsHardcore) reads 0, #2130], and 1 only in Hardcore while `ToggleHardcoreTracking 0`
+has paused tracking [observed: 2026-11-25 `w6d7p2_25b_hardcore_tracking_toggle` and
+2026-12-29 `w4_toggle_hc_polarity`].
 
 [hypothesis] Receiver quirks, exact native return values and native command/condition
 encoding remain capture work. Source compiler support is exercised independently
@@ -506,3 +508,11 @@ the screen size of a tile it had just injected and returned silently, showed it;
 `an_injected_tile_reads_what_it_copies_at_once` reproduces the shape) [design]. That the original
 answers from an up-to-date tree [hypothesis: a minigame mod written for it reads its injected
 tile at once and works there; nothing in this repo observes the original answering a read in the frame a trait was set except menu-xml.md §10.1's word-width case, which is a measured text trait and does not decide this]. Only GetUIFloat, GetUIFloatAlt, GetUIFloatInherited and GetUIString work the tree out first; GetMCMFloat and the tile readers of ui_more still answer from the last frame.
+
+## Wave 2 Top-20 Real-Mod Review Live Observation (`CompareNames`, 2026-12-29)
+
+- **`CompareNames` sign convention, calling-ref default, case-insensitivity, and null/unnamed returns** [observed 2026-12-29, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN 57.30` + `JohnnyGuitar 528` + `ShowOffNVSE 184`, 10 official base masters, isolated staging in `GSDocMitchellHouse` (`0x00103DF9`), catalog `tools/capture/nvse/catalogs/review_grad_top20_wave2_20261229.json`; no DLL or source consulted]: confirmed `args[1]` vs `args[0]` ordering (`eq=0`, `cs=1`, `sc=-1`), calling-ref default (`refS=-1`), and case-insensitivity (`case=0`); however, `CompareNames rCaps 0` returned `-2`, and `CompareNames 0 rCaps` and `CompareNames rMark rCaps` (unnamed `0x00000034`) returned `0` (discrepancy previously observed in NVForever's `nvse_misc.rs` which mapped missing/unnamed to `""` and returned `+/-1`, resolved below) (`PROBE|w2_16_comparenames|eq=0|cs=1,sc=-1|refS=-1|case=0|z1=0,z2=-2,unn=0`).
+
+## Live Observation: `CompareNames` null and unnamed controls (2026-12-29)
+
+- **`CompareNames` sign convention, null `0`, and unnamed forms** [observed 2026-12-29, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN 57.30`, 10 official base masters, isolated interior staging cell, catalog `tools/capture/nvse/catalogs/fix_compare_names_null_and_unnamed_20261229.json`; no DLL or source consulted]: compares `firstForm` (`args[1]` or calling reference when omitted) against `secondForm` (`args[0]`) (`cs=1,sc=-1,rs=-1`); returns `0` whenever `secondForm` (`args[0]`) is null `0` (`z(00=0,1=0)`, `ref(z=0)`), returns `-2` when `secondForm` is non-null and `firstForm` is null `0` (`z(...,2=-2)`), and returns `0` when either form is unnamed (`u(1=0,2=0,uu=0)`, `ref(...,u=0,ur=0)`): `PROBE|fix_cmp_01_comparenames|cs=1,sc=-1,rs=-1|z(00=0,1=0,2=-2)|u(1=0,2=0,uu=0)|ref(z=0,u=0,ur=0)`. NVForever (`crates/fnv-extender/src/nvse_misc.rs`) implements this exact null/unnamed guard and resolves cloned base names via `unclone`; case-only renaming and `SetRefName` reference-name vs base-name precedence remain unverified `[hypothesis]`.

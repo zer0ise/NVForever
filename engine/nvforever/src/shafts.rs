@@ -137,7 +137,7 @@ fn follow_sun(
     submerged: Option<Res<crate::underwater::CameraSubmerged>>,
     presets: Option<Res<crate::tone_presets::TonePresets>>,
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
-    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    photo: Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
     mut held_sun: Local<Option<(Vec3, f32)>>,
     mut cams: Query<(&GlobalTransform, &Projection, &mut LightShafts), With<FlyCam>>,
 ) {

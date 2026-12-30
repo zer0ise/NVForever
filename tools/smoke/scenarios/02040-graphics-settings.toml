@@ -4,7 +4,7 @@ source = "docs/design/graphics-enhanced.md §3.6, §3.9, §3.10: the settings pa
 areas = ["renderer", "graphics", "settings"]
 paths = [
   "engine/nvf-shader-types/src/lib.rs",
-  "engine/nvforever/src/graphics.rs", "engine/nvforever/src/frame_pace.rs", "engine/nvforever/src/settings.rs",
+  "engine/nvforever/src/graphics.rs", "engine/nvforever/src/frame_pace.rs", "engine/nvf-platform/src/settings.rs", "engine/nvforever/src/platform_rows.rs",
   "engine/nvforever/src/taa*", "engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs",
   "engine/nvf-play/src/settings_layout.rs", "engine/vendor/naga/**",
 ]

@@ -182,10 +182,7 @@ pub(crate) fn menu_key(
     mut inventory: MessageWriter<OpenInventory>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     sim: Option<Res<crate::sim::SimState>>,
-    (phase3f, phase3g): (
-        Option<Res<crate::codemod_p3f::Phase3fBridge>>,
-        Option<Res<crate::codemod_p3g::Phase3gBridge>>,
-    ),
+    modals: Option<Res<crate::codemod_hooks::CodemodModalHooks>>,
     locks: crate::seamless::fade::LockSources,
 ) {
     // The player's Night Vision Toggle tweak: with a night-vision scope up, the light's
@@ -199,8 +196,7 @@ pub(crate) fn menu_key(
         None => light.toggle(),
     };
     let playing = *state.get() == PlayState::Playing
-        && !phase3f.is_some_and(|b| b.has_modal_open())
-        && !phase3g.is_some_and(|b| b.is_devtools_open());
+        && !modals.is_some_and(|b| b.any_open());
     // The night-vision switch is the scope's, not the Pip-Boy light's: the lock leaves it alone.
     let may = nv.is_some() || key_may_switch(light.on, script_holds_pipboy(&locks));
     let light_on_hold = may && !input.bindings.split_moved(Control::ToggleLight);

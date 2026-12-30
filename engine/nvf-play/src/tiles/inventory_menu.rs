@@ -1570,6 +1570,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
     let held = mobile.held || aid_press || devices.mouse.pressed(MouseButton::Left);
     let mut input = fnv_ui::input::Input {
         at,
+        held,
         press: mobile.press() || aid_press || devices.mouse.just_pressed(MouseButton::Left),
         shift: devices.keys.pressed(KeyCode::ShiftLeft) || devices.keys.pressed(KeyCode::ShiftRight),
         ..Default::default()

@@ -182,6 +182,10 @@
 //!   change places, counted under the current place's root and the staged one's (seamless
 //!   doors, #5771), and one for each at the exit. It only measures.
 //!
+//! - `NVF_PLAY_TEST_BODY_SHAPES=1` (nvforever's `body_shapes.rs`): a line whenever a shape of
+//!   the player's body, seen from outside, was left out of the main camera's picture and is
+//!   back, and the counts at the exit (#9547). It only measures.
+//!
 //! With any `NVF_PLAY_TEST_*` variable set the run is unattended ([`Unattended`]): the
 //! cursor is not grabbed, so the desktop's mouse neither leaves the user nor turns the
 //! view (as with `--auto-walk`). Not the aids that only measure ([`MEASURING_AIDS`]:
@@ -189,7 +193,8 @@
 //! `NVF_PLAY_TEST_PROFILE_HITCH_MS`, `NVF_PLAY_TEST_PROFILE_HITCH_SPANS`,
 //! `NVF_PLAY_TEST_PROFILE_SOLVER_SPANS`, `NVF_PLAY_TEST_TILE_COUNTS`, `NVF_PLAY_TEST_HITVOL_SCAN`,
 //! `NVF_PLAY_TEST_HITVOL_COMPARE`, `NVF_PLAY_TEST_MOD_LOG`, `NVF_PLAY_TEST_GAME_DIGEST`,
-//! `NVF_PLAY_TEST_POSE_WATCH`, `NVF_PLAY_TEST_BODY_WATCH`, and `NVF_PLAY_TEST_MUTE`, which
+//! `NVF_PLAY_TEST_POSE_WATCH`, `NVF_PLAY_TEST_BODY_WATCH`, `NVF_PLAY_TEST_BODY_SHAPES`, and
+//! `NVF_PLAY_TEST_MUTE`, which
 //! only silences the output device, `crate::audio_out`): with them alone the run is played by
 //! hand as usual and only logs its frame times, and a load's new run keeps them
 //! (nvforever handoff.rs) [owner 2026-10-27: hitch logging for a session played from MO2].
@@ -577,7 +582,7 @@ fn take_due<T: Clone>(due: &mut Vec<(f32, T)>, now: f32) -> Vec<T> {
 /// for anyone also sets `NVF_PLAY_TEST_UNATTENDED`, which does nothing but drive the run:
 /// `drives_run` looks at the name alone, so any value counts, and a load's new run drops it
 /// like any driving aid (`profile-slow-frames`).
-pub const MEASURING_AIDS: [&str; 14] = [
+pub const MEASURING_AIDS: [&str; 15] = [
     "NVF_PLAY_TEST_SAMPLE",
     "NVF_PLAY_TEST_PROFILE",
     "NVF_PLAY_TEST_PROFILE_COUNTS",
@@ -596,6 +601,8 @@ pub const MEASURING_AIDS: [&str; 14] = [
     "NVF_PLAY_TEST_POSE_WATCH",
     // Logs where watched actors' bodies hang (nvforever body_watch.rs, seamless doors, #5771).
     "NVF_PLAY_TEST_BODY_WATCH",
+    // Logs shapes of the player's body left out of a frame (nvforever body_shapes.rs, #9547).
+    "NVF_PLAY_TEST_BODY_SHAPES",
     // Gives the output device silence, the smoke runner's default for every game it starts
     // (`crate::audio_out`): a run it is the only aid of is attended as before, and a load's
     // new run stays muted.
@@ -1424,7 +1431,7 @@ fn goto_and_look(
     mut player: ResMut<Player>,
     (locks, crossing, idle_hold): (Res<crate::control::ControlLocks>, Option<Res<crate::seamless::fade::Held>>, Option<Res<crate::control::IdleHold>>),
     mut stats: ResMut<crate::control::LockStats>,
-    (driven, kill_cam): (Option<Res<crate::player::ViewDriven>>, Option<Res<crate::kill_cam::KillCam>>),
+    (driven, kill_cam): (Option<Res<crate::player::ViewDriven>>, Option<Res<crate::camera_hooks::KillCamState>>),
     (state, zoom): (Res<State<crate::PlayState>>, Option<Res<crate::dialogue_zoom::DialogueZoom>>),
     mut turned: Option<ResMut<crate::player::LookTurn>>,
 ) {
@@ -1473,7 +1480,7 @@ fn goto_and_look(
             info!("test aid: look heading {:.1} pitch {:.1} ignored: an animation drives the view", h.to_degrees(), p.to_degrees());
             continue;
         }
-        // As the mouse, held while a kill camera plays (`crate::kill_cam`).
+        // As the mouse, held while a kill camera plays (`nvf_play_photo::kill_cam`).
         if kill_cam.as_deref().is_some_and(|k| k.active()) {
             info!("test aid: look heading {:.1} pitch {:.1} ignored: the kill camera has the view", h.to_degrees(), p.to_degrees());
             continue;

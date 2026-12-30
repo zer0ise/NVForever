@@ -617,6 +617,9 @@ pub struct DistantWater {
     /// land, `[x0, y0, x1, y1]` in game units ([`DistantWater::wet_area`]).
     wet: HashMap<(i32, i32), [f32; 4]>,
     planes: HashMap<(i32, i32), Entity>,
+    /// [design, #10848] Monotonic revision bumped whenever `planes` changes or `clear` runs,
+    /// so reflection cell-visibility caches know when to rebuild.
+    planes_rev: u64,
     /// The worldspace's cells that can have distant water ([`water_candidates`]), found
     /// once per worldspace (its FormID).
     candidates: Option<(u32, BTreeSet<(i32, i32)>)>,
@@ -708,8 +711,16 @@ impl DistantWater {
         self.planes.keys().copied()
     }
 
+    /// Monotonic revision bumped whenever distant water planes change or the cache clears.
+    pub fn planes_rev(&self) -> u64 {
+        self.planes_rev
+    }
+
     /// Forget every surface and remove every plane (the worldspace changed).
     pub fn clear(&mut self, commands: &mut Commands) {
+        if !self.planes.is_empty() || !self.surfaces.is_empty() {
+            self.planes_rev = self.planes_rev.wrapping_add(1);
+        }
         // `try_despawn`: a plane is a child of the `WorldRoot`, which may be gone first.
         for (_, e) in self.planes.drain() {
             commands.entity(e).try_despawn();
@@ -911,6 +922,7 @@ fn spawn_distant_plane(
         .id();
     commands.entity(root).add_child(e);
     dw.planes.insert(c, e);
+    dw.planes_rev = dw.planes_rev.wrapping_add(1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -945,6 +957,7 @@ pub fn distant_water(
         let gone: Vec<(i32, i32)> = dw.planes.keys().filter(|c| !want.contains(c)).copied().collect();
         for c in gone {
             if let Some(e) = dw.planes.remove(&c) {
+                dw.planes_rev = dw.planes_rev.wrapping_add(1);
                 commands.entity(e).try_despawn();
             }
         }
@@ -992,6 +1005,7 @@ pub fn distant_water(
         for &c in &want {
             if streamer.loaded.contains_key(&c) {
                 if let Some(e) = dw.planes.remove(&c) {
+                    dw.planes_rev = dw.planes_rev.wrapping_add(1);
                     commands.entity(e).try_despawn();
                 }
                 continue;

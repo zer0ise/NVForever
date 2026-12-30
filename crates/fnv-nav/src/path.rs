@@ -12,6 +12,34 @@ use serde::Serialize;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
+/// A fast integer hasher for the searches' per-triangle maps (a long search touches tens of
+/// thousands of triangles, each several times; the keys are our own indices) [design; as
+/// fnv-ui's `IndexHasher`].
+#[derive(Default)]
+struct TriHasher(u64);
+
+impl std::hash::Hasher for TriHasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0 ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type TriMap<V> = HashMap<u32, V, std::hash::BuildHasherDefault<TriHasher>>;
+type TriSet = HashSet<u32, std::hash::BuildHasherDefault<TriHasher>>;
+
 /// Path searches ([`NavGraph::find_path`]) since the start and their time, for attributing
 /// their cost (diagnostics and a player report's long frames, #3043: never read by the
 /// searches; a reader takes differences between two reads).
@@ -1094,8 +1122,8 @@ impl NavGraph {
 
     /// [`NavGraph::cannot_reach_from_behind`]'s search: every triangle `goal` can be reached
     /// from, or `None` when `start` is among them or they are more than `cap`.
-    fn behind(&self, start: Option<u32>, goal: u32, p: &PathParams, doors: bool, door_endpoints: &[u32], cap: usize) -> Option<HashSet<u32>> {
-        let mut seen: HashSet<u32> = HashSet::with_capacity(cap.min(4_096));
+    fn behind(&self, start: Option<u32>, goal: u32, p: &PathParams, doors: bool, door_endpoints: &[u32], cap: usize) -> Option<TriSet> {
+        let mut seen = TriSet::with_capacity_and_hasher(cap.min(4_096), Default::default());
         let mut queue: Vec<u32> = Vec::with_capacity(cap.min(4_096));
         seen.insert(goal);
         queue.push(goal);
@@ -1108,7 +1136,7 @@ impl NavGraph {
             }
             // Already-seen triangles are skipped before any edge work: most neighbours of
             // a triangle are seen, and `back_step` is the expensive part.
-            let push = |u: u32, seen: &mut HashSet<u32>, queue: &mut Vec<u32>| {
+            let push = |u: u32, seen: &mut TriSet, queue: &mut Vec<u32>| {
                 if !seen.contains(&u) && seen.len() < cap && seen.insert(u) {
                     queue.push(u);
                 }
@@ -1182,7 +1210,7 @@ impl NavGraph {
         if self.grounds_apart(start, goal, goal_space, p, false) {
             return Err(PathError::Unreachable { expanded: 0 });
         }
-        let mut nodes: HashMap<u32, Node> = HashMap::new();
+        let mut nodes: TriMap<Node> = TriMap::default();
         let mut open = BinaryHeap::new();
         nodes.insert(start, Node { g: 0.0, via: Via::Start, at: s_at, closed: false });
         open.push(Open(h(start, s_at), start));
@@ -1221,7 +1249,7 @@ impl NavGraph {
                 }
             }
             let factor = self.cost_factor(t, p);
-            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut HashMap<u32, Node>| {
+            let mut relax = |n: u32, via: Via, at: [f32; 3], step: f32, nodes: &mut TriMap<Node>| {
                 let g = node.g + step;
                 let better = nodes.get(&n).is_none_or(|o| !o.closed && g < o.g);
                 if better {

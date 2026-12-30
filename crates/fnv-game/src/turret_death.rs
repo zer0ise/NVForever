@@ -133,8 +133,12 @@ impl Game<'_> {
             Some(inv) => inv.iter().any(|(item, n)| n > 0 && self.data.sig(item).as_ref() == Some(b"WEAP")),
             None => crate::functions::base_of(self, r)
                 .and_then(|b| self.template_source(b, r, |d| d.template_inventory))
-                .and_then(|(id, _)| self.world.forms.entries(id))
-                .is_some_and(|items| items.iter().any(|e| matches!(self.data.sig(e.item).as_ref(), Some(b"WEAP") | Some(b"LVLI")))),
+                .is_some_and(|(id, _)| self.lists_weapon(id)),
         }
+    }
+
+    /// Whether the actor definition `id` lists a weapon or a leveled item list (CNTO).
+    pub(crate) fn lists_weapon(&self, id: FormId) -> bool {
+        self.world.forms.entries(id).is_some_and(|items| items.iter().any(|e| matches!(self.data.sig(e.item).as_ref(), Some(b"WEAP") | Some(b"LVLI"))))
     }
 }

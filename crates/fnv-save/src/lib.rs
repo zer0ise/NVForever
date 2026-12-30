@@ -286,6 +286,10 @@ pub struct EngineSnapshot {
     pub chosen_ammo: BTreeMap<u32, u32>,
     #[serde(default)]
     pub active_quest: Option<u32>,
+    /// No quest is active by choice (`UiRequests::no_active_quest`, #10773). Absent in older
+    /// saves, whose `active_quest` of none lets the Pip-Boy pick one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_active_quest: bool,
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

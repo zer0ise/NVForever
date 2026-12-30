@@ -34,6 +34,7 @@
 //!   braces (`crate::dialogue::shown_text`). A line said where the player does not hear
 //!   it (another cell, or too faint to be heard: `crate::voice::SUBTITLE_MIN_GAIN`) has no
 //!   subtitle.
+//!   One line said by several speakers at once has one subtitle ([`Lines`], #10582).
 //!   With Overheard subtitles off (on by default, #7527) a line outside the conversation is
 //!   logged, not drawn, unless a script forces it; with Talk subtitles off the dialogue
 //!   menu leaves its response out (`crate::voice`, the two switches, #7519).
@@ -340,9 +341,11 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
     let t0 = crate::hud_probe::start();
     crate::hud_probe::add(crate::hud_probe::K::SubCalls, 1);
     let mut subs = Vec::new();
-    let mut on_screen = Vec::new();
-    // In a conversation with the player only the dialogue menu's own line is on screen.
-    let talking = g.dialogue.is_some();
+    // The lines to log and to draw: one that several speakers say at once is there once.
+    let (mut log, mut drawn_lines) = (Lines::default(), Lines::default());
+    // In a conversation with the player only the dialogue menu's own line is on screen; so
+    // while listening to another player's (`crate::coop_listen`, whose menu shows the line).
+    let talking = g.dialogue.is_some() || crate::coop_listen::holds_input();
     let mut wheel = None;
     let general = crate::voice::general_subtitles();
     for s in &g.speech {
@@ -392,25 +395,32 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
         } else {
             ""
         };
-        subs.push(format!("{who}: {text}{held}"));
+        let logged = format!("{who}: {text}{held}");
         crate::hud_probe::add(crate::hud_probe::K::SubStrings, 1);
-        crate::hud_probe::add(crate::hud_probe::K::SubBytes, subs.last().map_or(0, String::len) as u64);
+        crate::hud_probe::add(crate::hud_probe::K::SubBytes, logged.len() as u64);
+        // Its place is that of the first speaker saying it, near or not, so that it does not
+        // move past another line as the player walks from one speaker to the next.
+        let place = g.speech.iter().position(|o| o.info == s.info).unwrap_or_default();
+        log.push(place, (s.info, i), logged);
         if !talking && drawn {
             // The player's tweak names the speaker [design: docs/design/tweaks.md], by the
             // name the data or a script gives it, never its Editor ID: a nameless speaker
             // (TTW's `MQ05PipeSpeakerActivator`, a talking activator with no FULL, #9497)
             // is drawn without a name.
             let named = if g.tweaks.subtitle_names { sim.ref_shown_name(Some(g), s.speaker.0) } else { None };
-            on_screen.push(match named {
+            let shown = match named {
                 Some(name) => {
                     crate::hud_probe::add(crate::hud_probe::K::SubStrings, 1);
                     crate::hud_probe::add(crate::hud_probe::K::SubBytes, (name.len() + 2 + text.len()) as u64);
                     format!("{name}: {text}")
                 }
                 None => text,
-            });
+            };
+            drawn_lines.push(place, (s.info, i), shown);
         }
     }
+    subs.extend(log.texts());
+    let on_screen = drawn_lines.texts();
     // The response being said in the conversation with the player: drawn by the dialogue
     // menu (`crate::dialogue_menu`), logged with the others; with Talk subtitles off the
     // menu leaves it out (`crate::dialogue::view_named`, #7519).
@@ -425,6 +435,28 @@ fn subtitles(hud: &ScriptHud, g: &fnv_game::Game<'_>, sim: &SimState, player: Op
     }
     crate::hud_probe::time(crate::hud_probe::K::SubNs, t0);
     Subtitles { logged, on_screen, wheel }
+}
+
+/// Overheard lines, each once: a line several speakers say at once (Raven Rock's intercoms
+/// under Colonel Autumn's announcements, eleven of them, #10582) has one subtitle for as
+/// long as any of them is near enough, however many are [design; what the original shows is
+/// not known: corner-messages.md §8]. The same line is the same response of the same INFO
+/// with the same words, the speaker's name among them where that is shown.
+#[derive(Default)]
+struct Lines(Vec<(usize, (FormId, usize), String)>);
+
+impl Lines {
+    /// `response` (its INFO and index) reads `text`; `place` is its place among the lines.
+    fn push(&mut self, place: usize, response: (FormId, usize), text: String) {
+        if !self.0.iter().any(|(_, r, t)| *r == response && *t == text) {
+            self.0.push((place, response, text));
+        }
+    }
+
+    fn texts(mut self) -> Vec<String> {
+        self.0.sort_by_key(|l| l.0);
+        self.0.into_iter().map(|l| l.2).collect()
+    }
 }
 
 /// The subtitles: all of them for the log ("Speaker: text"), those drawn here for the
@@ -616,6 +648,95 @@ mod tests {
         assert_eq!(empty.log_change(&empty), None);
         let multiple = Subtitles { logged: "A: first\nB: second".into(), ..Default::default() };
         assert_eq!(multiple.log_change(&speaking).as_deref(), Some("subtitle: A: first / B: second"));
+    }
+
+    const LINE: FormId = FormId(0x401);
+    const OTHER_LINE: FormId = FormId(0x402);
+
+    /// Intercoms every 1,000 units along x, `named` ones with that name, the player among them.
+    struct Hall {
+        script: crate::script::ScriptState,
+        sim: SimState,
+        hud: ScriptHud,
+    }
+
+    impl Hall {
+        fn new(names: &[Option<&str>]) -> Hall {
+            use crate::sim::test_world::{item_base, placed, sim};
+            let mut bases = Vec::new();
+            let mut refs = Vec::new();
+            for (i, name) in names.iter().enumerate() {
+                let i = i as u32;
+                let mut base = item_base(0x800 + i);
+                base.name = name.map(Into::into);
+                bases.push(base);
+                let mut at = placed(0x900 + i, 0x800 + i);
+                at.cell = Some(FormId(0x200));
+                at.pos = [1000.0 * i as f32, 0.0, 0.0];
+                refs.push(at);
+            }
+            let mut sim = sim(bases, refs);
+            sim.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(0x200));
+            let mut hud = ScriptHud::default();
+            hud.lines.insert(LINE.0, vec!["Made-up news.".into()]);
+            hud.lines.insert(OTHER_LINE.0, vec!["Another matter.".into()]);
+            Hall { script: crate::script::ScriptState::over_no_plugins(), sim, hud }
+        }
+
+        /// Speaker `i` starts `info`.
+        fn say(&mut self, i: u32, info: FormId) {
+            let line = serde_json::json!({ "speaker": FormId(0x900 + i), "topic": FormId(0x400), "info": info, "remaining": 5.0 });
+            self.game().speech.push(serde_json::from_value(line).unwrap());
+        }
+
+        fn game(&mut self) -> &mut fnv_game::Game<'static> {
+            &mut self.script.rt.as_mut().unwrap().game
+        }
+
+        /// The subtitles with the player at `x`.
+        fn at(&self, x: f32) -> Subtitles {
+            let player = crate::player::Player { heading: 0.0, pitch: 0.0, eye_height: 64.0, feet: [x, 0.0, 0.0], body_eye: None, body_view: None, placed: None };
+            subtitles(&self.hud, &self.script.rt.as_ref().unwrap().game, &self.sim, Some(&player))
+        }
+    }
+
+    #[test]
+    fn one_line_said_by_eleven_speakers_has_one_subtitle() {
+        let mut hall = Hall::new(&[Some("Intercom"); 11]);
+        for i in 0..11 {
+            hall.say(i, LINE);
+        }
+        assert_eq!(hall.game().speech.len(), 11, "each speaker still says it");
+        // Three or four are near enough anywhere in the hall; walking its length nothing
+        // changes, on screen or in the log.
+        let first = hall.at(0.0);
+        assert_eq!(first.on_screen, ["Made-up news."]);
+        assert_eq!(first.logged, "Intercom: Made-up news.");
+        for step in 0..=100 {
+            let x = 100.0 * step as f32;
+            let now = hall.at(x);
+            assert!(now == first && now.log_change(&first).is_none(), "at {x}: {:?}", now.on_screen);
+        }
+        // Out of reach of all of them it goes.
+        assert!(hall.at(13_000.0).on_screen.is_empty());
+        // Named, by one name: still one.
+        hall.game().tweaks.subtitle_names = true;
+        assert_eq!(hall.at(5000.0).on_screen, ["Intercom: Made-up news."]);
+    }
+
+    #[test]
+    fn other_lines_and_other_names_keep_their_own_subtitles() {
+        let mut hall = Hall::new(&[Some("Intercom"), Some("Intercom"), Some("Intercom"), Some("Guard")]);
+        hall.say(0, LINE);
+        hall.say(1, OTHER_LINE);
+        hall.say(2, LINE);
+        hall.say(3, LINE);
+        // The lines keep their order though the first speaker is out of reach.
+        assert_eq!(hall.at(1000.0).on_screen, ["Made-up news.", "Another matter."]);
+        assert_eq!(hall.at(2000.0).on_screen, ["Made-up news.", "Another matter."]);
+        assert_eq!(hall.at(2000.0).logged, "Intercom: Made-up news.\nGuard: Made-up news.\nIntercom: Another matter.");
+        hall.game().tweaks.subtitle_names = true;
+        assert_eq!(hall.at(2000.0).on_screen, ["Intercom: Made-up news.", "Guard: Made-up news.", "Intercom: Another matter."]);
     }
 
     #[test]

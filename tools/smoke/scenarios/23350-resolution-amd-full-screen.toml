@@ -3,7 +3,7 @@ name = "resolution-amd-full-screen"
 source = "#8608: on AMD graphics in Windows a lower full-screen resolution picked in the pause menu is a render scale in borderless full screen, not a video mode, whose switch froze the game there (engine/nvforever/src/window_mode.rs FullScreenPlatform::AmdOnWindows)"
 note = "NVF_PLAY_TEST_AMD_FULL_SCREEN=1 takes AMD's path on any adapter, so this checks the path and not AMD's driver. The display must be larger than 1280x720. Frames after the pick show by the 20 s revert"
 areas = ["main-menu", "settings"]
-paths = ["engine/nvforever/src/window_mode.rs", "engine/nvforever/src/upscaler/scale.rs", "engine/nvforever/src/settings.rs"]
+paths = ["engine/nvforever/src/window_mode.rs", "engine/nvforever/src/upscaler/scale.rs", "engine/nvf-platform/src/settings.rs", "engine/nvforever/src/platform_rows.rs"]
 # The rule is Windows' own; a Wayland window scales for a reason of its own.
 requires = ["WINDIR"]
 env = { NVF_PLAY_TEST_AMD_FULL_SCREEN = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:36", NVF_PLAY_TEST_SETTINGS = "11:page,12:resolution=1280x720" }

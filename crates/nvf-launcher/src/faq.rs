@@ -307,7 +307,7 @@ fn entry(ui: &mut egui::Ui, question: &str, answer: &str) {
 pub(crate) fn show(ui: &mut egui::Ui) {
     let id = egui::Id::unique("faq-find");
     let mut find = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
-    if ui.add(egui::TextEdit::singleline(&mut find).hint_text("Find help: a button, a word, a question").desired_width(f32::INFINITY)).changed() {
+    if ui.add(theme::text_line(&mut find).hint_text("Find help: a button, a word, a question").desired_width(f32::INFINITY)).changed() {
         ui.data_mut(|d| d.insert_temp(id, find.clone()));
     }
     ui.add_space(4.0);

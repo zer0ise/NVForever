@@ -108,3 +108,36 @@ fn a_new_world_takes_the_names_on_the_next_frame() {
     run(&mut script, "SetName \"\" RenameTinCan");
     assert_eq!(display_name(&script.rt.as_ref().unwrap().game.world, TIN), "Tin Lid (TST)");
 }
+
+#[test]
+fn set_ref_name_renames_only_the_target_container_and_ref_shown_name() {
+    const CONT: FormId = FormId(0x910);
+    const REF_A: FormId = FormId(0x920);
+    const REF_B: FormId = FormId(0x921);
+    const CELL: FormId = FormId(0x930);
+    let group = |label: [u8; 4], gtype: u32, body: &[u8]| -> Vec<u8> {
+        let size = (24 + body.len()) as u32;
+        [b"GRUP", &size.to_le_bytes()[..], &label[..], &gtype.to_le_bytes()[..], &[0; 8], body].concat()
+    };
+    let header = record(*b"TES4", FormId(0), &[sub(*b"HEDR", vec![0; 12])]);
+    let player = record(*b"NPC_", FormId::PLAYER_BASE, &[sub(*b"EDID", zstring("Player")), sub(*b"DATA", [100i32.to_le_bytes().as_slice(), &[5; 7]].concat())]);
+    let cont = record(*b"CONT", CONT, &[sub(*b"EDID", zstring("SynBox")), sub(*b"FULL", zstring("Metal Box"))]);
+    let refr = |id: FormId, edid: &str| record(*b"REFR", id, &[sub(*b"EDID", zstring(edid)), sub(*b"NAME", CONT.0.to_le_bytes().to_vec()), sub(*b"DATA", vec![0; 24])]);
+    let cell = record(*b"CELL", CELL, &[sub(*b"EDID", zstring("SynCell")), sub(*b"DATA", vec![1])]);
+    let children = group(CELL.0.to_le_bytes(), 6, &group(CELL.0.to_le_bytes(), 9, &[refr(REF_A, "BoxRefA"), refr(REF_B, "BoxRefB")].concat()));
+    let cell_top = group(*b"CELL", 0, &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat())));
+    let plugin = fnv_esm::Plugin::parse(&[header, group(*b"NPC_", 0, &player), group(*b"CONT", 0, &cont), cell_top].concat(), "RefRename.esm".into()).unwrap();
+    let mut script = ScriptState::over_plugins(&[plugin]);
+
+    run(&mut script, "BoxRefA.SetRefName \"Private Stash\"");
+    let g = &mut script.rt.as_mut().unwrap().game;
+    let m_a = MenuModel::open_container(&mut g.world, REF_A).unwrap();
+    let m_b = MenuModel::open_container(&mut g.world, REF_B).unwrap();
+    assert_eq!(m_a.title, "Private Stash");
+    assert_eq!(m_b.title, "Metal Box");
+
+    run(&mut script, "BoxRefA.SetRefName \"\"");
+    let g = &mut script.rt.as_mut().unwrap().game;
+    let m_a_clr = MenuModel::open_container(&mut g.world, REF_A).unwrap();
+    assert_eq!(m_a_clr.title, "Metal Box");
+}

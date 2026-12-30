@@ -398,6 +398,8 @@ fn which_surfaces_read() {
     for set in 0..1u32 << 13 {
         let on = |i: u32| set >> i & 1 == 1;
         let surface = NifSurfaceKey {
+            first_person_cloak: false,
+            field_layer: false,
             refract: on(0),
             first_person: on(1),
             pipboy_screen: on(2),

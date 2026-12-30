@@ -803,6 +803,12 @@ summary: weapon sway on`). Until 2026-11-16 all were on by default. Third-person
 
 ### 1.4a.4 Advanced Movement: Sprint (#3000)
 
+[design] These are the defaults. `sprint-speed` and `sprint-agility-bonus` tune speed.
+`sprint-ap-cost` sets AP per second and `sprint-min-ap` gates starting when spending AP.
+With `sprint-ap-combat-only`, exploration costs nothing and allows regeneration.
+Guests use the host's fighting or searching state. `sprint-while-reloading` and
+`sprint-while-swapping` independently allow sprinting through those actions.
+
 NVF Features › Advanced Movement › Gameplay › Sprint (`sprint`, off by default; the shared
 state and input: `nvf_play::stance`). Holding Sprint (a key the player sets in Controls › Movement; none by default, and Run
 keeps Left Shift [design, #3000: the maintainer's decision on #3002]) runs faster for Action Points. Off, the player moves exactly as in the original. Code:
@@ -827,7 +833,7 @@ by eye; the speed and the AP rate the request's in #3000].
 - **Action Points**: 10 AP a second (`sprint::SPRINT_AP_PER_SECOND`), a fixed amount, so more
   AP sprints longer (100 AP ten seconds, 60 six). Spent as the game's other AP costs (damage
   on the Action Points actor value, as VATS and the tweaks' run cost), never below 0 (issue
-  #2601). AP does not come back while sprinting (`vats_mode`'s regeneration waits). At 0 the
+  #2601). AP does not come back while sprinting costs AP (`vats_mode`'s regeneration waits). At 0 the
   sprint ends and starts again only after Sprint is let go and AP came back. God mode spends
   none.
 - **What stops it**: Sprint let go, aiming or blocking, the trigger, a reload (#3000;

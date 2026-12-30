@@ -45,6 +45,8 @@ fn num(args: &[XVal], k: usize, dflt: f64) -> f64 {
 
 /// What this module adds to `Game`.
 pub trait NvseShowoffGame {
+    fn has_showoff_player_jump_handlers(&self) -> bool;
+    fn showoff_player_jump(&mut self);
     fn explosion_hit_with_context(
         &mut self,
         explosion_ref: Option<FormId>,
@@ -76,6 +78,16 @@ pub trait NvseShowoffGame {
 }
 
 impl NvseShowoffGame for Game<'_> {
+    fn has_showoff_player_jump_handlers(&self) -> bool {
+        self.handled("showoff:onplayerjump")
+    }
+
+    fn showoff_player_jump(&mut self) {
+        if self.has_showoff_player_jump_handlers() {
+            self.dispatch_event("ShowOff:OnPlayerJump", vec![], Some(FormId::PLAYER_REF));
+        }
+    }
+
     /// ShowOff:OnExplosionHit, before a blast's damage reaches an actor: calling
     /// reference (`GetSelfAlt`) is the live `EXPL` reference (whose `GetBaseObject` is
     /// the `EXPL` form), argument 1 is the hit actor, and argument 2 is the source actor

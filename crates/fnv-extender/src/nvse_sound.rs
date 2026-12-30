@@ -13,7 +13,10 @@ use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
 use serde_json::Value as Json;
 // Its state is defined in `fnv_game::ext_state` (#9648).
-pub use fnv_game::ext_state::nvse_sound::{Played, SoundState};
+pub use fnv_game::ext_state::nvse_sound::{Played, SoundState, SoundStop};
+
+/// `SNDD`/`SNDX` `Loop` flag bit (`0x0010` = bit 4).
+const SOUND_FLAG_LOOP: u8 = 4;
 
 /// Number of addressable `SOUN` `SNDD`/`SNDX` flag bits (`0..=31`); documented wiki IDs
 /// cover `0..=13`, original FNV + JIP LN 57.30 also accepts bits `14` and `15` [documented:
@@ -117,7 +120,7 @@ fn yes(b: bool) -> XVal {
 }
 
 /// The functions of this file; `None` for any other name.
-pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {
+pub(crate) fn call(g: &mut Game, name: &str, _subject: Option<FormId>, args: &[XVal]) -> Option<Result<XVal, String>> {
     let zero = XVal::Num(0.0);
     let frame = g.frame;
     let v = match name {
@@ -140,11 +143,31 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
             zero
         }
-        // JohnnyGuitar's `sound ref`: returns 0 and leaves the sound playing [observed:
-        // sound1, a PlaySound3D on the player still playing 6 frames on; hypothesis: it
-        // stops only sounds the game attached to the reference itself; observed: gaps4,
-        // returns 0]. nvse_gaps also had an arm for it, which never ran (#7895).
-        "stopsoundalt" => zero,
+        // JohnnyGuitar's `sound source [fadeTime]`: stops non-`Loop` (`SNDD` bit 4 /
+        // `0x0010 == 0`) playings of `sound` bound to `source` without stopping other
+        // references or 2D playings, returning 1 when a matching playing was stopped else
+        // 0; `Loop`-flagged sounds (`0x0010 != 0`) return 0 and remain playing (reconciling
+        // `w6d10_33` / `audio.md` and `sound1`, while JIP `StopSound` still stops looping
+        // sounds) [documented: GECK wiki StopSoundAlt; observed: Fallout: New Vegas
+        // 1.4.0.525 + xNVSE 6.4.9 + JIP LN 57.30 + JohnnyGuitar 5.28, 2026-12-28, isolated
+        // clean-room staging, `sa_03_stop_sound_alt_per_ref`
+        // (`tools/capture/nvse/catalogs/stubs_a_stop_sound_alt.json`): non-Loop 0xA538B
+        // returns 0 when idle and 1 while playing, stopping only the targeted ref (sibling
+        // stays 1; fade 0.05 returns 1 and stops sibling), while Loop-flagged 0x174325
+        // returns 0 and stays 1 until StopSound; hypothesis: generalising the refusal rule
+        // to the `SNDD` `Loop` flag bit and following `SetSoundFlag` overrides; zero DLL,
+        // PDB, or third-party source consulted].
+        "stopsoundalt" => {
+            let (Some(s), Some(src)) = (form(args, 0), form(args, 1)) else { return Some(Ok(zero)) };
+            if g.sound_flag(s, SOUND_FLAG_LOOP) {
+                return Some(Ok(zero));
+            }
+            let fade = match args.get(2) {
+                Some(XVal::Num(f)) if *f > 0.0 && f.is_finite() => *f as f32,
+                _ => 0.0,
+            };
+            yes(g.gaps.sounds.stop_source(s, src, frame, fade))
+        }
         // JIP's `sound flagID [newValue]` (`0..=31`, SNDD/SNDX flags; `0..=13` documented,
         // `14`/`15` observed in `w6d2_08_sound_flag_oob_and_clone`, `16..=31` [design])
         // [documented: GECK wiki GetSoundFlag, SetSoundFlag; observed: gaps4, SetSoundFlag
@@ -175,12 +198,21 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
                 XVal::Array(g.ext.new_array(ArrayKind::List, entries))
             }
         }
-        // `path [source]`: 0 for every path form tried while the sound played [observed:
-        // sound1, "fx\..", "Data\Sound\fx\..", with and without the player; hypothesis:
-        // a path form not yet found reads 1].
+        // [observed: w2-is-sound-playing-from-path.md] The optional argument
+        // filters the source. A path registration or pending request alone is silent.
+        // [observed: sound1] With a sound record playing via PlaySound3D, read 0 for
+        // "fx\.." and "Data\Sound\fx\..", with and without the player; PlaySoundFile
+        // remains untested.
         "issoundplayingfrompath" => {
-            let _ = (text(args, 0), subject);
-            zero
+            let Some(path) = text(args, 0).as_deref().and_then(crate::nvse_jg9::data_path) else { return Some(Ok(zero)) };
+            let source = form(args, 1);
+            let sounds = &g.gaps.sounds;
+            yes(g.other.jg9.path_sounds.iter().any(|entry| {
+                !entry.file && entry.path == path && sounds.played.iter().any(|p| {
+                    p.sound == entry.id && source.is_none_or(|r| p.source == Some(r))
+                        && (p.until.is_some() || p.looping) && sounds.playing(p, frame)
+                })
+            }))
         }
         _ => return None,
     };
@@ -218,7 +250,7 @@ mod tests {
         // PlaySound, then StopSound in the same frame: the stop covers that play.
         let first = st.ask(FormId(7), None, 10);
         st.stop(FormId(7), 10);
-        assert_eq!(st.stops, vec![(FormId(7), first)]);
+        assert_eq!(st.stops, vec![SoundStop { sound: FormId(7), source: None, before_id: first, fade_secs: 0.0 }]);
         // StopSound, then PlaySound: the new one is asked for after it, a higher id.
         let second = st.ask(FormId(7), None, 10);
         assert!(second > first);
@@ -226,5 +258,36 @@ mod tests {
         st.stops.clear();
         st.stop(FormId(8), 10);
         assert!(st.stops.is_empty());
+    }
+
+    #[test]
+    fn stop_source_stops_only_matching_reference_and_skips_anim_keys() {
+        let mut st = SoundState::default();
+        let ref_a = FormId(0x100);
+        let ref_b = FormId(0x200);
+        let s = FormId(7);
+        // Named animation-key entries are isolated from stop_source.
+        st.engine_played_anim_key(s, ref_a, 10, 1.0);
+        assert!(!st.stop_source(s, ref_a, 12, 0.0));
+        assert!(st.stops.is_empty());
+        assert!(st.played.iter().any(|p| p.anim_key && p.stopped.is_none()));
+
+        let _id_2d = st.ask(s, None, 10);
+        let _id_a = st.ask(s, Some(ref_a), 10);
+        let id_b = st.ask(s, Some(ref_b), 10);
+        assert!(st.stop_source(s, ref_a, 12, 0.25));
+        assert_eq!(st.stops, vec![SoundStop { sound: s, source: Some(ref_a), before_id: id_b, fade_secs: 0.25 }]);
+        // Same-frame repeat returns true (matching sa_03 sP=1,sP2=1) without pushing a duplicate stop.
+        st.stops.clear();
+        assert!(st.stop_source(s, ref_a, 12, 0.0));
+        assert!(st.stops.is_empty());
+        // On the next frame, ref_a's script play is gone (later-frame repeat returns false) while anim_key, ref_b, and 2D remain playing.
+        st.tick(0.02, 13);
+        assert!(!st.stop_source(s, ref_a, 13, 0.0));
+        assert!(st.stops.is_empty());
+        assert!(!st.played.iter().any(|p| p.source == Some(ref_a) && !p.anim_key));
+        assert!(st.played.iter().any(|p| p.source == Some(ref_a) && p.anim_key && st.playing(p, 13)));
+        assert!(st.played.iter().any(|p| p.source == Some(ref_b) && st.playing(p, 13)));
+        assert!(st.played.iter().any(|p| p.source.is_none() && st.playing(p, 13)));
     }
 }

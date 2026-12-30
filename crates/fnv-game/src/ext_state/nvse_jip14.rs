@@ -69,8 +69,12 @@ pub struct Jip14State {
     pub added_effect_traits: BTreeMap<(FormId, bool, usize), [f64; 3]>,
     /// AddPrimitive's primitives and SetPrimitiveBound's changes, by reference.
     pub primitives: BTreeMap<FormId, ScriptPrimitive>,
-    /// SetRefrModelPath's models (`None`: the base's again), by reference.
+    /// SetRefrModelPath's models (`None`: the base's again), normalized under `meshes\`
+    /// for `nvforever::destroyed`, by reference.
     pub ref_models: BTreeMap<FormId, Option<String>>,
+    /// SetRefrModelPath's verbatim path for immediate `GetModelPath` readback on the
+    /// reference [observed: fix_rmp_01_setrefrmodelpath].
+    pub ref_model_raw: BTreeMap<FormId, String>,
     /// SetVATSTargetable 0's actors, for the session [documented: "targetable again once
     /// a saved game is loaded"].
     pub vats_off: BTreeSet<FormId>,

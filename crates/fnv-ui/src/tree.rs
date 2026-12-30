@@ -357,7 +357,7 @@ impl Origin {
 
 /// An external write's opaque identity within its Ui, not writable authority.
 /// Pair with the full TileId and trait name, never a value or vector index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TraitWriteSerial(NonZeroU64);
 
 /// One existing, non-expression trait write, conditional on its current external-write token.
@@ -867,6 +867,8 @@ pub struct Ui {
     trait_changes: u64,
     /// Ui-local external-write clock; exhausted writes are unownable, never wrapped.
     last_write_serial: u64,
+    /// Explicit menu writes protected from indirect expression changes in the next pass.
+    held_writes: IndexSet<TraitWriteSerial>,
     /// How many live mod-added tiles (an `Injected`, `Template` or loose file origin, or
     /// a loose UIO include's) each root tile holds, itself included, by root: kept where
     /// tiles are made, unloaded or change origin, so [`Ui::has_mod_added_tiles`] walks
@@ -1443,6 +1445,7 @@ impl Ui {
                 self.put_trait(src, tile, e);
             }
         }
+        crate::input::init_drag_traits(self, tile);
     }
 
     /// A template's content with its includes spliced in, so that tiles made from it
@@ -2175,6 +2178,16 @@ impl Ui {
         self.set_at(tile, k, v);
     }
 
+    /// Like [`Ui::set_trait`], but keep this write through the next [`Ui::update_values`]
+    /// even if an intermediate expression changes then. A subsequent direct write
+    /// has its own serial and supersedes this one. Keep the XML bindings live.
+    pub fn set_trait_for_update(&mut self, tile: TileId, name: &str, value: Value) {
+        self.set_trait(tile, name, value);
+        if let Some(serial) = self.trait_write_serial(tile, name) {
+            self.held_writes.insert(serial);
+        }
+    }
+
     /// Publish the player character strings used by XML text expressions.
     pub fn set_player_text(&mut self, texts: [&str; expr::PLAYER_TEXT_CODES.len()]) {
         let Some(strings) = self.strings else { return };
@@ -2728,6 +2741,7 @@ impl Ui {
                 CompiledNode::Trait(compiled) => self.write_compiled_trait(parent, compiled),
             }
         }
+        crate::input::init_drag_traits(self, parent);
     }
 
     fn add_template_under(&mut self, src: &dyn Source, parent: TileId, template: &str, name: Option<&str>, origin: Origin) -> Option<TileId> {
@@ -3085,10 +3099,16 @@ impl Ui {
         if evaluated_before != 0 && deps <= evaluated_before && !(seen_valid && sources_changed) {
             return false;
         }
-        let differs = v.differs(&self.tiles[id].traits[k].value);
+        // Refresh dependencies above even for a held value. Consume this source
+        // change so an unrelated update cannot replay it after the hold expires.
+        let tr = &mut self.tiles[id].traits[k];
+        if tr.write_serial.is_some_and(|serial| self.held_writes.contains(&serial)) {
+            tr.evaluated = self.gen;
+            return false;
+        }
+        let differs = v.differs(&tr.value);
         self.gen += 1;
         let gen = self.gen;
-        let tr = &mut self.tiles[id].traits[k];
         tr.evaluated = gen;
         if differs {
             tr.value = v;
@@ -3121,6 +3141,12 @@ impl Ui {
     ///
     /// After a change of language, NVForever's own labels are read again first (`relabel`).
     pub fn update_values(&mut self) -> usize {
+        let changed = self.evaluate_values();
+        self.held_writes.clear();
+        changed
+    }
+
+    fn evaluate_values(&mut self) -> usize {
         let language = fnv_util::words::generation();
         let mut changed = 0;
         if self.language != language {

@@ -237,6 +237,25 @@ pub struct LimbHit {
     pub points: bool,
 }
 
+/// Who took a hit on an object ([`Game::object_hit`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ObjectHit {
+    /// A hit block of its script ran.
+    pub blocks: bool,
+    /// How many extender handlers took it.
+    pub handlers: usize,
+    /// How many of them are set on the object itself, not on every hit of the game (a hit
+    /// marker, a combat log).
+    pub own_handlers: usize,
+}
+
+impl ObjectHit {
+    /// Whether something of the object's own took the hit.
+    pub fn taken(&self) -> bool {
+        self.blocks || self.own_handlers > 0
+    }
+}
+
 /// A hit's circumstances.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HitInfo {
@@ -435,6 +454,9 @@ impl Game<'_> {
         if let Some(l) = self.extra.get(&r).and_then(|e| e.level) {
             return l as f64;
         }
+        if let Some(stats) = self.duplicated_npc_stats(r) {
+            return stats.level;
+        }
         let Some((id, d)) = self.stats_source(r) else { return 1.0 };
         if self.acbs_flag(id, d, crate::actor_values::acbs::PC_LEVEL_MULT, |d| d.pc_level_mult) {
             // The fraction is cut off, then the calculated bounds apply [observed: capture
@@ -482,7 +504,8 @@ impl Game<'_> {
         }
         let autocalc = self.acbs_flag(id, d, acbs::AUTOCALC, |d| d.autocalc);
         // The ordinary base AV can include SetAV. Read the resolved Stats data instead.
-        let end = d.attributes.filter(|_| autocalc).map(|a| f64::from(a[(ENDURANCE - STRENGTH) as usize])).unwrap_or_else(permanent_end);
+        let attributes = self.duplicated_npc_stats(r).map(|stats| stats.attributes).or(d.attributes);
+        let end = attributes.filter(|_| autocalc).map(|a| f64::from(a[(ENDURANCE - STRENGTH) as usize])).unwrap_or_else(permanent_end);
         let by_level = if autocalc { (level - 1.0).max(0.0) * setting(self, "fAVDNPCHealthLevelMult", 5.0) } else { 0.0 };
         (d.base_health as f64 + (end - 1.0).max(0.0) * setting(self, "fAVDNPCHealthEnduranceMult", 5.0) + by_level).max(1.0)
     }
@@ -927,13 +950,17 @@ impl Game<'_> {
     }
 
     /// [`Game::apply_hit_effect`] with no hit to come: a Script effect's damage kills at once.
+    /// An effect whose conditions fail (CazadorPoison's line for everybody but the player)
+    /// is listed inactive and changed nothing, so it is no part of what the hit did and is
+    /// left out, as [`Game::ingest_on`] leaves it out of a use (#10601).
     pub(crate) fn start_hit_effect(&mut self, target: FormId, item: FormId, caster: Option<FormId>) -> Vec<crate::aid::Applied> {
         if self.coop_blocks_hit(caster, target) || self.is_dead(target) || self.is_immune(target) {
             return Vec::new();
         }
         let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
-        let applied = self.apply_magic_item_with(target, item, caster, false, &mods);
-        // OnFire, Poisoned (`crate::combat_lines`).
+        let mut applied = self.apply_magic_item_with(target, item, caster, false, &mods);
+        applied.retain(|a| !a.inactive);
+        // Poisoned (`crate::combat_lines`).
         self.effect_started_lines(target, caster, &applied);
         applied
     }
@@ -1360,18 +1387,30 @@ impl Game<'_> {
     /// questions answer for the guest's shot ([`Game::shot_for_player`]), so a placed
     /// object a script counts the player's hits on counts a guest's too [design].
     pub fn hit_object(&mut self, target: FormId, info: HitInfo) -> bool {
+        self.object_hit(target, info).blocks
+    }
+
+    /// [`Game::hit_object`], and how many extender handlers of `OnHit` and `OnHitWith` took
+    /// the hit: a mod can move an object's hit block into one (#10828).
+    pub fn object_hit(&mut self, target: FormId, info: HitInfo) -> ObjectHit {
         let guest = info.attacker.filter(|&a| self.is_coop_actor(a));
         let attacker = info.attacker.map(|a| self.as_player(a));
         let was = self.shot_for_player;
         if guest.is_some() {
             self.shot_for_player = info.weapon.or(Some(FormId(0)));
         }
-        let mut ran = self.ref_event(target, event::ON_HIT, attacker.map(|a| Value::Ref(a.0)), attacker);
-        if let Some(w) = info.weapon {
-            ran |= self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), attacker);
+        let mut hit = ObjectHit::default();
+        let subjects = [(event::ON_HIT, attacker, true), (event::ON_HIT_WITH, info.weapon, info.weapon.is_some())];
+        for (event, subject, sent) in subjects {
+            if sent {
+                hit.own_handlers += self.hit_handlers_on(event, target, subject);
+                let subject = subject.map(|s| Value::Ref(s.0));
+                hit.handlers += self.ext_event(event, target, subject);
+                hit.blocks |= self.ref_blocks(target, event, subject, attacker);
+            }
         }
         self.shot_for_player = was;
-        ran
+        hit
     }
 
     /// A hit that deals no damage: a Use Weapon package's or UseWeapon's Do No Damage
@@ -1548,7 +1587,7 @@ impl Game<'_> {
             return Vec::new();
         };
         let mods = crate::aid::Mods { hit: true, ..crate::aid::Mods::default() };
-        self.apply_magic_item_with(target, ench, caster, false, &mods).into_iter().filter(|a| !a.extended).map(|a| a.id).collect()
+        self.apply_magic_item_with(target, ench, caster, false, &mods).into_iter().filter(|a| !a.extended && !a.inactive).map(|a| a.id).collect()
     }
 
     /// Lower a limb's condition by a hit (see the module notes): its condition after, and
@@ -1716,6 +1755,14 @@ impl Game<'_> {
         def.stages.iter().filter(|s| i32::from(s.index) <= stage && s.model.is_some()).max_by_key(|s| s.index).and_then(|s| s.model.as_deref())
     }
 
+    /// Whether object damage took `r` to a stage that disables it: it is gone because it was
+    /// destroyed, not because a script disabled it.
+    pub fn disabled_by_damage(&self, r: FormId) -> bool {
+        let stage = crate::functions::objects_destruction_stage(self, r);
+        stage >= 0
+            && self.ref_destruction(r).is_some_and(|d| d.stages.iter().any(|s| i32::from(s.index) <= stage && s.flags & crate::data::DestructionStage::DISABLE != 0))
+    }
+
     /// The references that have taken object damage (destruction stages).
     pub fn damaged_refs(&self) -> impl Iterator<Item = FormId> + '_ {
         self.extra.iter().filter(|(_, e)| e.damage.is_some()).map(|(r, _)| *r)
@@ -1739,8 +1786,12 @@ impl Game<'_> {
     /// - each stage reached runs OnDestructionStageChange [hypothesis: once per change]
     ///   and its explosion is returned for the engine to set off.
     ///
-    /// `None` when the reference has no destruction data or nothing changed hands.
+    /// `None` when the reference has no destruction data or nothing changed hands, and for a
+    /// co-op guest whose host decides it ([`Game::coop_host_destruction`]).
     pub fn damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        if self.coop_host_destruction {
+            return None;
+        }
         self.damage_object_inner(r, amount, ObjectDamage::Hit)
     }
 
@@ -1750,7 +1801,11 @@ impl Game<'_> {
     /// 211 s, and the vertibird 0x000AC3AE did the same]. The wiki's "not already
     /// destroyed" [documented: GECK wiki DamageObject] is not what the game does. An object
     /// a script's SetDestroyed marked is taken the same way [hypothesis: not tried].
+    /// `None` for a co-op guest whose host decides it, as there.
     pub fn script_damage_object(&mut self, r: FormId, amount: f64) -> Option<DestructionChange> {
+        if self.coop_host_destruction {
+            return None;
+        }
         self.damage_object_inner(r, amount, ObjectDamage::Script)
     }
 
@@ -1860,8 +1915,12 @@ impl Game<'_> {
     }
 
     /// Advance burning objects (a stage's self-damage per second) by `dt` seconds; the
-    /// changes that reached new stages, with their references.
+    /// changes that reached new stages, with their references. None for a co-op guest whose
+    /// host burns them down ([`Game::coop_host_destruction`]).
     pub fn destruction_tick(&mut self, dt: f64) -> Vec<(FormId, DestructionChange)> {
+        if self.coop_host_destruction {
+            return Vec::new();
+        }
         self.extra.refresh_index();
         if self.extra.index.burning.is_empty() {
             return Vec::new();

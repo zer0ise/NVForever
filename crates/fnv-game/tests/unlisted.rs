@@ -250,6 +250,31 @@ fn list_to_array_in_list_order() {
 }
 
 #[test]
+fn fasin_clamps_inputs_and_returns_degrees() {
+    let f = fixture();
+    let mut g = game(&f);
+    for (x, degrees) in [(-2.0, -90.0), (-1.0, -90.0), (0.0, 0.0), (0.5, 30.0), (1.0, 90.0), (2.0, 90.0)] {
+        let angle = n(&mut g, &format!("fAsin {x}"));
+        assert!((angle - degrees).abs() < 1e-5, "fAsin {x} returned {angle}");
+    }
+}
+
+#[test]
+fn foreachinlist_visits_each_current_member_in_order() {
+    let f = fixture();
+    let mut g = game(&f);
+    let visit = r#"let aList := ar_Construct Array
+let rItem := (begin Function {ref member}
+    ar_Append aList member
+end)
+ForEachInList TestList rItem
+SetFunctionValue (sv_Construct "%g|%i|%i" (ar_Size aList) aList[0] aList[1])"#;
+    assert_eq!(q(&mut g, visit), XVal::Str(format!("2|{WEAP:08X}|{LIGH:08X}")));
+    q(&mut g, "ListRemoveNthForm TestList 0\nListAddForm TestList TestGun");
+    assert_eq!(q(&mut g, visit), XVal::Str(format!("2|{LIGH:08X}|{WEAP:08X}")));
+}
+
+#[test]
 fn kill_actor_alt_kills_with_the_killer() {
     let f = fixture();
     let mut g = game(&f);
@@ -268,13 +293,13 @@ fn attach_light_adds_a_node_and_remove_takes_it() {
     g.scene.take_edits();
     assert_eq!(n(&mut g, "NpcRef.AttachLight \"NoSuchNode\" TestLight 0 0 0"), 0.0);
     assert_eq!(n(&mut g, "NpcRef.AttachLight \"Bip01 Head\" TestGun 0 0 0"), 0.0, "not a light");
-    assert_eq!(n(&mut g, "NpcRef.AttachLight \"Bip01 Head\" TestLight 0 0 10"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.AttachLight \"Bip01 Head\" TestLight 2.5 -3 10"), 1.0);
     let lname = fnv_extender::nvse_unlisted::light_node_name(FormId(LIGH));
     assert_eq!(n(&mut g, &format!("NpcRef.GetNifBlockScale \"{lname}\"")), 1.0, "the light's node is in the mirror");
     let edits = g.scene.take_edits();
-    assert!(edits.iter().any(|e| matches!(e, SceneEdit::Light { target, light, offset, .. } if target == "Bip01 Head" && light.0 == LIGH && offset[2] == 10.0)), "{edits:?}");
+    assert!(edits.iter().any(|e| matches!(e, SceneEdit::Light { target, light, offset, .. } if target == "Bip01 Head" && light.0 == LIGH && *offset == [2.5, -3.0, 10.0])), "{edits:?}");
     // Again on the same node: still 1, one light there.
-    assert_eq!(n(&mut g, "NpcRef.AttachLight \"Bip01 Head\" TestLight 0 0 10"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.AttachLight \"Bip01 Head\" TestLight 2.5 -3 10"), 1.0);
     assert_eq!(n(&mut g, "NpcRef.RemoveLight \"Bip01 Head\""), 0.0);
     assert_eq!(n(&mut g, &format!("NpcRef.GetNifBlockScale \"{lname}\"")), 0.0, "gone from the mirror");
     assert_eq!(n(&mut g, "NpcRef.RemoveLight \"Bip01 Head\""), 0.0);
@@ -479,6 +504,31 @@ fn knvse_answers_and_play_group_alt() {
 }
 
 #[test]
+fn accuracy_overrides_are_actor_local_and_removable() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.SetExtraAccuracyPenaltyMult 2.5"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.SetExtraAccuracyPenaltyMult 3"), 2.5);
+    assert_eq!(n(&mut g, "NpcRef.SetExtraAccuracyPenaltyMult 4 \"group\""), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult \"group\""), 4.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult"), 3.0);
+    assert_eq!(n(&mut g, "PlayerREF.GetExtraAccuracyPenaltyMult"), 1.0);
+    assert_eq!(g.other.unlisted2.npc_spread(FormId(NPC_REF), 2.0), 6.0);
+    let bad = fnv_extender::nvse::call(&mut g, &RunCtx::default(), "setextraaccuracypenaltymult", Some(FormId(NPC_REF)), &[XVal::Num(f64::NAN)]);
+    assert_eq!(bad, Some(Ok(XVal::Num(3.0))));
+    assert_eq!(n(&mut g, "BoxRef.SetExtraAccuracyPenaltyMult 10"), 1.0);
+    assert_eq!(n(&mut g, "BoxRef.GetExtraAccuracyPenaltyMult"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult"), 3.0);
+    assert_eq!(n(&mut g, "NpcRef.RemoveExtraAccuracyPenaltyMult"), 1.0);
+    assert_eq!(g.other.unlisted2.npc_spread(FormId(NPC_REF), 2.0), 2.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult \"group\""), 4.0);
+    assert_eq!(n(&mut g, "NpcRef.RemoveExtraAccuracyPenaltyMult \"group\""), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetExtraAccuracyPenaltyMult \"group\""), 1.0);
+}
+
+#[test]
 fn inventory_tokens_follow_the_actor_and_stack_through_a_save() {
     let token = |id, name| {
         let data = [0i32.to_le_bytes(), 100i32.to_le_bytes(), 0f32.to_le_bytes()].concat();
@@ -534,7 +584,6 @@ fn batch_four_answers() {
     for (call, want) in [
         ("NpcRef.GetActorCoverState", -1.0),
         ("GetWeapAdditionalFloat TestGun 0", -1.0),
-        ("NpcRef.GetExtraAccuracyPenaltyMult", 1.0),
         ("NpcRef.IsTemporaryReference", 0.0),
         ("GetLevelUpMenuUnspentPoints 0", 0.0),
         ("SetMusicTypePath TestGun \"x.mp3\"", 1.0),
@@ -705,7 +754,9 @@ fn has_action_ref_tracks_active_action_furniture_and_scripted_doors() {
     // [observed: w4c_a03c_has_action_ref_doc_real].
     g.set_furniture_use(FormId(NPC_REF), Some(FurnitureUse { reference: FormId(FURN_REF), marker_id: 0, state: 3 }));
     assert_eq!(n(&mut g, "NpcRef.HasActionRef"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetCurrentFurnitureRef"), f64::from(FURN_REF));
     g.set_furniture_use(FormId(NPC_REF), None);
+    assert_eq!(n(&mut g, "NpcRef.GetCurrentFurnitureRef"), 0.0);
     assert_eq!(n(&mut g, "NpcRef.HasActionRef"), 0.0);
 
     // Freshly spawned/idle NPC transitions 0 -> 1 once an AI package becomes active

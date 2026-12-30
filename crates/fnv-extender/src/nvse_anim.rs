@@ -7,6 +7,7 @@
 //! and the remaining replacement paths stay outside that bounded bridge.
 
 use crate::traits::*;
+use fnv_game::anim_state::WeaponClip;
 use fnv_game::game::Game;
 use fnv_script::vm::{ArrayKind, XKey, XVal};
 use fnv_sim::FormId;
@@ -108,6 +109,12 @@ pub trait NvseAnimGame {
     fn script_sequence_time_for(&self, actor: FormId, path: &str, first: bool) -> f64;
 }
 
+/// The time a play-once clip (Gamebryo's CLAMP cycle) ends at and stays on; `None` for a
+/// clip that loops, or one whose header has no span or speed.
+fn play_once_end(info: &crate::nvse_knvse::SequenceInfo) -> Option<f64> {
+    (info.cycle == 2 && info.frequency > 0.0 && info.end > info.begin).then_some((info.end - info.begin) / info.frequency)
+}
+
 impl NvseAnimGame for Game<'_> {
     /// Read the same established animation clock/offset as GetAnimCurrentTime,
     /// without changing it while the renderer samples the requested pose.
@@ -128,7 +135,7 @@ impl NvseAnimGame for Game<'_> {
         let key = path.replace('/', "\\").to_ascii_lowercase();
         let seq_key = (actor, first, key.clone());
         if let Some(sequence) = self.anim_paths.sequences.get(&seq_key) {
-            if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
+            let t = if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
                 if !sc.initialized {
                     return f64::from(-f32::MAX);
                 }
@@ -138,11 +145,22 @@ impl NvseAnimGame for Game<'_> {
                 sc.current_time + dg * freq
             } else {
                 self.script_sequence_clock(actor, first) + sequence.clock_offset
+            };
+            // A clamped (play-once) clip holds its last frame, and its time stays at the
+            // clip's end: Realtime Pip-Boy Map lowers the Pip-Boy when `GetAnimCurrentTime
+            // "RealtimePipBoy\Check.kf" == 2` (the clip is 2.0 s); with the clock running on
+            // past it, the map never went down and the Pip-Boy key stayed disabled
+            // [observed: NVForever with the Nuclear Sunset mod list, 2026-12-03; documented: Gamebryo CLAMP cycle].
+            match self.knvse.sequences.get(&key).and_then(play_once_end) {
+                Some(end) if t.is_finite() => t.min(end),
+                _ => t,
             }
         } else if let Some(pose) = self.knvse.pipboy_sequence.as_ref()
             .filter(|pose| actor == FormId::PLAYER_REF && first && pose.path == key)
         {
             pose.time
+        } else if let Some(clip) = self.weapon_clip_at(actor, first, path) {
+            f64::from(clip.time)
         } else {
             self.script_sequence_clock(actor, false) + self.knvse.offsets.get(&(actor, key)).copied().unwrap_or(0.0)
         }
@@ -156,6 +174,7 @@ pub(crate) trait NvseAnimOwn {
     fn script_sequence_clock(&self, actor: FormId, first: bool) -> f64;
     fn playing_sequences(&self, a: FormId) -> Vec<String>;
     fn playing_sequences_for(&self, a: FormId, first: bool) -> Vec<String>;
+    fn weapon_clip_at(&self, a: FormId, first: bool, path: &str) -> Option<&WeaponClip>;
 }
 
 impl NvseAnimOwn for Game<'_> {
@@ -203,7 +222,10 @@ impl NvseAnimOwn for Game<'_> {
             if sequence.auto_finish && sequence.stopped.is_none() {
                 if let Some(info) = self.knvse.sequences.get(&key.2) {
                     let t = self.script_sequence_time_for(key.0, &sequence.path, key.1);
-                    if t.is_finite() && info.cycle == 2 && t * info.frequency >= info.end - info.begin {
+                    // Against the very end the time is held at: `end / frequency * frequency`
+                    // can round to just under `end`, and the clip would never finish.
+                    let ended = play_once_end(info).map_or(t * info.frequency >= info.end - info.begin, |end| t >= end);
+                    if t.is_finite() && info.cycle == 2 && ended {
                         stop.push(key.clone());
                     }
                 }
@@ -266,15 +288,22 @@ impl NvseAnimOwn for Game<'_> {
             |&(value, at)| value + now - at)
     }
 
-    /// The sequences an actor plays as far as this side knows: its body's clip, then
-    /// what scripts played.
+    /// The weapon clip at `path` while the actor plays it; the player's only in the view
+    /// it is told for, the one in use.
+    fn weapon_clip_at(&self, a: FormId, first: bool, path: &str) -> Option<&WeaponClip> {
+        let current = a != FormId::PLAYER_REF || first == self.senses.first_person;
+        self.senses.anim.get(&a).filter(|_| current)?.weapon_clip.as_ref().filter(|c| same(&c.path, path))
+    }
+
+    /// The sequences an actor plays as far as this side knows: its body's clip, the
+    /// weapon clip over it, then what scripts played.
     fn playing_sequences(&self, a: FormId) -> Vec<String> {
         self.playing_sequences_for(a, a == FormId::PLAYER_REF && self.senses.first_person)
     }
 
     fn playing_sequences_for(&self, a: FormId, first: bool) -> Vec<String> {
         let current = a != FormId::PLAYER_REF || first == self.senses.first_person;
-        let mut v: Vec<String> = self.senses.anim.get(&a).filter(|_|current).and_then(|s| s.clip.clone()).into_iter().collect();
+        let mut v: Vec<String> = self.senses.anim.get(&a).filter(|_|current).into_iter().flat_map(|s| s.clip.clone().into_iter().chain(s.weapon_clip.as_ref().map(|c| c.path.to_string()))).collect();
         let mut active:Vec<_> = self.anim_paths.sequences.iter().filter(|((actor,view,_),s)|*actor==a && *view==first && s.stopped.is_none()).map(|(_,s)|s).collect();
         active.sort_by_key(|s|s.serial);
         v.extend(active.into_iter().map(|s|s.path.clone()));
@@ -424,10 +453,14 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let path = text(args, 0);
             XVal::Num(f64::from(u8::from(g.playing_sequences(a).iter().any(|p| same(p, &path)))))
         }
-        // Eight slots, the body's clip first [observed: an array of 8, [0] filled].
+        // Eight slots by sequence type, the body's clip first [observed: an array of 8, [0]
+        // filled], a weapon clip in the weapon's [hypothesis: the slot is the sequence type].
         "getplayinganimsequencepaths" => {
             let mut v: Vec<XVal> = g.senses.anim.get(&a).and_then(|s| s.clip.clone()).into_iter().map(XVal::Str).collect();
             v.resize(8, XVal::Str(String::new()));
+            if let Some(clip) = g.senses.anim.get(&a).and_then(|s| s.weapon_clip.as_ref()) {
+                v[crate::nvse_knvse::WEAPON_SEQUENCE as usize] = XVal::Str(clip.path.to_string());
+            }
             list(g, v)
         }
         "getactiveanims" => {
@@ -439,13 +472,15 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         "isanimplayingalt" => {
             let want = text(args, 0);
             let pipboy = a == FormId::PLAYER_REF && want.eq_ignore_ascii_case("pipboy") && g.knvse.pipboy_sequence.is_some();
-            let locomotion = g.senses.anim.get(&a).and_then(|s| s.group).is_some_and(|gr| gr.eq_ignore_ascii_case(&want));
-            XVal::Num(f64::from(u8::from(pipboy || locomotion)))
+            let body = g.senses.anim.get(&a).is_some_and(|s| s.plays_group(&want));
+            XVal::Num(f64::from(u8::from(pipboy || body)))
         }
         "getanimationsbyanimgroup" => {
             let want = text(args, 0);
             let st = g.senses.anim.get(&a);
-            let v = st.filter(|s| s.group.is_some_and(|gr| gr.eq_ignore_ascii_case(&want))).and_then(|s| s.clip.clone()).into_iter().map(XVal::Str).collect();
+            let body = st.filter(|s| s.group.is_some_and(|gr| gr.eq_ignore_ascii_case(&want))).and_then(|s| s.clip.clone());
+            let weapon = st.filter(|s| s.weapon_group().is_some_and(|w| w.eq_ignore_ascii_case(&want))).and_then(|s| s.weapon_clip.as_ref()).map(|c| c.path.to_string());
+            let v = body.into_iter().chain(weapon).map(XVal::Str).collect();
             list(g, v)
         }
         _ => return None,

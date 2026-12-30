@@ -1,7 +1,7 @@
 //! Slot machines at the casinos (docs/spec-notes/slots.md): the reels laid out from the
 //! casino record's reel stops, a spin, the payline's payout as the machine's payout screen
 //! lists it, and the bet's limits. The casino record, the player's earnings and the
-//! winnings levels are `crate::casino`'s; the engine draws the menu (nvf-play `slots`).
+//! winnings levels are `crate::casino`'s; the engine draws the menu (nvf-minigames `slots`).
 
 use crate::game::Game;
 use fnv_sim::FormId;
@@ -59,24 +59,93 @@ pub fn reel(stops: &[u32; SYMBOLS]) -> Vec<u8> {
     out
 }
 
-/// A spin: the stop each reel comes to rest on, each stop as likely [hypothesis].
+/// A plain spin: the stop each reel comes to rest on, each stop as likely [design: a shared
+/// machine's, whose host does not know the player's Luck; alone, [`spin_with_luck`]].
 pub fn spin(rng: &mut ChaCha8Rng, reel_len: usize) -> [usize; REELS] {
     let n = reel_len.max(1) as u32;
     [(rng.next_u32() % n) as usize, (rng.next_u32() % n) as usize, (rng.next_u32() % n) as usize]
 }
 
-/// A spin with the player's Luck tilt (`crate::casino::luck_tilt`, casino-luck.md §5): a
-/// line that pays nothing is spun once more with a high Luck's chance, a paying one with
-/// a low Luck's; the second spin stands [hypothesis: the original's way is not in the
-/// data].
-pub fn spin_with_luck(rng: &mut ChaCha8Rng, reel: &[u8], tilt: f64) -> [usize; REELS] {
-    let n = reel.len().max(1);
-    let stops = spin(rng, n);
-    let pays = multiple(line_at(reel, stops)) > 0;
-    if crate::casino::luck_redraws(tilt, pays, rng) {
-        return spin(rng, n);
+/// The original's odds by Luck (casino-luck.md §5) [observed: the reels' stops in pictures;
+/// hypothesis: the rule, which passed a test on 27,000 new spins]. Its reels show 7
+/// symbols and 6 blanks, each as likely: how many of the 13 x 13 x 13 ways show one cherry,
+/// two cherries and three of a kind.
+const PLAIN: [f64; 3] = [3.0 * 12.0 * 12.0, 3.0 * 12.0, 7.0];
+const WAYS: f64 = 13.0 * 13.0 * 13.0;
+/// Below Luck 5 each level takes this share of the wins away.
+const UNLUCKY: f64 = 0.1;
+/// From Luck 5 a spin is dealt by Luck itself with chance ((Luck - 4) / 12)², always with these
+/// shares of one cherry, two cherries and three of a kind; the rest is lost.
+const DEALT: [f64; 3] = [0.62, 0.04, 0.14];
+/// The part of those of which the machine says "You feel lucky.", from Luck 6.
+const SAID: [f64; 3] = [0.60, 0.0, 0.13];
+
+/// The chance that Luck deals the spin itself.
+fn dealt(luck: u8) -> f64 {
+    (f64::from(luck.clamp(4, 10) - 4) / 12.0).powi(2)
+}
+
+/// A line's kind, for the odds by Luck: nothing, one cherry, two cherries, three of a kind.
+fn kind(line: [u8; REELS]) -> usize {
+    match multiple(line) {
+        0 => 0,
+        m if m == W_PAY[0] => 1,
+        m if m == W_PAY[1] => 2,
+        _ => 3,
     }
-    stops
+}
+
+/// [`kinds`] of the shipped reels, two stops of each symbol.
+const SHIPPED: [u32; 4] = [2304, 336, 48, 56];
+
+/// How many of the reels' stops, taken three at a time, show each kind of line.
+fn kinds(reel: &[u8]) -> [u32; 4] {
+    let mut n = [0; 4];
+    for i in 0..reel.len().pow(REELS as u32) {
+        n[kind(line_at(reel, stops_at(reel.len(), i)))] += 1;
+    }
+    n
+}
+
+/// The `i`th of the ways three reels of `n` stops can stand.
+fn stops_at(n: usize, i: usize) -> [usize; REELS] {
+    [i % n, i / n % n, i / n / n]
+}
+
+/// A spin at the player's Luck level (`crate::casino::luck_level`, casino-luck.md §5), and
+/// whether a win of it opens with "You feel lucky.". The kind of line is drawn first, plainly
+/// or by Luck, then one of the stops that show such a line, each as likely. A record with
+/// other reel stops moves the odds by as much as its reels make a kind likelier or rarer than
+/// the shipped reels [design: every shipped casino has two stops of each symbol].
+pub fn spin_with_luck(rng: &mut ChaCha8Rng, reel: &[u8], luck: u8) -> ([usize; REELS], bool) {
+    if reel.is_empty() {
+        return (spin(rng, 1), false);
+    }
+    let mut unit = || f64::from(rng.next_u32()) / (f64::from(u32::MAX) + 1.0);
+    let (lucky, mut roll) = (unit() < dealt(luck), unit());
+    let stands = 1.0 - UNLUCKY * f64::from(5 - luck.clamp(1, 5));
+    let odds: [f64; 3] = std::array::from_fn(|k| if lucky { DEALT[k] } else { stands * PLAIN[k] / WAYS });
+    let (here, all) = (kinds(reel), reel.len().pow(REELS as u32) as f64);
+    let share = |k: usize| odds[k] * (f64::from(here[k + 1]) / all) / (f64::from(SHIPPED[k + 1]) / STOPS.pow(REELS as u32) as f64);
+    // Reels with next to nothing but winning lines: no more than certain.
+    roll *= (0..3).map(share).sum::<f64>().max(1.0);
+    let (mut want, mut said) = (0, false);
+    for k in 0..3 {
+        if roll < share(k) {
+            want = k + 1;
+            said = lucky && luck > 5 && roll < share(k) * SAID[k] / DEALT[k];
+            break;
+        }
+        roll -= share(k);
+    }
+    if here[want] == 0 {
+        // Reels that always pay have no losing line to show.
+        return (spin(rng, reel.len()), false);
+    }
+    let nth = rng.next_u32() % here[want];
+    let n = reel.len();
+    let mut showing = (0..n.pow(REELS as u32)).map(|i| stops_at(n, i)).filter(|&s| kind(line_at(reel, s)) == want);
+    (showing.nth(nth as usize).unwrap_or([0; REELS]), said)
 }
 
 /// The payline's symbols with the reels stopped at `stops`.
@@ -270,28 +339,63 @@ mod tests {
         assert_eq!(Limits::new(0, 0), Limits { min_bet: 1, max_bet: 1 });
     }
 
-    #[test]
-    fn luck_tilts_the_reels_slightly() {
-        let r = reel(&[2; 7]);
-        let rate = |luck: f64| {
-            let mut rng = ChaCha8Rng::seed_from_u64(21);
-            let n = 200_000;
-            let tilt = crate::casino::luck_tilt_by(luck, crate::casino::TEST_STEP);
-            (0..n).filter(|_| multiple(line_at(&r, spin_with_luck(&mut rng, &r, tilt))) > 0).count() as f64 / n as f64
-        };
-        // A paying line, straight: a cherry on the left (1/7) or three of a symbol 1-6
-        // (6 x 1/343).
-        let p = 1.0 / 7.0 + 6.0 / 343.0;
-        let (low, mid, high) = (rate(1.0), rate(5.0), rate(10.0));
-        assert!((mid - p).abs() < 0.004, "{mid}");
-        assert!((high - (p + (1.0 - p) * 0.10 * p)).abs() < 0.004, "{high}");
-        assert!((low - (p - p * 0.08 * (1.0 - p))).abs() < 0.004, "{low}");
-        assert!(low < mid && mid < high);
-        // Neutral Luck spins exactly as the plain reels.
-        let (mut a, mut b) = (ChaCha8Rng::seed_from_u64(4), ChaCha8Rng::seed_from_u64(4));
-        for _ in 0..100 {
-            assert_eq!(spin_with_luck(&mut a, &r, 0.0), spin(&mut b, r.len()));
+    /// Shares of losses, single cherries, two cherries and threes over `n` spins.
+    fn shares(r: &[u8], luck: u8, n: usize) -> [f64; 4] {
+        let mut rng = ChaCha8Rng::seed_from_u64(21);
+        let mut c = [0.0; 4];
+        for _ in 0..n {
+            c[kind(line_at(r, spin_with_luck(&mut rng, r, luck).0))] += 1.0;
         }
+        c.map(|x| x / n as f64)
+    }
+
+    #[test]
+    fn luck_gives_the_originals_odds() {
+        let r = reel(&[2; 7]);
+        assert_eq!(kinds(&r), SHIPPED);
+        // The original's spins at Luck 1 to 10 (casino-luck.md §2): all, one cherry, of these
+        // with "You feel lucky.", two cherries, three of a kind, of these with it.
+        let counts: [[u32; 6]; 10] = [
+            [8_000, 950, 0, 85, 15, 0],
+            [8_000, 1_150, 0, 91, 23, 0],
+            [8_120, 1_249, 0, 123, 22, 0],
+            [8_000, 1_369, 0, 126, 23, 0],
+            [10_180, 2_092, 0, 200, 32, 0],
+            [14_000, 2_967, 217, 231, 101, 51],
+            [14_000, 3_188, 579, 262, 156, 100],
+            [16_000, 3_935, 1_024, 313, 251, 185],
+            [14_000, 3_787, 1_480, 275, 414, 349],
+            [20_000, 5_962, 2_954, 441, 753, 657],
+        ];
+        let mut rng = ChaCha8Rng::seed_from_u64(10500);
+        for (i, want) in counts.iter().enumerate() {
+            let (luck, n) = (i as u8 + 1, 40_000);
+            let mut got = [0.0; 6];
+            for _ in 0..n {
+                let (stops, said) = spin_with_luck(&mut rng, &r, luck);
+                let k = kind(line_at(&r, stops));
+                assert!(!said || luck > 5 && (k == 1 || k == 3));
+                got[[0, 1, 3, 4][k]] += 1.0 / n as f64;
+                if said {
+                    got[[0, 2, 0, 5][k]] += 1.0 / n as f64;
+                }
+            }
+            for (g, w) in got.iter().zip(want).skip(1) {
+                assert!((g - f64::from(*w) / f64::from(want[0])).abs() < 0.013, "Luck {luck}: {got:?} against {want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_records_reels_still_count() {
+        // More cherries on the reels: more cherries on the line. None: none.
+        let (plain, many, none) = (reel(&[2; 7]), reel(&[1, 2, 2, 2, 2, 1, 4]), reel(&[3, 3, 2, 2, 2, 2, 0]));
+        let (p, m, z) = (shares(&plain, 5, 20_000), shares(&many, 5, 20_000), shares(&none, 5, 20_000));
+        assert!(m[1] > 1.4 * p[1], "{m:?} {p:?}");
+        assert_eq!((z[1], z[2]), (0.0, 0.0));
+        // One symbol only: the line always pays. No reel at all: nothing to stop on.
+        assert_eq!(shares(&[W; 14], 1, 500)[3], 1.0);
+        assert_eq!(spin_with_luck(&mut ChaCha8Rng::seed_from_u64(1), &[], 5), ([0; REELS], false));
     }
 
     #[test]

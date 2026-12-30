@@ -584,6 +584,11 @@ pub fn validate_optional_model_path(model: Option<&str>) -> Result<(), String> {
             }
             return Ok(());
         }
+        if crate::phase2a::is_game_asset_path(path) && lower.ends_with(".nif") {
+            return Err(format!(
+                "game:/ .nif models are not loaded yet for content forms (use a glTF asset; see #8779): `{path}`"
+            ));
+        }
         validate_asset_path(path, MODEL_ASSET_EXTS, true, "model")?;
     }
     Ok(())
@@ -1151,6 +1156,13 @@ pub trait Phase2cHost: Send + Sync {
 
     /// Deliver committed commands and scope events in exact chronological order.
     fn apply_actions(&self, actions: &[Phase2cAction]);
+
+    /// The live reference that a `spawn-world-ref` id became, for the gameplay calls
+    /// (`script.call`, `actors`, `inventory`, `refs`; #8461). Ids this host did not
+    /// allocate, or not yet made into a reference, come back unchanged.
+    fn resolve_world_ref(&self, ref_id: u32) -> u32 {
+        ref_id
+    }
 
     /// The co-op players who are down now, as this game sees them (`coop-net` peer
     /// ids; `coop-revive-v04.downed-peers`).

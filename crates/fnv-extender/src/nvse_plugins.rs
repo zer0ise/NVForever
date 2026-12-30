@@ -41,10 +41,41 @@ fn list(g: &mut Game, items: Vec<XVal>) -> XVal {
 }
 
 /// The script extender files NVForever stands in for, by name without `.dll`, without
-/// regard to case; a name with `.dll` is not found [observed: plugins1 and plugins2, the
-/// five plugins of the owner's Data\NVSE\Plugins and the extender's own nvse_1_4 and
-/// nvse_steam_loader give 1, "jip_nvse.dll" 0].
-const DLLS: [&str; 7] = ["jip_nvse", "johnnyguitar", "showoffnvse", "knvse", "mcm", "nvse_1_4", "nvse_steam_loader"];
+/// regard to case; a name with `.dll` is not found [observed: plugins1, plugins2, and
+/// `tools/capture/nvse/catalogs/extender_plugin_versions_observed.json`: bare stems give
+/// 1, names with `.dll` suffix give 0; zero DLL or source consulted].
+///
+/// The first 16 entries below have committed `IsDLLLoaded` observations (plugins1/2 and
+/// `extender_plugin_versions_observed.json`); the final 6 entries are `[hypothesis]` from
+/// each plugin's shipped DLL filename pending dedicated `IsDLLLoaded` probes (observer
+/// check 119).
+const DLLS: [&str; 22] = [
+    // [observed: plugins1 and plugins2]
+    "jip_nvse",
+    "johnnyguitar",
+    "showoffnvse",
+    "knvse",
+    "mcm",
+    "nvse_1_4",
+    "nvse_steam_loader",
+    // [observed: tools/capture/nvse/catalogs/extender_plugin_versions_observed.json]
+    "mlf",
+    "supnvse",
+    "anhnvse",
+    "climatecontrol",
+    "ttw_nvse",
+    "bookmenurestored",
+    "nvse_extender",
+    "vanillapluginsplus",
+    "cacheui",
+    // [hypothesis: shipped DLL file stems; IsDLLLoaded not yet captured in tools/capture]
+    "ui_organizer",
+    "improved_console",
+    "hnvse",
+    "engineoptimizations",
+    "highreslocalmaps",
+    "nvse_stewie_tweaks",
+];
 
 /// ShowOff's easing of `t` (0–1) by name and mode, 0 in, 1 out, 2 in-out, the Penner
 /// curves; an unknown name gives -1 [observed: plugins1 and plugins2, quad, cubic, quart,
@@ -165,9 +196,6 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             }
             zero
         }
-        // An entry point's second value; none reads -1 and the setter leaves it
-        // [observed: plugins1, Toughness's first entry].
-        "getnthperkentryvalue2" | "setnthperkentryvalue2" => XVal::Num(-1.0),
         // [observed: plugins1, Recipe127mm 4 inputs, the first 00140AAA; category
         // 00153621, subcategory 0013E44E; w6d2p2_29_lutana_list_getters_empty_and_types:
         // non-RCPE returns ar_Null (-1)]. Returning ar_Null on an empty valid RCPE is [hypothesis].
@@ -254,7 +282,12 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         "isdllloaded" => {
             let n = text(args, 0).to_ascii_lowercase();
-            yes(DLLS.contains(&n.as_str()))
+            // `"pn_nvse"` [observed: extender_plugin_versions_observed.json]; `"yui"`
+            // [hypothesis: shipped `yUI.dll` stem, IsDLLLoaded not yet captured].
+            let loaded = DLLS.contains(&n.as_str())
+                || (n == "yui" && g.yui_installed())
+                || (n == "pn_nvse" && g.pn_nvse_installed());
+            yes(loaded)
         }
         // `on [updateRunningFlag]`: returns 1; when `updateRunningFlag` is non-zero,
         // also updates the player's running flag immediately [observed:
@@ -477,18 +510,6 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             };
             g.field_overrides.insert((w, sub), XVal::Ref(model));
             zero
-        }
-        // `armor modelID(1-4) index3D`, success(0/1) [documented: ClearArmorAltTexture].
-        // NVForever keeps no alternate textures on armour models [hypothesis], so there is
-        // nothing at any index to clear (0), while clearing them all (-1) succeeds on
-        // modelID 1..=4 and fails (0) on modelID 0 or 5 or index 0 or 99 [observed:
-        // plugin-odds, armour 00020423 model 1: index -1 gave 1, index 0 gave 0; observed
-        // 2026-11-24: `w6t2_30_jg5_get_weapons_for_mod_and_armor_alt_tex`
-        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
-        // `clr(1m1=1,10=0,4m1=1,0m1=0,5m1=0,199=0)`; zero DLL, PDB, or third-party source
-        // consulted]; no form gives 0 [hypothesis].
-        "cleararmoralttexture" => {
-            yes(form(args, 0).is_some() && (1.0..=4.0).contains(&num(args, 1, 0.0)) && num(args, 2, 0.0) == -1.0)
         }
         // `set|remove function flag [quest]` [documented: SetJohnnyOnStartQuestEventHandler].
         "setjohnnyonstartquesteventhandler" | "setjohnnyonstopquesteventhandler" => {
@@ -721,7 +742,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             // every sub-type answered "moving", so Enhanced Movement's sprint, which
             // stays off while `IsAnimPlayingEx 2 5` (a jump) holds, never started.
             let group = st.group.unwrap_or("");
-            let jump = group.starts_with("Jump");
+            let jump = st.jump.is_some() || group.starts_with("Jump");
             let flags = num(args, 2, 0.0) as i64;
             let variation = (flags & 1 == 0 || group.starts_with("Fast")) && flags & 2 == 0 && (flags & 4 == 0 || group.starts_with("Turn"));
             // Miscellaneous (category 1): sub-type 0 any, 1 Idle, 2 (Un-)Equip/Holster,
@@ -740,8 +761,19 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                 (2, 0) => (moving || jump) && variation,
                 (2, 5) => jump,
                 (2, s) => variation && st.moving == [MoveDir::None, MoveDir::Forward, MoveDir::Backward, MoveDir::Left, MoveDir::Right].get(s.clamp(0, 4) as usize).copied().unwrap_or(MoveDir::None) && moving,
-                (3, _) => st.action.is_some_and(|x| matches!(x, AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn)),
-                (4, _) => st.action.is_some_and(|x| matches!(x, AnimAction::Reload | AnimAction::ReloadOpen)),
+                // Attack: the sub-type and the variation flags from the attack clip's group
+                // [documented: GECK wiki IsAnimPlayingEx].
+                (3, sub) => {
+                    let attacking = st.action.is_some_and(|x| matches!(x, AnimAction::Attack | AnimAction::FollowThrough | AnimAction::AttackReturn));
+                    let clip = st.weapon_group().and_then(attack_type);
+                    (sub == 0 && flags == 0 && attacking) || clip.is_some_and(|(is, has)| (sub == 0 || sub == is) && has & flags == flags)
+                }
+                (4, _) => {
+                    st.action.is_some_and(|x| matches!(x, AnimAction::Reload | AnimAction::ReloadOpen))
+                        || st.weapon_group().is_some_and(|g| g.get(..6).is_some_and(|r| r.eq_ignore_ascii_case("reload")))
+                }
+                // Weapon jam [documented: the same page].
+                (5, _) => st.action == Some(AnimAction::Jam) || st.weapon_group().is_some_and(|g| g.get(..3).is_some_and(|j| j.eq_ignore_ascii_case("jam"))),
                 _ => false,
             })
         }
@@ -814,3 +846,45 @@ mod w6d10_mapmarker_rep_tests;
 #[cfg(test)]
 #[path = "w6d11_listaddarray_tests.rs"]
 mod w6d11_listaddarray_tests;
+
+/// IsAnimPlayingEx's attack sub-types from 1, and `AttackPower` 23 [documented: GECK wiki
+/// IsAnimPlayingEx].
+const ATTACK_TYPES: [&str; 22] = [
+    "AttackLeft", "AttackRight", "Attack3", "Attack4", "Attack5", "Attack6", "Attack7", "Attack8", "Attack9", "AttackLoop", "AttackSpin",
+    "AttackSpin2", "AttackThrow", "AttackThrow2", "AttackThrow3", "AttackThrow4", "AttackThrow5", "AttackThrow6", "AttackThrow7", "AttackThrow8",
+    "PlaceMine", "PlaceMine2",
+];
+
+/// The sub-type and variation flags (1 up, 2 down, 4 iron sights) IsAnimPlayingEx gives the
+/// attack group spelt `group`; `None` for another group. Every power attack is `AttackPower`
+/// [hypothesis: the page has one sub-type for the directional and custom ones].
+fn attack_type(group: &str) -> Option<(i64, i64)> {
+    let mut name = group.to_ascii_lowercase();
+    let mut flags = 0;
+    for (end, flag) in [("up", 1), ("down", 2), ("is", 4)] {
+        if let Some(cut) = name.strip_suffix(end) {
+            name = cut.to_string();
+            flags |= flag;
+        }
+    }
+    if name.starts_with("attack") && name.ends_with("power") {
+        return Some((23, flags));
+    }
+    ATTACK_TYPES.iter().position(|t| t.eq_ignore_ascii_case(&name)).map(|k| (k as i64 + 1, flags))
+}
+
+#[cfg(test)]
+mod attack_type_tests {
+    use super::attack_type;
+
+    #[test]
+    fn an_attack_group_gives_its_sub_type_and_flags() {
+        assert_eq!(attack_type("AttackLeft"), Some((1, 0)));
+        assert_eq!(attack_type("attackrightis"), Some((2, 4)));
+        assert_eq!(attack_type("AttackSpin2ISDown"), Some((12, 6)));
+        assert_eq!(attack_type("Attack9Up"), Some((9, 1)));
+        assert_eq!(attack_type("PlaceMine2"), Some((22, 0)));
+        assert_eq!(attack_type("AttackForwardPower"), Some((23, 0)));
+        assert_eq!(attack_type("ReloadA"), None);
+    }
+}

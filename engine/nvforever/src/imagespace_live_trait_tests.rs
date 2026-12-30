@@ -157,7 +157,7 @@ fn runtime(
         .init_resource::<nvf_play::terminal::TerminalScreen>()
         .init_resource::<nvf_play::lockpick::LockpickScreen>()
         .init_resource::<nvf_play::console::Console>()
-        .init_resource::<nvf_play::poker::PokerScreen>()
+        .init_resource::<nvf_minigames::poker::PokerScreen>()
         .init_resource::<nvf_play::credits::Credits>()
         .init_resource::<Assets<Image>>()
         .add_message::<bevy::input::mouse::MouseWheel>()

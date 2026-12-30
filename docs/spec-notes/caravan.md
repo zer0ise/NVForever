@@ -3,7 +3,7 @@
 The original's Caravan card game: a dialogue line runs `ShowCaravanMenu` and the player
 bets caps against the speaker, builds a deck of at least 30 cards from the cards they own
 and plays three caravans against the speaker's three. Rules and the opponent:
-`fnv_game::caravan`; the menu: nvf-play `caravan.rs` (drawn flat in `caravan/screen.rs`
+`fnv_game::caravan`; the menu: nvf-minigames `caravan.rs` (drawn flat in `caravan/screen.rs`
 from the game's textures).
 
 Sources: FalloutNV.esm (the CCRD and CDCK records, the dialogue result scripts, the card
@@ -239,7 +239,7 @@ Misc statistics: Caravan Games Won and Caravan Games Lost are counted (misc-stat
 ## 9. Better Caravan INI compatibility
 
 Clean-room support for `BetterCaravan.ini` (`crates/fnv-game/src/caravan.rs`,
-`engine/nvf-play/src/caravan.rs`, `engine/nvf-play/src/caravan/screen.rs`).
+`engine/nvf-minigames/src/caravan.rs`, `engine/nvf-minigames/src/caravan/screen.rs`).
 
 **Sources and provenance.** All 16 key names, `[Better Caravan]` section name, install
 path (`Data\NVSE\Plugins\BetterCaravan.ini`), and key meanings come strictly from

@@ -11,6 +11,13 @@
   verify                        the scenario folder (after a merge, and in CI): each file holds
                                 one scenario named as the file is, no name twice, the rules a
                                 healthy file keeps (smoke/integrity.py), no old scenarios.toml
+  data-tests --data D [--cargo C] [--verbose]
+                                the Rust tests that need game data (docs/game-data-tests.md's table),
+                                with NVF_REQUIRE_GAME_DATA=1: one PASS/FAIL line per test binary
+                                (smoke/datatests.py, #7913)
+  known-failing [--all] [--states FILE]
+                                the known_failing marks whose issues are all closed, for the monthly
+                                sweep; one gh api graphql call per 100 issues (smoke/sweep.py, #7916)
   migrate [--base REV]          move the scenarios of the old single file tools/smoke/scenarios.toml
                                 (a branch made before #7965) into tools/smoke/scenarios/, then
                                 delete it (smoke/migrate.py)
@@ -72,9 +79,10 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
-from . import choose, fallback, front, integrity, migrate, misses, slots
+from . import choose, datatests, dataview, fallback, front, integrity, migrate, misses, slots, sweep
 from .expect import ScenarioError
 from .plan import Launch, plan, split_args, window_size
 from .runner import (Env, Locks, Verdict, default_lock_paths, exe_freshness, judge, missing_data_files,
@@ -92,6 +100,18 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python tools/smoke", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("data-tests", help="the Rust tests that need game data (docs/game-data-tests.md)")
+    d.add_argument("--repo", type=Path, default=REPO)
+    d.add_argument("--data", default=None, help="game Data folder (default NVF_DATA or FNVLAB_DATA_DIR)")
+    d.add_argument("--cargo", default=None, help="the cargo to run (default cargo on the PATH)")
+    d.add_argument("--verbose", action="store_true",
+                   help="print a failing binary's whole output (to the terminal only; it can hold game text)")
+    k = sub.add_parser("known-failing", help="the known_failing marks whose issues are all closed")
+    k.add_argument("--scenarios", type=Path, default=SCENARIOS)
+    k.add_argument("--repo", type=Path, default=REPO)
+    k.add_argument("--all", action="store_true", help="every mark with its issues' states")
+    k.add_argument("--states", type=Path, default=None,
+                   help="a JSON object of issue number to OPEN/CLOSED, instead of asking GitHub")
     for name in ("run", "plan", "check", "list", "verify", "migrate"):
         q = sub.add_parser(name)
         q.add_argument("--scenarios", type=Path, default=SCENARIOS,
@@ -624,7 +644,15 @@ def run_launches(launches: list[Launch], env: Env, locks, jobs: int, a, say) -> 
         if others:
             skip(i, f"{', '.join(others)} only")
             return
-        code, err, secs = run_launch(x, env, locks)
+        use = env
+        if x.plain_data:
+            try:
+                view = dataview.build(env.data, env.out, env.masters, x.scenarios[0].data_files)
+            except dataview.ViewError as e:
+                skip(i, str(e))
+                return
+            use = replace(env, data=str(view))
+        code, err, secs = run_launch(x, use, locks)
         with out:
             judge_launch(x, env, code, err, secs, a, say, results[i])
             if any(v.status == "FAIL" for v in results[i]):
@@ -717,6 +745,10 @@ def main(argv=None) -> int:
     a = parser().parse_args(argv)
     say = lambda s: print(s, flush=True)  # noqa: E731
     a.repo = a.repo.resolve()
+    if a.cmd == "data-tests":
+        return datatests.main(a, say)
+    if a.cmd == "known-failing":
+        return sweep.main(a, say)
     if a.cmd == "migrate":
         try:
             return cmd_migrate(a, say)

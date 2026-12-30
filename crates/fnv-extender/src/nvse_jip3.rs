@@ -181,16 +181,35 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             }
             zero
         }
-        // `[count] [clearOwner]`: the inventory reference's items dropped beside their
-        // container, as Drop does [documented: DropMeAlt].
+        // `[count] [clearOwnership]`: drops up to `count` (all when omitted or `<= 0`)
+        // from an inventory reference's container, honoring `clearOwnership` and
+        // triggering `OnDrop` [documented: GECK wiki DropMeAlt]; see
+        // `docs/spec-notes/jip-drop-alt.md` for [design] details (pre-`OnDrop`
+        // ownership clearing and `SetEventHandler` vs item-block dispatch order) and
+        // remaining limitations.
         "dropmealt" => {
             let Some((c, item)) = subject.and_then(|r| g.temp_item(r)) else { return Some(Ok(zero)) };
             let have = g.world.inventory_mut(c).map(|inv| inv.count(item)).unwrap_or(0);
             let want = num(args, 0, 0.0) as i32;
+            let clear_owner = num(args, 1, 0.0) != 0.0;
             let n = if want <= 0 { have } else { want.min(have) };
             if n > 0 {
-                if let Err(e) = fnv_game::functions::console::call_words(g, Some(c), "Drop", &[format!("{:08X}", item.0), n.to_string()], "DropMeAlt") {
-                    return Some(Err(e));
+                g.itr_before_weapon_stack_drop(c, item, n, fnv_sim::inventory::Pick::ANY);
+                let made = match g.world.drop_item(c, item, n) {
+                    Ok(made) => made,
+                    Err(e) => return Some(Err(e.to_string())),
+                };
+                g.emit(fnv_game::trace::EventKind::ItemRemoved { from: c, item, count: n, silent: false });
+                for r in made {
+                    if clear_owner {
+                        if let Ok(state) = g.world.get(r) {
+                            state.extra.owner = None;
+                        }
+                        g.showoff.temp_owners.remove(&r);
+                    }
+                    fnv_game::functions::objects::note_created(g, r);
+                    g.dispatch_event("OnDrop", vec![XVal::Ref(c.0), XVal::Ref(r.0)], Some(c));
+                    g.item_event(c, item, fnv_game::game::event::ON_DROP, Some(fnv_script::vm::Value::Ref(c.0)));
                 }
             }
             zero

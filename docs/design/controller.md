@@ -129,8 +129,8 @@ this branch. Test fixtures use synthetic inputs, not game data.
 |---|---|
 | `engine/nvf-play/src/aim_assist.rs:355` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/bindings.rs:1111, 1112, 1115` | `ActionButtons` / `ActionPads` (filtered). |
-| `engine/nvf-play/src/blackjack.rs:485` | `ActionButtons` / `ActionPads` (filtered). |
-| `engine/nvf-play/src/caravan.rs:684, 744` | `ActionButtons` / `ActionPads` (filtered). |
+| `engine/nvf-minigames/src/blackjack.rs:485` | `ActionButtons` / `ActionPads` (filtered). |
+| `engine/nvf-minigames/src/caravan.rs:684, 744` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/chargen/vigor.rs:226, 227` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/chargen.rs:330` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/companion_wheel.rs:328, 329` | `ActionButtons` / `ActionPads` (filtered). |
@@ -156,14 +156,14 @@ this branch. Test fixtures use synthetic inputs, not game data.
 | `engine/nvf-play/src/pipboy/stats/mod.rs:386` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/pipboy.rs:838, 858` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/player.rs:735` | `ActionButtons` / `ActionPads` (filtered). |
-| `engine/nvf-play/src/poker.rs:456` | `ActionButtons` / `ActionPads` (filtered). |
+| `engine/nvf-minigames/src/poker.rs:456` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/radio.rs:631` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/repair.rs:359` | `ActionButtons` / `ActionPads` (filtered). |
-| `engine/nvf-play/src/roulette.rs:420` | `ActionButtons` / `ActionPads` (filtered). |
+| `engine/nvf-minigames/src/roulette.rs:420` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/script_hud.rs:391` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/script_input.rs:255` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/script_quantity.rs:48` | `ActionButtons` / `ActionPads` (filtered). |
-| `engine/nvf-play/src/slots.rs:401` | `ActionButtons` / `ActionPads` (filtered). |
+| `engine/nvf-minigames/src/slots.rs:401` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/terminal.rs:746, 783` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/tiles/input.rs:195, 196, 197` | `ActionButtons` / `ActionPads` (filtered). |
 | `engine/nvf-play/src/tutorial_menu.rs:345, 350` | `ActionButtons` / `ActionPads` (filtered). |

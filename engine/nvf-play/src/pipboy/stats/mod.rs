@@ -417,7 +417,7 @@ pub struct Sources<'w> {
     sim: ResMut<'w, crate::sim::SimState>,
     script: Option<ResMut<'w, crate::script::ScriptState>>,
     play: Option<Res<'w, crate::PlayWorld>>,
-    p2c1: Option<Res<'w, crate::codemod_p2c1::Phase2c1Bridge>>,
+    p2c1: Option<Res<'w, crate::codemod_hooks::CodemodWorldHooks>>,
 }
 
 #[derive(SystemParam)]
@@ -612,7 +612,7 @@ pub fn prepare(
     let script = src.script.as_mut().map(|s| s.bypass_change_detection());
     let mut snap = read::snapshot(forms, src.sim.bypass_change_detection(), script);
     if let Some(p2c1) = src.p2c1.as_deref() {
-        for eff in p2c1.player_effect_lines() {
+        for eff in p2c1.0.player_effect_lines() {
             let changes: Vec<model::Change> = eff
                 .modifiers
                 .iter()
@@ -643,10 +643,10 @@ pub fn prepare(
                 .collect();
             let mods_text = model::changes_text(&changes);
             let cat = match eff.category {
-                fnv_codemod::phase2c1::EffectCategory::Buff => tr("Buff"),
-                fnv_codemod::phase2c1::EffectCategory::Debuff => tr("Debuff"),
-                fnv_codemod::phase2c1::EffectCategory::Chem => tr("Chem"),
-                fnv_codemod::phase2c1::EffectCategory::Disease => tr("Disease"),
+                crate::codemod_hooks::EffectCategoryView::Buff => tr("Buff"),
+                crate::codemod_hooks::EffectCategoryView::Debuff => tr("Debuff"),
+                crate::codemod_hooks::EffectCategoryView::Chem => tr("Chem"),
+                crate::codemod_hooks::EffectCategoryView::Disease => tr("Disease"),
             };
             let secs = eff.remaining_secs.max(0.0);
             let name = eff.name.clone();

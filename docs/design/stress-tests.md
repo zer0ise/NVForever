@@ -33,7 +33,7 @@ optional caller-supplied `--build-label TEXT`. Repetitions run serially in `run-
   The test adds its own aids on top.
 - **Its own home.** Each launch gets its own NVForever home, `<run>/<launch>.home`
   (`NVFOREVER_HOME`). Its run log and any crash reports
-  (`logs/crash-*.txt`, engine/nvforever/src/crash.rs) stay with it.
+  (`logs/crash-*.txt`, engine/nvf-platform/src/crash.rs) stay with it.
 - **Watched for progress.** Each test says which log lines count as progress. When no
   such line comes for `--hang` seconds, the run counts as hung: every thread's stack goes
   to `<launch>.stacks.txt` (tools/smoke `stacks.py`), and the process tree is killed.

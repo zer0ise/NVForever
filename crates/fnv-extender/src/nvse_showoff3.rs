@@ -544,13 +544,17 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let timer = text(args, 2).to_ascii_lowercase();
             let owner = form(args, 3).or_else(|| subject.filter(|_| args.len() < 4)).unwrap_or(FormId::PLAYER_REF);
             // Applied at the next frame (`Game::aux_timer_updates`).
-            let kind = if name.contains("start") {
+            let is_start = name.contains("start");
+            let kind = if is_start {
                 crate::nvse_showoff::AuxTimerHandlerKind::Start
             } else {
                 crate::nvse_showoff::AuxTimerHandlerKind::Update
             };
             g.showoff.pending_handlers.push((kind, set, f, timer, owner));
-            XVal::Num(1.0)
+            // SetOnAuxTimerUpdateHandler / SetOnTimerUpdateHandler return 0 on both
+            // registration and unregistration [observed: `fix_so_02_timer_update`:
+            // `reg(a=0..bad=0)|unreg(a=0..e=0)|cnt(50..50)`].
+            if is_start { XVal::Num(1.0) } else { zero }
         }
         // ---- a reference's radiation ----
         // XRAD, the rads a second a marker gives [documented: GetRadiationExtraData, 0

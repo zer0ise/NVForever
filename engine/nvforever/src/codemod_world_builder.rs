@@ -1,6 +1,6 @@
 //! Code Mods 0.3 Pillar 2 (`world-builder` / `world.build`) engine adapter (`engine/nvforever`).
 //!
-//! Connects `nvf_play::codemod_p3b::Phase3bBridge` to:
+//! Connects `nvf_codemods::codemod_p3b::Phase3bBridge` to:
 //! - `NavState::graph_mut()` for runtime local navmesh region baking & clean removal
 //! - `codemod_gltf` for Zero-ESP interior `.glb` shells (with static Rapier trimesh colliders) and `[E]` door portal visuals
 //! - `AudioOut` / `PcmSound` for looping Zero-ESP interior `ambient_audio`
@@ -16,8 +16,8 @@ use fnv_nav::{RuntimeNavRegion, Space, MAX_RUNTIME_REGION_TRIS};
 use fnv_world::lighting::CellLighting;
 use nvf_play::audio_out::{stop_sound, SoundCategory, StopReason};
 use nvf_play::sfx::PcmSound;
-use nvf_play::codemod_p2a::{decode_asset_bytes, Phase2aBridge, MAX_MOD_ASSET_BYTES};
-use nvf_play::codemod_p3b::{
+use nvf_codemods::codemod_p2a::{decode_asset_bytes, Phase2aBridge, MAX_MOD_ASSET_BYTES};
+use nvf_codemods::codemod_p3b::{
     EnvironmentKind, NavmeshPatchOp, Phase3bBridge, INTERIOR_SHELL_COLLIDER_FORM_ID,
 };
 use nvf_play::phys::PhysState;
@@ -41,9 +41,9 @@ pub struct WorldBuilderSystems;
 /// (`0xFE7F_E000..0xFE7F_EFFF`), leaving the last slot `0xFE7F_EFFF` for the active
 /// Zero-ESP interior `.glb` shell static trimesh collider.
 const SCULPT_COLLIDER_FORM_BASE: u32 =
-    nvf_play::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_BASE;
-const MAX_SCULPT_COLLIDERS: usize = (nvf_play::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_END
-    - nvf_play::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_BASE
+    nvf_codemods::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_BASE;
+const MAX_SCULPT_COLLIDERS: usize = (nvf_codemods::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_END
+    - nvf_codemods::codemods::host_api::phase3b::CODEMOD_SCULPT_COLLIDER_FORM_BASE
     - 1) as usize;
 
 /// Grid resolution per side for each conforming terrain sculpt pad visual & collider.
@@ -166,7 +166,7 @@ fn drive_world_builder_travels_and_events(
         if let (Some(script), Some(sim)) = (script.as_deref_mut(), sim.as_deref_mut()) {
             if let Some(rt) = script.rt.as_mut() {
                 for ev in events {
-                    nvf_play::codemods::dispatch_event_v03(rt, sim, ev);
+                    nvf_codemods::codemods::dispatch_event_v03(rt, sim, ev);
                 }
             }
         }
@@ -535,7 +535,7 @@ fn sync_world_builder_visuals(
                                                 Some((int_id, shell.clone()));
                                             if let Some(ref mut da) = destruct_assets {
                                                 da.register_target_collider_id(
-                                                    nvf_play::codemod_p2a::fnv_codemod::phase4b::DestructTarget::PropHandle(cell.token),
+                                                    nvf_codemods::codemod_p2a::fnv_codemod::phase4b::DestructTarget::PropHandle(cell.token),
                                                     INTERIOR_SHELL_COLLIDER_FORM_ID,
                                                 );
                                             }
@@ -601,7 +601,7 @@ fn sync_world_builder_visuals(
                                         Some((int_id, shell.clone()));
                                     if let Some(ref mut da) = destruct_assets {
                                         da.register_target_collider_id(
-                                            nvf_play::codemod_p2a::fnv_codemod::phase4b::DestructTarget::PropHandle(cell.token),
+                                            nvf_codemods::codemod_p2a::fnv_codemod::phase4b::DestructTarget::PropHandle(cell.token),
                                             INTERIOR_SHELL_COLLIDER_FORM_ID,
                                         );
                                     }
@@ -921,22 +921,22 @@ const V04_HEIGHTFIELD_COLLIDER_COUNT: u32 = 1024;
 
 struct LiveV04Chunk {
     owner_mod: String,
-    owner_gen: nvf_play::codemods::host_api::modifiers::InstanceGeneration,
-    spec: nvf_play::codemods::host_api::phase4c_world::StaticChunkSpec,
+    owner_gen: nvf_codemods::codemods::host_api::modifiers::InstanceGeneration,
+    spec: nvf_codemods::codemods::host_api::phase4c_world::StaticChunkSpec,
     entity: Option<Entity>,
     collider_id: Option<u32>,
 }
 
 struct LiveV04Heightfield {
     owner_mod: String,
-    owner_gen: nvf_play::codemods::host_api::modifiers::InstanceGeneration,
+    owner_gen: nvf_codemods::codemods::host_api::modifiers::InstanceGeneration,
     entity: Entity,
     collider_id: Option<u32>,
 }
 
 struct LiveV04StaticBatch {
     owner_mod: String,
-    owner_gen: nvf_play::codemods::host_api::modifiers::InstanceGeneration,
+    owner_gen: nvf_codemods::codemods::host_api::modifiers::InstanceGeneration,
     root: Entity,
     origin: [f32; 3],
     max_draw_distance: f32,
@@ -945,15 +945,15 @@ struct LiveV04StaticBatch {
 #[derive(Resource, Default)]
 struct WorldV04Runtime {
     chunks: std::collections::BTreeMap<
-        nvf_play::codemods::host_api::owned_handles::HandleToken,
+        nvf_codemods::codemods::host_api::owned_handles::HandleToken,
         LiveV04Chunk,
     >,
     heightfields: std::collections::BTreeMap<
-        nvf_play::codemods::host_api::owned_handles::HandleToken,
+        nvf_codemods::codemods::host_api::owned_handles::HandleToken,
         LiveV04Heightfield,
     >,
     batches: std::collections::BTreeMap<
-        nvf_play::codemods::host_api::owned_handles::HandleToken,
+        nvf_codemods::codemods::host_api::owned_handles::HandleToken,
         LiveV04StaticBatch,
     >,
     next_chunk_collider: u32,
@@ -978,7 +978,7 @@ impl WorldV04Runtime {
 }
 
 fn build_heightfield_mesh_and_tris(
-    spec: &nvf_play::codemods::host_api::phase4c_world::HeightfieldSpec,
+    spec: &nvf_codemods::codemods::host_api::phase4c_world::HeightfieldSpec,
 ) -> (Mesh, Vec<[f32; 3]>, Vec<[u32; 3]>) {
     let cols = spec.cols as usize;
     let rows = spec.rows as usize;
@@ -1036,7 +1036,7 @@ fn build_heightfield_mesh_and_tris(
 
 pub(crate) fn blend_lighting_override_into_cell(
     base: CellLighting,
-    ov: nvf_play::codemod_p4c_world::BlendedLightingOverride,
+    ov: nvf_codemods::codemod_p4c_world::BlendedLightingOverride,
 ) -> CellLighting {
     let w = ov.weight.clamp(0.0, 1.0);
     let mut out = base;
@@ -1159,7 +1159,7 @@ fn extract_all_collision_tris(
 fn sync_world_v04_streaming_and_lighting(
     mut commands: Commands,
     (p4c, p3b, p2a): (
-        Option<Res<nvf_play::codemod_p4c_world::Phase4cWorldBridge>>,
+        Option<Res<nvf_codemods::codemod_p4c_world::Phase4cWorldBridge>>,
         Option<Res<Phase3bBridge>>,
         Option<Res<Phase2aBridge>>,
     ),
@@ -1187,7 +1187,7 @@ fn sync_world_v04_streaming_and_lighting(
             .map(|s| s.0)
             .unwrap_or(CompressedImageFormats::NONE);
         let max_dim = budget.as_deref().map_or(2048, |b| b.max_texture_dim);
-        p4c.set_texture_capabilities(nvf_play::codemods::host_api::phase4c_world::TextureCaps {
+        p4c.set_texture_capabilities(nvf_codemods::codemods::host_api::phase4c_world::TextureCaps {
             bc7: formats.contains(CompressedImageFormats::BC),
             astc: formats.contains(CompressedImageFormats::ASTC_LDR),
             etc2: formats.contains(CompressedImageFormats::ETC2),
@@ -1203,7 +1203,7 @@ fn sync_world_v04_streaming_and_lighting(
     // 2. Drain `WorldV04EngineOp` queue.
     for op in p4c.drain_world_ops() {
         match op {
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::UpsertStaticChunk {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::UpsertStaticChunk {
                 owner,
                 token,
                 spec,
@@ -1227,7 +1227,7 @@ fn sync_world_v04_streaming_and_lighting(
                     },
                 );
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::RemoveStaticChunk { token } => {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::RemoveStaticChunk { token } => {
                 if let Some(old) = runtime.chunks.remove(&token) {
                     if let Some(e) = old.entity {
                         commands.entity(e).despawn();
@@ -1237,7 +1237,7 @@ fn sync_world_v04_streaming_and_lighting(
                     }
                 }
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::UpsertHeightfield {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::UpsertHeightfield {
                 owner,
                 token,
                 spec,
@@ -1286,7 +1286,7 @@ fn sync_world_v04_streaming_and_lighting(
                     },
                 );
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::RemoveHeightfield { token } => {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::RemoveHeightfield { token } => {
                 if let Some(old) = runtime.heightfields.remove(&token) {
                     commands.entity(old.entity).despawn();
                     if let (Some(cid), Some(p)) = (old.collider_id, phys.as_deref_mut()) {
@@ -1294,7 +1294,7 @@ fn sync_world_v04_streaming_and_lighting(
                     }
                 }
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::SpawnStaticBatch {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::SpawnStaticBatch {
                 owner,
                 token,
                 spec,
@@ -1353,12 +1353,12 @@ fn sync_world_v04_streaming_and_lighting(
                     },
                 );
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::RemoveStaticBatch { token } => {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::RemoveStaticBatch { token } => {
                 if let Some(old) = runtime.batches.remove(&token) {
                     commands.entity(old.root).despawn();
                 }
             }
-            nvf_play::codemod_p4c_world::WorldV04EngineOp::RetireOwner { mod_id, owner_gen } => {
+            nvf_codemods::codemod_p4c_world::WorldV04EngineOp::RetireOwner { mod_id, owner_gen } => {
                 let matching_chunks: Vec<_> = runtime
                     .chunks
                     .iter()
@@ -1573,15 +1573,15 @@ fn sync_world_v04_streaming_and_lighting(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nvf_play::codemods::host_api::modifiers::{
+    use nvf_codemods::codemods::host_api::modifiers::{
         InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
     };
-    use nvf_play::codemods::host_api::owned_handles::HandleToken;
-    use nvf_play::codemods::host_api::phase2b1::Rgba;
-    use nvf_play::codemods::host_api::phase3b::{
+    use nvf_codemods::codemods::host_api::owned_handles::HandleToken;
+    use nvf_codemods::codemods::host_api::phase2b1::Rgba;
+    use nvf_codemods::codemods::host_api::phase3b::{
         InteriorCellSpec, Phase3bAction, Phase3bCommand, Phase3bHost, SpawnPoint,
     };
-    use nvf_play::codemod_p3b::EnvironmentSpec;
+    use nvf_codemods::codemod_p3b::EnvironmentSpec;
 
     #[test]
     fn zero_esp_environment_policy_and_sky_indoors_distinguish_exterior_sheltered_and_interior() {
@@ -1805,8 +1805,8 @@ mod tests {
 
     #[test]
     fn v04_worldspace_place_gates_overlapping_chunk_streaming() {
-        use nvf_play::codemod_p4c_world::Phase4cWorldBridge;
-        use nvf_play::codemods::host_api::phase4c_world::{
+        use nvf_codemods::codemod_p4c_world::Phase4cWorldBridge;
+        use nvf_codemods::codemods::host_api::phase4c_world::{
             CellDefSpec, Phase4cWorldCommand, Phase4cWorldHost, PlaceKey, StaticChunkSpec,
             WorldspaceSpec,
         };
@@ -1972,9 +1972,9 @@ mod tests {
 
     #[test]
     fn v04_save_reload_place_key_survives_subsequent_ticks() {
-        use nvf_play::codemod_p4c_world::Phase4cWorldBridge;
-        use nvf_play::codemods::{restore_place_key_from_records, save_place_key_into_records};
-        use nvf_play::codemods::host_api::phase4c_world::PlaceKey;
+        use nvf_codemods::codemod_p4c_world::Phase4cWorldBridge;
+        use nvf_codemods::codemods::{restore_place_key_from_records, save_place_key_into_records};
+        use nvf_codemods::codemods::host_api::phase4c_world::PlaceKey;
 
         // Save/reload round-trip via NVForever save Records survives subsequent ticks.
         let p4c_save = Phase4cWorldBridge::new();
@@ -2019,9 +2019,9 @@ mod tests {
 
     #[test]
     fn v04_location_derived_place_resolves_duplicate_cell_keys_strictly_by_worldspace_and_owner() {
-        use nvf_play::codemod_p2a::Phase2aBridge;
-        use nvf_play::codemod_p4c_world::Phase4cWorldBridge;
-        use nvf_play::codemods::host_api::phase4c_world::{
+        use nvf_codemods::codemod_p2a::Phase2aBridge;
+        use nvf_codemods::codemod_p4c_world::Phase4cWorldBridge;
+        use nvf_codemods::codemods::host_api::phase4c_world::{
             CellDefSpec, Phase4cWorldCommand, Phase4cWorldHost, PlaceKey, StaticChunkSpec,
             WorldspaceSpec,
         };

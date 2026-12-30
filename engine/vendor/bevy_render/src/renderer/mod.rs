@@ -1,5 +1,7 @@
 #[cfg(feature = "raw_vulkan_init")]
 pub mod raw_vulkan_init;
+// NVForever (#10017): a buffer made on a lost device does not panic.
+mod nvf_lost;
 mod render_context;
 mod render_device;
 mod wgpu_wrapper;
@@ -7,6 +9,7 @@ mod wgpu_wrapper;
 pub use render_context::{
     CurrentView, FlushCommands, PendingCommandBuffers, RenderContext, RenderContextState, ViewQuery,
 };
+pub use nvf_lost::{nvf_mapped_at_creation, nvf_note_device_lost};
 pub use render_device::*;
 
 pub(crate) use wgpu_wrapper::wgpu_wrapper;

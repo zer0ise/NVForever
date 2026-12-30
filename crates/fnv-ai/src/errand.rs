@@ -16,7 +16,8 @@
 //!   ([`Ai::offer`], [`buying_price`]).
 //! - **Use Item At**: it chooses what to use (the package's reference, the nearest free
 //!   object of the package's kind in the area, or an item it carries), goes there and
-//!   uses it.
+//!   uses it; an item it finds it takes first, and items are used at the package's
+//!   location ([`Ai::take_to_use`], #7376).
 //! - **Ambush**: it goes to the wait location and lies in wait there, standing still (with
 //!   Hide While Ambushing too: the original's actor did not sneak, packages.md §4); the
 //!   first detected enemy inside the trigger location sets it off: it starts combat
@@ -48,8 +49,9 @@ pub enum Errand {
     /// location (`looking` false), or to `at`; `found` so far; `given_up`: objects it
     /// found no way to; it looks again from `next_look` (`Game::time`).
     Find { centre: Option<Place>, looking: bool, at: Option<FormId>, found: u32, given_up: Vec<FormId>, next_look: f64 },
-    /// Use Item At: what it uses (`None`: nothing found; it stays at the location).
-    UseAt { thing: Option<FormId> },
+    /// Use Item At: what it goes to (`None`: to the location, to use what it carries, or
+    /// with nothing found); `fights`: it attacked `thing` for what that carries.
+    UseAt { thing: Option<FormId>, fights: bool },
     /// Ambush: lying in wait (arrived), or set off.
     Ambush { lying: bool, sprung: bool },
     /// Flee Not Combat: running from `from` (`None`: nothing threatens it now); it looks
@@ -286,9 +288,9 @@ impl Ai {
                 self.log(game, actor, AiEvent::Arrived { package, seconds, travelled, patrol_point: None });
                 self.find_look(game, nav, actor, package, &f);
             }
-            (Some(Goal::UseAt(_)), Some(Errand::UseAt { thing })) => {
+            (Some(Goal::UseAt(u)), Some(Errand::UseAt { thing, .. })) => {
                 self.log(game, actor, AiEvent::Arrived { package, seconds, travelled, patrol_point: None });
-                self.use_it(game, actor, package, thing);
+                self.use_it(game, nav, actor, package, &u, thing);
             }
             (Some(Goal::Ambush(am)), Some(Errand::Ambush { sprung: false, .. })) => {
                 self.log(game, actor, AiEvent::Arrived { package, seconds, travelled, patrol_point: None });
@@ -374,6 +376,8 @@ impl Ai {
                 None if !travelling && game.time >= next_look => self.find_look(game, nav, actor, package, &f),
                 _ => {}
             },
+            // The fight for what someone carries is over (`take_to_use`): it chooses afresh.
+            (Goal::UseAt(u), Errand::UseAt { fights: true, .. }) if game.combat_target_of(actor).is_none() => self.use_begin(game, nav, actor, package, &u),
             (Goal::Ambush(am), Errand::Ambush { lying: true, sprung: false }) => self.ambush_watch(game, actor, package, &am),
             (Goal::Flee(fl), Errand::Flee { from, next_look }) if game.time >= next_look => self.flee_look(game, nav, actor, package, &fl, from),
             _ => {}
@@ -692,30 +696,10 @@ impl Ai {
         let buy = (f.buy || self.cfg.find_buying) && is_actor && !dead && !matches!(f.wanted, Wanted::Reference(_));
         let offer = if buy { Self::offer(game, actor, object, f.wanted) } else { None };
         let act = if is_actor && dead && !matches!(f.wanted, Wanted::Reference(_)) {
-            // Take one of what it looks for from the body.
-            let data = game.data;
-            let wanted = f.wanted;
-            let item = carried(game, object).into_iter().find(|i| {
-                data.sig(*i).is_some_and(|s| match wanted {
-                    Wanted::Base(b) => b == *i || fnv_game::functions::list_members(game, b).contains(i),
-                    Wanted::Type(c) => of_type(game, object, *i, &s, c),
-                    _ => false,
-                })
-            });
-            if let Some(item) = item {
-                let _ = game.world.transfer(object, actor, item, 1);
-                game.extra.entry(actor).or_default().used_item = Some(item);
-            }
+            Self::loot(game, actor, object, f.wanted);
             Act::Loots
         } else if let Some((stock, item, price)) = offer {
-            // It pays the vendor's merchant container, where the vendor's caps are, and
-            // the item comes out of it [hypothesis: as the player's trade, barter-menu.md
-            // §4].
-            let paid = price == 0 || game.world.transfer(actor, stock, CAPS, price as i32).is_ok_and(|n| n == price as i32);
-            if paid && game.world.transfer(stock, actor, item, 1).is_ok_and(|n| n == 1) {
-                game.extra.entry(actor).or_default().used_item = Some(item);
-                self.log(game, actor, AiEvent::Bought { package, vendor: object, item, price });
-            }
+            self.buy(game, actor, package, object, (stock, item, price));
             Act::Buys
         } else if object == FormId::PLAYER_REF && !dead && !f.kill && game.combat_target_of(actor).is_none() {
             // It reaches the player: it talks to them, as a Dialogue package's force greet
@@ -799,6 +783,25 @@ impl Ai {
         }
     }
 
+    /// `actor` takes one of what `wanted` names from the body `body`.
+    fn loot(game: &mut Game, actor: FormId, body: FormId, wanted: Wanted) -> Option<FormId> {
+        let item = carried(game, body).into_iter().find(|i| item_wanted(game, body, *i, wanted))?;
+        let _ = game.world.transfer(body, actor, item, 1);
+        game.extra.entry(actor).or_default().used_item = Some(item);
+        Some(item)
+    }
+
+    /// `actor` buys what `offer` ([`Ai::offer`]) says from `vendor`. It pays the vendor's
+    /// merchant container, where the vendor's caps are, and the item comes out of it
+    /// [hypothesis: as the player's trade, barter-menu.md §4].
+    fn buy(&mut self, game: &mut Game, actor: FormId, package: FormId, vendor: FormId, (stock, item, price): (FormId, FormId, u32)) {
+        let paid = price == 0 || game.world.transfer(actor, stock, CAPS, price as i32).is_ok_and(|n| n == price as i32);
+        if paid && game.world.transfer(stock, actor, item, 1).is_ok_and(|n| n == 1) {
+            game.extra.entry(actor).or_default().used_item = Some(item);
+            self.log(game, actor, AiEvent::Bought { package, vendor, item, price });
+        }
+    }
+
     /// What `buyer` would buy from `vendor`: the vendor's merchant container, the cheapest
     /// item in it that `wanted` names and the buyer can pay for, and its price
     /// ([`buying_price`]). `None` when the vendor has no merchant container (an actor
@@ -831,27 +834,18 @@ impl Ai {
     fn use_begin(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, u: &UseAt) {
         let feet = self.feet(actor);
         let centre = u.area.centre.unwrap_or(feet);
-        // An item it carries: used where it is.
-        if let Wanted::Base(b) = u.wanted {
-            if game.data.ingestibles.contains_key(&b) {
-                *self.errand_mut(actor) = Some(Errand::UseAt { thing: None });
-                let has = game.world.item_count(actor, b).unwrap_or(0) > 0;
-                if has && game.world.remove_item(actor, b, 1).is_ok() {
-                    game.ingest(actor, b);
-                    game.extra.entry(actor).or_default().used_item = Some(b);
-                }
-                self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
-                self.log(game, actor, AiEvent::UsesItem { package, item: b, had: has });
-                game.package_goal_met(actor);
-                return;
-            }
-        }
         let held = self.held(game, actor);
         let sit = |game: &Game, r: FormId| fnv_game::functions::base_of(game, r).and_then(|b| game.data.furniture.get(&b)).is_some_and(|f| f & furniture::SIT != 0);
+        if let Wanted::Reference(r) = u.wanted {
+            self.furniture.weigh_spot(game, actor, r);
+        }
         let thing = match u.wanted {
+            // It carries one: taken to the location and used there (`use_it`).
+            w if Self::carries_to_use(game, actor, w).is_some() => None,
             // Furniture it has no clips for is nothing to use: it goes to the package's
             // place and its goal is met, as when a search finds nothing (`crate::furniture`).
-            Wanted::Reference(r) => Some(r).filter(|r| self.furniture.fits_assigned(game, actor, *r)),
+            // A work spot it is kept off it stands at, as at a marker (#7147).
+            Wanted::Reference(r) => Some(r).filter(|r| self.furniture.fits_assigned(game, actor, *r) || self.furniture.standing_at(actor) == Some(*r)),
             Wanted::Nothing => None,
             w => {
                 let area = Area { centre: Some(centre), radius: u.area.radius };
@@ -861,16 +855,22 @@ impl Ai {
                 // An "in cell" location (no radius) has no point to measure from: nearest
                 // to the actor there.
                 let from = if u.area.radius.is_finite() { centre } else { feet };
-                let found = self.objects(game, actor, w, &area, centre, false, true, false, from);
+                let found = self.objects(game, actor, w, &area, centre, u.kill, u.steal, u.buy, from);
                 let open: Vec<FormId> = found.into_iter().map(|x| x.1).filter(|r| held.open(game, &self.furniture, *r)).filter(|r| !u.sit_down || sit(game, *r)).collect();
                 open.into_iter().find(|r| self.furniture.fits_assigned(game, actor, *r))
             }
         };
-        *self.errand_mut(actor) = Some(Errand::UseAt { thing });
-        if let Some(f) = thing.filter(|r| game.data.furniture.contains_key(&fnv_game::functions::base_of(game, *r).unwrap_or(FormId(0)))) {
+        if let Some(f) = thing.filter(|r| self.gets_onto(game, actor, *r)) {
             // Kept for it from now [as `crate::sandbox`'s furniture].
             self.reserve(actor, f);
         }
+        self.use_go(game, nav, actor, package, u, thing);
+    }
+
+    /// Off to `thing`, or with none to the package's location; there already: use it.
+    fn use_go(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, u: &UseAt, thing: Option<FormId>) {
+        *self.errand_mut(actor) = Some(Errand::UseAt { thing, fights: false });
+        let feet = self.feet(actor);
         let to = match thing {
             Some(t) => goal::place_of_ref(game, t),
             None => self.way_to(feet, &u.at),
@@ -879,35 +879,113 @@ impl Ai {
             Some(to) if !(to.space == feet.space && hdist(to.pos, feet.pos) <= self.cfg.arrive) => self.plan(game, nav, actor, package, to, None),
             _ => {
                 self.agents.get_mut(&actor).expect("listed").activity = Activity::There;
-                self.use_it(game, actor, package, thing);
+                self.use_it(game, nav, actor, package, u, thing);
             }
         }
     }
 
-    /// At what it uses: furniture it sits (or lies) on, anything else it stands at,
-    /// facing the way the object faces. Its goal is met, but on furniture the package is
-    /// in use, not done ([`Game::package_in_use`], #9793).
-    fn use_it(&mut self, game: &mut Game, actor: FormId, package: FormId, thing: Option<FormId>) {
-        let mut on_furniture = false;
-        if let Some(t) = thing {
-            let base = fnv_game::functions::base_of(game, t);
-            if base.is_some_and(|b| game.data.furniture.contains_key(&b)) {
-                on_furniture = true;
-                self.set_using(game, actor, Some(t));
+    /// Whether `r` is furniture `actor` gets onto, not a work spot it is kept standing at (#7147).
+    fn gets_onto(&self, game: &Game, actor: FormId, r: FormId) -> bool {
+        fnv_game::functions::base_of(game, r).is_some_and(|b| game.data.furniture.contains_key(&b)) && self.furniture.standing_at(actor) != Some(r)
+    }
+
+    /// The item `actor` carries that `wanted` names and that is used up (an ingestible).
+    fn carries_to_use(game: &mut Game, actor: FormId, wanted: Wanted) -> Option<FormId> {
+        if matches!(wanted, Wanted::Reference(_) | Wanted::Nothing) {
+            return None;
+        }
+        carried(game, actor).into_iter().find(|i| game.data.ingestibles.contains_key(i) && item_wanted(game, actor, *i, wanted))
+    }
+
+    /// At what it uses: furniture it sits (or lies) on; an item, or an actor that has one,
+    /// it takes one of ([`Ai::take_to_use`]), then goes to the package's location and uses
+    /// it there; an activator it activates; anything else it stands at, facing the way the
+    /// object faces. Its goal is met, but on furniture the package is in use, not done
+    /// ([`Game::package_in_use`], #9793).
+    fn use_it(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, u: &UseAt, thing: Option<FormId>) {
+        let Some(t) = thing else {
+            // At the location: what it carries is used up now; a named item it could not
+            // get is said to be missing.
+            let item = Self::carries_to_use(game, actor, u.wanted);
+            let had = item.is_some_and(|i| game.world.remove_item(actor, i, 1).is_ok());
+            if let Some(i) = item.filter(|_| had) {
+                game.ingest(actor, i);
+                game.extra.entry(actor).or_default().used_item = Some(i);
+            }
+            let named = match u.wanted {
+                Wanted::Base(b) => Some(b).filter(|b| game.data.ingestibles.contains_key(b)),
+                _ => None,
+            };
+            match item.or(named) {
+                Some(item) => self.log(game, actor, AiEvent::UsesItem { package, item, had }),
+                None => self.log(game, actor, AiEvent::UsesAt { package, thing: None }),
+            }
+            return game.package_goal_met(actor);
+        };
+        let base = fnv_game::functions::base_of(game, t);
+        let sig = base.and_then(|b| game.data.sig(b)).unwrap_or(*b"    ");
+        let is_actor = t == FormId::PLAYER_REF || game.world.placed.get(t).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        // An actor that has one, not one that is itself what the package looks for.
+        let holds = |game: &mut Game| is_actor && (u.buy && Self::offer(game, actor, t, u.wanted).is_some() || carried(game, t).into_iter().any(|i| item_wanted(game, t, i, u.wanted)));
+        if !matches!(u.wanted, Wanted::Reference(_)) && (is_item(&sig) || holds(game)) {
+            if self.take_to_use(game, actor, package, u, t, is_actor) {
+                self.use_go(game, nav, actor, package, u, None);
             } else {
-                let h = game.world.peek(t).map(|s| s.rot[2]).or_else(|| game.world.placed.get(t).map(|p| p.rot[2]));
-                self.agents.get_mut(&actor).expect("listed").face_to = h;
+                *self.errand_mut(actor) = Some(Errand::UseAt { thing, fights: true });
             }
-            if let Some(b) = base {
-                game.extra.entry(actor).or_default().used_item = Some(b);
-            }
+            return;
+        }
+        let on_furniture = self.gets_onto(game, actor, t);
+        if on_furniture {
+            self.set_using(game, actor, Some(t));
+        } else {
+            let h = game.world.peek(t).map(|s| s.rot[2]).or_else(|| game.world.placed.get(t).map(|p| p.rot[2]));
+            self.agents.get_mut(&actor).expect("listed").face_to = self.furniture.spot_heading(game, actor, t).or(h);
+        }
+        if let Some(b) = base {
+            game.extra.entry(actor).or_default().used_item = Some(b);
         }
         self.log(game, actor, AiEvent::UsesAt { package, thing });
+        if &sig == b"ACTI" {
+            // [hypothesis: #7376 cites the GECK wiki's Use Item At Package for it, a page not
+            // read here; with the default activation, as a Find does].
+            let _ = game.activate(actor, t, ActMode::Default);
+        }
         if on_furniture {
             game.package_in_use(actor);
         } else {
             game.package_goal_met(actor);
         }
+    }
+
+    /// Take one of what a Use Item At package looks for: `object` itself, or from the actor
+    /// `object`: a body, a vendor (Allow Buying) or, with Allow Killing, someone it attacks
+    /// for it. The acts are a Find's [hypothesis: that the shared search flags mean the same
+    /// for both; #7376]. False: it fights for it, and looks again after the fight
+    /// (`Ai::errand_step`), when a body carries it.
+    fn take_to_use(&mut self, game: &mut Game, actor: FormId, package: FormId, u: &UseAt, object: FormId, is_actor: bool) -> bool {
+        if !is_actor {
+            if game.present(object) {
+                let _ = game.activate(actor, object, ActMode::Default);
+                game.extra.entry(actor).or_default().used_item = fnv_game::functions::base_of(game, object);
+                self.log(game, actor, AiEvent::Found { package, object, act: Act::Takes });
+            }
+            return true;
+        }
+        let act = if game.extra.get(&object).is_some_and(|e| e.dead) {
+            Self::loot(game, actor, object, u.wanted);
+            Act::Loots
+        } else if let Some(offer) = Some(u.buy).filter(|b| *b).and_then(|_| Self::offer(game, actor, object, u.wanted)) {
+            self.buy(game, actor, package, object, offer);
+            Act::Buys
+        } else if u.kill {
+            game.start_combat(actor, object);
+            Act::Attacks
+        } else {
+            Act::Reaches
+        };
+        self.log(game, actor, AiEvent::Found { package, object, act });
+        act != Act::Attacks || game.combat_target_of(actor).is_none()
     }
 
     // ---- Ambush ------------------------------------------------------------------

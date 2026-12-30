@@ -193,6 +193,55 @@ impl Op {
     }
 }
 
+/// Whether an entry point function takes two numbers, read from the entry's EPFD bytes and
+/// not from [`crate::data::EntryPointDef::value`] ([`resolve`]).
+pub fn two_values(function: u8) -> bool {
+    matches!(function, ADD_RANGE_TO_VALUE | ADD_ACTOR_VALUE_MULT | SET_TO_ACTOR_VALUE_MULT | MULTIPLY_ACTOR_VALUE_MULT | MULTIPLY_1_PLUS_ACTOR_VALUE_MULT)
+}
+
+/// An entry's first number, as [`resolve`] reads it: the low end of a range, the actor
+/// value's code of an actor value function, else the entry's one value.
+pub fn first_value(ep: &crate::data::EntryPointDef) -> Option<f32> {
+    if !two_values(ep.function) {
+        return ep.value;
+    }
+    let bytes = <[u8; 4]>::try_from(ep.raw.get(0..4)?).ok()?;
+    match actor_value_code(bytes).filter(|_| ep.function != ADD_RANGE_TO_VALUE) {
+        Some(code) => Some(f32::from(code)),
+        None => Some(f32::from_le_bytes(bytes)),
+    }
+}
+
+/// Change an entry's first number, as [`first_value`] reads it.
+pub fn set_first_value(ep: &mut crate::data::EntryPointDef, v: f32) {
+    if two_values(ep.function) {
+        set_field(ep, 0, v);
+    } else {
+        ep.value = Some(v);
+    }
+}
+
+/// An entry's second number, only of a two-value function: the high end of a range, the
+/// factor of an actor value function.
+pub fn second_value(ep: &crate::data::EntryPointDef) -> Option<f32> {
+    let bytes = ep.raw.get(4..8).and_then(|b| <[u8; 4]>::try_from(b).ok()).unwrap_or_default();
+    two_values(ep.function).then_some(f32::from_le_bytes(bytes))
+}
+
+/// Change a two-value entry's second number; nothing for any other function.
+pub fn set_second_value(ep: &mut crate::data::EntryPointDef, v: f32) {
+    if two_values(ep.function) {
+        set_field(ep, 4, v);
+    }
+}
+
+fn set_field(ep: &mut crate::data::EntryPointDef, at: usize, v: f32) {
+    if ep.raw.len() < 8 {
+        ep.raw.resize(8, 0);
+    }
+    ep.raw[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
 /// The EPFD of Add Range To Value (low, high) and of the actor value functions (the
 /// actor value's code as an integer or integral float, the factor) [hypothesis: two 4-byte fields].
 fn two_fields(raw: &[u8]) -> Option<([u8; 4], [u8; 4])> {

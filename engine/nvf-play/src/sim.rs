@@ -7,7 +7,7 @@ use fnv_sim::FormId;
 // What the tests below build their simulations from.
 #[cfg(test)]
 use fnv_esm::{LoadOrder, Schema};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use fnv_sim::{FormStore, RefTable, SimConfig, World};
 #[cfg(test)]
 use fnv_world::WorldIndex;
@@ -24,19 +24,19 @@ pub(crate) fn settings_changed(sim: Option<Res<SimState>>, mut seen: Local<u64>)
 /// The name a placed reference goes by, with the names this crate gives itself.
 pub trait RefNames {
     /// [`SimState::ref_name_with`], naming NVForever's poker tables (blackjack tables in
-    /// the plugins, `crate::poker_tables`).
+    /// the plugins, `nvf_minigames::poker_tables`).
     fn ref_name<'s>(&'s self, game: Option<&'s fnv_game::Game<'_>>, form_id: u32) -> Option<std::borrow::Cow<'s, str>>;
 }
 
 impl RefNames for SimState {
     fn ref_name<'s>(&'s self, game: Option<&'s fnv_game::Game<'_>>, form_id: u32) -> Option<std::borrow::Cow<'s, str>> {
-        self.ref_name_with(game, form_id, |sim| crate::poker_tables::is_poker_table(sim, FormId(form_id)).then(crate::poker_tables::name))
+        self.ref_name_with(game, form_id, |sim| crate::minigame_hooks::poker_table_name(sim, FormId(form_id)))
     }
 }
 
 /// A placed reference of nothing in particular, for [`SimState::over_placed`].
-#[cfg(test)]
-pub(crate) fn placed_ref(id: u32) -> fnv_sim::refs::PlacedRef {
+#[cfg(any(test, feature = "test-support"))]
+pub fn placed_ref(id: u32) -> fnv_sim::refs::PlacedRef {
     fnv_sim::refs::PlacedRef {
         id: FormId(id),
         sig: *b"REFR",
@@ -259,8 +259,8 @@ mod tests {
 }
 
 /// A simulation made by hand for tests: forms and references in memory, no game data.
-#[cfg(test)]
-pub(crate) mod test_world {
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_world {
     use super::*;
     use fnv_sim::forms::{ActorBase, BaseData, BaseForm, Door, Item, ItemKind};
     use fnv_sim::refs::PlacedRef;
@@ -269,16 +269,16 @@ pub(crate) mod test_world {
         BaseForm { id: FormId(id), sig: *b"MISC", edid: Some(format!("Edid{id:X}")), name: None, script: None, prompt: None, voice_filter: false, data }
     }
 
-    pub(crate) fn item_base(id: u32) -> BaseForm {
+    pub fn item_base(id: u32) -> BaseForm {
         base(id, BaseData::Item(Item { kind: ItemKind::Aid, value: Some(1), money: None, auto_worth: None, weight: Some(0.5), slots: None, projectile: None, health: None, non_playable: false, cant_drop: false, armor_class: Default::default(), power_armor: false, armor_dr: None, armor_dt: None, weapon_damage: None, weight_mods: [0.0; 3], drawable: false, not_for_npcs: false, thrown: false, quest_item: false, icon: None, placed_count: None, teaches: None, cant_be_taken: false, modulates_voice: false, weapon_traits: None }))
     }
 
-    pub(crate) fn door_base(id: u32) -> BaseForm {
+    pub fn door_base(id: u32) -> BaseForm {
         base(id, BaseData::Door(Door { automatic: false, minimal_use: false }))
     }
 
     /// A plain reference of `base` nowhere in particular.
-    pub(crate) fn placed(id: u32, base: u32) -> PlacedRef {
+    pub fn placed(id: u32, base: u32) -> PlacedRef {
         PlacedRef {
             id: FormId(id),
             sig: *b"REFR",
@@ -319,7 +319,7 @@ pub(crate) mod test_world {
     }
 
     /// These bases (and the player's) and references.
-    pub(crate) fn sim(bases: Vec<BaseForm>, placed: Vec<PlacedRef>) -> SimState {
+    pub fn sim(bases: Vec<BaseForm>, placed: Vec<PlacedRef>) -> SimState {
         let mut forms = FormStore::default();
         for b in bases.into_iter().chain([base(FormId::PLAYER_BASE.0, BaseData::Actor(ActorBase { entries: Vec::new(), attributes: None }))]) {
             // `World::place` knows a form by its signature.

@@ -1,5 +1,5 @@
 //! The host's checks on the guests' asks at the shared roulette wheel, slot machines and
-//! poker tables (`nvf_play::coop_tables::{roulette, slots, poker}`, docs/spec-notes/
+//! poker tables (`nvf_minigames::coop_tables::{roulette, slots, poker}`, docs/spec-notes/
 //! coop-shared-tables.md §9-§11), on the same plan as the blackjack table's
 //! (`super::tables`). The guard has parsed the action and kept its size and rate; this adds
 //! what only the game knows:
@@ -14,7 +14,7 @@ use nvf_coop::action::GameRule;
 use nvf_coop::guard::{Ctx, Rate, Reason, Verdict};
 use nvf_coop::net::MAX_GUESTS;
 use nvf_play::coop_tables::game;
-use nvf_play::coop_tables::{poker, roulette, slots};
+use nvf_minigames::coop_tables::{poker, roulette, slots};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -249,7 +249,7 @@ mod tests {
             let now = Instant::now();
             assert_eq!(check(&acts, 99, 1, T, vec![1], now), Verdict::Drop(Reason::Rule("action of no known game")));
             // A blackjack walk-up under the roulette's byte is not a roulette ask.
-            let bj = nvf_play::coop_tables::blackjack::Intent::Arrive { casino: 7, min: 5, max: 100, chips: 5 }.encode();
+            let bj = nvf_minigames::coop_tables::blackjack::Intent::Arrive { casino: 7, min: 5, max: 100, chips: 5 }.encode();
             assert_eq!(check(&acts, game::ROULETTE, 1, T, bj, now), Verdict::Drop(Reason::Rule("roulette: not a guest's ask")));
         }
     }

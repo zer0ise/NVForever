@@ -32,6 +32,11 @@ pub const SCRIPT_HOUR_JUMP: f32 = 1.0;
 /// `GetRandomPercent`'s index in a condition (schemas/script/functions.json).
 const GET_RANDOM_PERCENT: u16 = 77;
 
+/// Seconds an actor waits before it greets again after the world cut its talk short
+/// ([`Game::offer_cut_talk_again`]) [our choice: what cut it (a fight, the player down or
+/// away) would otherwise cut the next one on its first frame].
+pub const CUT_TALK_WAIT: f64 = 5.0;
+
 /// How long, in seconds of [`Game::time`] (the clock GetSecondsPassed reads), a script
 /// package whose goal was met stays the actor's current package (reading DONE) before a
 /// choice lets it go: 14.4 s, 0.12 game hours at TimeScale 30 [observed: packages.md §4,
@@ -101,8 +106,39 @@ pub enum SandboxPhase {
     GotUp,
 }
 
-/// The least time between two scans for actors whose choice is due, in seconds.
-const SCAN_STEP: f64 = 0.25;
+/// The time between two scans of the actors the periodic choice covers, in seconds: how
+/// long an actor new to the loaded area waits for its first package at most [design].
+const NEWCOMER_SCAN: f64 = 1.0;
+
+/// The most actors that take their turn of the periodic choice in one tick; the rest come
+/// in the next ones [design: a full second of ticks still takes hundreds].
+const MOST_CHOICES: usize = 8;
+
+/// What the periodic package choice did, for the exit log ([`Game::package_stats`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PackageStats {
+    /// Turns taken in all, and the most in one tick.
+    pub turns: u64,
+    pub most_turns: usize,
+    /// The longest one tick's turns took, seconds.
+    pub longest_turns: f64,
+    /// The most first choices (actors just loaded or created) in one tick, and the longest
+    /// scan with its first choices, seconds.
+    pub most_first: usize,
+    pub longest_scan: f64,
+}
+
+/// How often an actor in the loaded area chooses its package again, seconds of play, the
+/// value of [`crate::game::GameConfig::package_interval`] for the game and the tools
+/// [observed: jobs p150a_random_package_beside_10408 (a random condition was drawn again about
+/// every 20 s) and p152a_fixed_condition_beside_10408 (a changed condition showed after 1.4
+/// to 18.9 s); the GECK wiki has "seem to be re-evaluated every 10 seconds"].
+pub const PACKAGE_INTERVAL: f64 = 20.0;
+
+/// How often one out of the loaded area does that the low process does not choose for
+/// (`fnv_ai::process`), seconds [observed: a changed condition showed after 20 to 125 s, job
+/// p152b_fixed_condition_away_10408; design: that it is the Low level's 120 s].
+pub const UNLOADED_PACKAGE_INTERVAL: f64 = 120.0;
 
 impl<'a> Game<'a> {
     /// The AI package list of an actor reference: its base form's `PKID` list, or its
@@ -417,7 +453,11 @@ impl<'a> Game<'a> {
             self.conversation_held.insert(actor, package);
             return;
         }
+        let now = self.world.calendar().ok().map(|c| c.days_passed);
         let e = self.extra.entry(actor).or_default();
+        // When it began: now for a change of package; for the first one of an actor enabled in
+        // play, no earlier than its enabling; not known for one there all along (#9505).
+        e.package_since = if package.is_none() { None } else if old.is_some() { now } else { e.enabled_at };
         e.current_package = package;
         e.package_invalidated = false;
         e.package_goal_met = false;
@@ -615,10 +655,20 @@ impl<'a> Game<'a> {
     /// Complete package is dropped [documented: GECK wiki, EvaluatePackage]. Without
     /// [`crate::game::GameConfig::package_interval`] the package is not started (its
     /// begin result script, OnPackageStart); the runner's `package` input stands in.
+    /// The next periodic choice counts from here [hypothesis: the observer's "seems to", job
+    /// p152a_fixed_condition_beside_10408: in 5 of 9 cases the next change came 40 or 60 s
+    /// after the last call, to within half a second].
+    ///
+    /// Asked for by the end script of the last line of the talk its Dialogue package
+    /// carries, that package is done first, its end script run (`crate::package_talk`).
     pub fn evaluate_package(&mut self, actor: FormId) -> Option<FormId> {
+        if self.last_line_ending {
+            self.finish_package_talks();
+        }
         let (p, refused) = self.select_package_with_refusals(actor);
         self.note_no_package(actor, p.is_none().then_some(refused));
         self.set_package(actor, p);
+        self.package_chosen(actor);
         self.extra.get(&actor).and_then(|e| e.current_package)
     }
 
@@ -667,6 +717,48 @@ impl<'a> Game<'a> {
         self.package_goal_met(actor);
         self.extra.entry(actor).or_default().talked_package = Some(p);
         self.evaluate_package(actor);
+    }
+
+    /// The world, not the player or a last line, ended the player's conversation with
+    /// `actor` ([`crate::dialogue::ended::BROKEN`], `COMBAT`, `ACTOR_GONE`): a Dialogue
+    /// package of its list that it runs for the player has not had its talk. While the
+    /// package's conditions pass it is begun afresh (its end script does not run, it is not
+    /// marked as talked), and the actor greets again once [`CUT_TALK_WAIT`] is over. When
+    /// they fail, because a line of the cut talk changed what they ask for, the data has
+    /// taken the talk back and nothing is offered. Returns whether it is offered again
+    /// [design, #10678: in the original the world stands still behind a conversation and
+    /// cannot cut one; before, a talk cut before its line's script ran was marked as had, and
+    /// its package was left out for as long as its conditions passed].
+    pub(crate) fn offer_cut_talk_again(&mut self, actor: FormId, through: Option<FormId>) -> bool {
+        if !self.runs_packages() || through.is_some() || self.is_dead(actor) {
+            return false;
+        }
+        let Some(p) = self.extra.get(&actor).and_then(|e| e.current_package.filter(|p| e.script_package != Some(*p))) else { return false };
+        let for_player = self.package_def(&p).is_some_and(|d| {
+            d.ty == crate::package::PackageType::Dialogue && d.target.map(|t| t.kind) == Some(crate::package::TargetKind::Reference(Some(FormId::PLAYER_REF)))
+        });
+        if !for_player || self.check_package(actor, p) != PackageCheck::Valid {
+            return false;
+        }
+        let now = self.time;
+        let e = self.extra.entry(actor).or_default();
+        (e.package_goal_met, e.package_goal_met_at, e.package_reached, e.ai_reset) = (false, None, false, true);
+        self.cut_talks.insert(actor, now);
+        tracing::info!("dialogue: {} {actor}'s talk was cut short: {} is offered again", self.data.name(actor), self.data.name(p));
+        true
+    }
+
+    /// Whether `actor`'s talk was cut short less than [`CUT_TALK_WAIT`] ago
+    /// ([`Game::offer_cut_talk_again`]): it does not greet the player yet.
+    pub fn talk_just_cut(&self, actor: FormId) -> bool {
+        self.cut_talks.get(&actor).is_some_and(|t| self.time - t < CUT_TALK_WAIT)
+    }
+
+    /// Whether `actor`'s cut talk ([`Game::offer_cut_talk_again`]) still waits for its package
+    /// to begin afresh: another player's talk with the same actor holds the reset back
+    /// ([`Game::take_ai_reset`]). The package has not had its talk meanwhile.
+    pub fn cut_talk_waits(&self, actor: FormId) -> bool {
+        self.cut_talks.contains_key(&actor) && self.extra.get(&actor).is_some_and(|e| e.ai_reset)
     }
 
     /// The actor's current package: the one last chosen, or chosen now when it never
@@ -1184,9 +1276,9 @@ impl<'a> Game<'a> {
         None
     }
 
-    /// The periodic choice the game makes for an actor (about every 10 seconds
-    /// [documented: "seem to be", GECK wiki; observed: actors switched 0.4 to 26 real
-    /// seconds after a schedule boundary]): choose again unless the current package is
+    /// The periodic choice the game makes for an actor (about every 20 seconds near the
+    /// player [observed: [`PACKAGE_INTERVAL`]; actors switched 0.4 to 26 real seconds after a
+    /// schedule boundary]): choose again unless the current package is
     /// held ([`Game::package_held`]) or a Dialogue package's talk with another actor
     /// holds it ([`Game::in_package_talk`]).
     pub fn update_package(&mut self, actor: FormId) -> Option<FormId> {
@@ -1357,48 +1449,173 @@ impl<'a> Game<'a> {
     }
 
     /// The periodic package choice, from [`Game::tick`]: every actor chooses when it is
-    /// first seen and then every `package_interval` seconds. Actors do not all choose
-    /// in the same frame: each has a fixed phase within the interval, from its FormID
-    /// [our choice; observed: switch delays after a boundary are spread, not equal].
+    /// first seen and when its cell loads ([`Game::cells_loaded_choose`]); one in the loaded
+    /// area then every `package_interval` seconds from its last choice, one out of it every
+    /// [`UNLOADED_PACKAGE_INTERVAL`] unless its low process chooses for it first
+    /// ([`Game::package_chosen`]). With no cells loaded (a headless run) every actor
+    /// counts as in the loaded area.
+    ///
+    /// Actors loaded together have their turns together [observed: all within about 1 s,
+    /// job p152a_fixed_condition_beside_10408], so they are dealt out over the ticks, at most
+    /// [`MOST_CHOICES`] of them in one: a crowd choosing in one frame would be a hitch.
     pub(crate) fn tick_packages(&mut self) {
         let Some(interval) = self.cfg.package_interval.filter(|i| *i > 0.0) else { return };
         self.end_timed_packages();
-        if self.time < self.package_scan_due {
-            return;
+        if self.time >= self.package_scan_due {
+            self.scan_package_actors(interval);
         }
-        let now = self.time;
-        let mut next = now + interval;
+        self.take_package_turns();
+    }
+
+    /// Looks over the actors the periodic choice covers: one seen for the first time
+    /// chooses now, and the turns before the next look are queued.
+    fn scan_package_actors(&mut self, interval: f64) {
+        let started = std::time::Instant::now();
+        let (now, mut first) = (self.time, 0);
+        // Not only when the next turn comes: an actor new here (enabled, created) would
+        // stand without a package until then.
+        self.package_scan_due = now + NEWCOMER_SCAN;
+        self.package_queue.clear();
         for a in self.package_actors() {
-            if !self.present(a) || self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
+            if !self.may_choose_by_turn(a) {
                 continue;
             }
             // An actor walking into a loaded cell for the first time dresses as one loaded
             // there (`Game::outfit_loaded_actors`).
             let _ = self.world.outfit(a);
             self.maybe_apply_npc_weapon_mods(a);
-            let due = match self.extra.get(&a).and_then(|e| e.package_due) {
-                Some(d) => d,
+            let turn = self.time + self.package_pace(a, interval);
+            let had = self.extra.get(&a).and_then(|e| e.package_due);
+            let due = match had {
+                // One that walked into the loaded area goes by the pace there.
+                Some(d) => d.min(turn),
                 None => {
-                    // First sight: choose now, then keep to the actor's phase.
-                    let phase = (a.0.wrapping_mul(2_654_435_761) >> 22) as f64 / 1024.0;
+                    // First sight: choose now.
                     self.update_package(a);
-                    now + interval * phase
+                    first += 1;
+                    turn
                 }
             };
-            let due = if now >= due {
-                self.update_package(a);
-                // Doors kept locked or unlocked while the actor is at the package's location.
-                if let Some(p) = self.extra.get(&a).and_then(|e| e.current_package) {
-                    self.package_location_doors(a, p);
-                }
-                due + interval * ((now - due) / interval).floor().max(0.0) + interval
-            } else {
-                due
-            };
-            self.extra.entry(a).or_default().package_due = Some(due);
-            next = next.min(due);
+            if had != Some(due) {
+                self.extra.entry(a).or_default().package_due = Some(due);
+            }
+            if due < self.package_scan_due {
+                self.package_queue.insert((due.to_bits(), a));
+            }
         }
-        self.package_scan_due = next.max(now + SCAN_STEP);
+        let stats = &mut self.package_stats;
+        stats.most_first = stats.most_first.max(first);
+        stats.longest_scan = stats.longest_scan.max(started.elapsed().as_secs_f64());
+    }
+
+    /// The queued turns that have come, the longest overdue first.
+    fn take_package_turns(&mut self) {
+        let now = self.time;
+        // A run without loaded cells has no picture to hold up, and every actor of the
+        // world in the queue.
+        let most = if self.loaded_cells.is_empty() { usize::MAX } else { MOST_CHOICES };
+        let (mut taken, mut started) = (0, None);
+        while taken < most {
+            let Some(&(bits, a)) = self.package_queue.first() else { break };
+            let due = f64::from_bits(bits);
+            if due > now {
+                break;
+            }
+            self.package_queue.pop_first();
+            // Put off or brought forward since, or no longer one to choose: the next scan
+            // has it again.
+            if self.extra.get(&a).and_then(|e| e.package_due) != Some(due) || !self.may_choose_by_turn(a) {
+                continue;
+            }
+            started.get_or_insert_with(std::time::Instant::now);
+            taken += 1;
+            self.update_package(a);
+            // Doors kept locked or unlocked while the actor is at the package's location.
+            if let Some(p) = self.extra.get(&a).and_then(|e| e.current_package) {
+                self.package_location_doors(a, p);
+            }
+            self.package_chosen(a);
+        }
+        if let Some(started) = started {
+            let stats = &mut self.package_stats;
+            stats.turns += taken as u64;
+            stats.most_turns = stats.most_turns.max(taken);
+            stats.longest_turns = stats.longest_turns.max(started.elapsed().as_secs_f64());
+        }
+    }
+
+    fn may_choose_by_turn(&self, a: FormId) -> bool {
+        self.present(a) && !self.extra.get(&a).is_some_and(|e| e.dead) && !self.ai_off(a)
+    }
+
+    /// How long after a choice of `a`'s the next one comes.
+    fn package_pace(&self, a: FormId, interval: f64) -> f64 {
+        let loaded = self.loaded_cells.is_empty() || self.cell_of(a).is_some_and(|c| self.loaded_cells.contains(&c));
+        if loaded { interval } else { UNLOADED_PACKAGE_INTERVAL + 2.0 * NEWCOMER_SCAN }
+    }
+
+    /// Sets `actor`'s next turn, queued when it comes before the next scan.
+    fn set_package_due(&mut self, actor: FormId, due: f64) {
+        self.extra.entry(actor).or_default().package_due = Some(due);
+        if due < self.package_scan_due {
+            self.package_queue.insert((due.to_bits(), actor));
+        }
+    }
+
+    /// Game hours since `actor`'s current package began, when known (`Extra::package_since`):
+    /// how long it has had for the package's walk, a fast travel's hours included (the
+    /// arrival takes those out, `fnv_ai::Ai::arrive_after`). `None`:
+    /// not known (its first package, chosen out of nowhere, or a save from before #9505).
+    pub fn package_age_hours(&self, actor: FormId) -> Option<f64> {
+        let since = self.extra.get(&actor)?.package_since?;
+        let now = self.world.calendar().ok()?.days_passed;
+        Some((f64::from(now) - f64::from(since)).max(0.0) * 24.0)
+    }
+
+    /// `actor` has just chosen its package: its next periodic choice counts from here. For
+    /// one out of the loaded area that is a little longer than the slowest of its low-process
+    /// updates (`fnv_ai::process`), which make the choice there.
+    pub fn package_chosen(&mut self, actor: FormId) {
+        let Some(interval) = self.cfg.package_interval.filter(|i| *i > 0.0) else { return };
+        // One the periodic choice has not seen yet, or passes over (disabled), still gets
+        // its first or overdue choice as soon as it does.
+        if self.extra.get(&actor).is_some_and(|e| e.package_due.is_some()) && self.may_choose_by_turn(actor) {
+            self.set_package_due(actor, self.time + self.package_pace(actor, interval));
+        }
+    }
+
+    /// `actor`, out of the loaded area but on its way into it, has its periodic choice at
+    /// the pace of those inside rather than of the unloaded.
+    pub fn package_turn_with_loaded(&mut self, actor: FormId) {
+        let Some(interval) = self.cfg.package_interval.filter(|i| *i > 0.0) else { return };
+        let turn = self.time + interval;
+        if self.extra.get(&actor).is_some_and(|e| e.package_due.is_none_or(|d| d > turn)) {
+            self.set_package_due(actor, turn);
+        }
+    }
+
+    /// The actors in `cells`, just loaded, choose at once, and every interval from then on
+    /// [observed: job p157_coming_back_random_package_10408, a random condition was drawn
+    /// again as the player came back and about 19 and 38 s later]. One not seen before does
+    /// so anyway.
+    pub(crate) fn cells_loaded_choose(&mut self, cells: &[FormId]) {
+        if cells.is_empty() || !self.runs_packages() {
+            return;
+        }
+        for a in self.package_actors() {
+            if self.cell_of(a).is_some_and(|c| cells.contains(&c)) && self.extra.get(&a).is_some_and(|e| e.package_due.is_some()) {
+                self.set_package_due(a, self.time);
+            }
+        }
+    }
+
+    /// `actor`'s periodic choice comes at the next tick rather than at its turn: a
+    /// conversation between actors it was in is over [observed: job p150a_random_package_beside_10408,
+    /// a random condition was drawn again when a conversation ended].
+    pub(crate) fn choose_package_next(&mut self, actor: FormId) {
+        if self.runs_packages() && self.extra.get(&actor).is_some_and(|e| e.current_package.is_some()) {
+            self.set_package_due(actor, self.time);
+        }
     }
 }
 

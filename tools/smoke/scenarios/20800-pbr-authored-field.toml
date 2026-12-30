@@ -8,7 +8,7 @@ paths = ["crates/fnv-dds/src/lib.rs", "crates/fnv-pbr/", "engine/nvf-assets/src/
 env = { NVF_PLAY_TEST_PBR_FIELD = "1", NVFOREVER_HOME = "pbr-field-home", NVF_PLAY_TEST_GOD = "1" }
 # The setting is pinned on: both field scenarios share a home, and a given switch wins over a saved row in a timed run.
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--graphics-only", "authored-materials"]
-run_seconds = 20
+run_seconds = 30
 timeout = 180
 expect = [
   "authored materials: on",

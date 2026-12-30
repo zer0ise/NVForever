@@ -1,6 +1,5 @@
 //! A dialogue-owned view of the actual resolved Pip-Boy model.
 //! No inventory, first-person arm, raise animation or PipBoy gameplay state is changed.
-use fnv_extender::traits::*;
 use crate::actors::ActorWorld;
 use crate::pipboy_arm::{self, PipBoyPart, Posed};
 use crate::player_body::PlayerBody;
@@ -78,7 +77,7 @@ impl Sources<'_> {
     fn biped_models(&self, worn: &[FormId]) -> fnv_actor::resolve::BipedModels {
         let Some(world) = self.world.as_deref() else { return Default::default() };
         self.script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Default::default, |rt| {
-            crate::player_body::equipped_biped_models(&world.actors, worn, |id| rt.game.biped_model_path_overrides(id))
+            crate::player_body::equipped_biped_models(&world.actors, worn, &rt.game)
         })
     }
 }

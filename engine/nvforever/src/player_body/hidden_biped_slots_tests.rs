@@ -309,7 +309,7 @@ fn empty_mask_keeps_appearance_and_rig_roots() {
     assert!(body.third.drawn.iter().any(|shape| {
         app.world()
             .get::<BipedShape>(shape.entity)
-            .is_some_and(|slots| slots.slots == slot::UPPER_BODY)
+            .is_some_and(|slots| slots.slots() == slot::UPPER_BODY)
     }));
     app.add_systems(
         PostUpdate,

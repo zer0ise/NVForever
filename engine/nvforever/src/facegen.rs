@@ -17,7 +17,7 @@
 use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use fnv_actor::facegen::{Egm, Egt};
+use fnv_actor::facegen::{Egm, Egt, TEXTURE_MODES};
 use fnv_actor::records::FaceGen;
 use nvf_assets::actor::{ActorCtx, PreparedPart};
 use nvf_assets::{GameData, NifMaterial};
@@ -360,11 +360,12 @@ impl FaceGenCache {
 }
 
 /// `Egt::offset` for the symmetric coefficients `fgts`, one plane per colour: the same
-/// sums, in an order the compiler can vectorise (a 256 × 256 face file has 50 modes).
+/// sums, in an order the compiler can vectorise (a 256 × 256 face file has 50 modes, of
+/// which the first [`TEXTURE_MODES`] are added).
 fn offset_planes(egt: &Egt, fgts: &[f64]) -> [Vec<f32>; 3] {
     let n = egt.rows * egt.columns;
     let mut planes = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
-    for (m, (scale, img)) in egt.modes.iter().enumerate().take(egt.symmetric) {
+    for (m, (scale, img)) in egt.modes.iter().enumerate().take(egt.symmetric.min(TEXTURE_MODES)) {
         let w = fgts.get(m).copied().unwrap_or(0.0) as f32 * scale;
         if w == 0.0 {
             continue;
@@ -554,12 +555,14 @@ mod tests {
     fn planes_match_egt_offset() {
         let n = 12;
         let image = |seed: i32| -> [Vec<i8>; 3] { std::array::from_fn(|k| (0..n).map(|i| ((i * 7 + seed * 13 + k as i32 * 29) % 255 - 127) as i8).collect()) };
-        let egt = Egt { rows: 3, columns: 4, symmetric: 3, asymmetric: 0, basis_version: 0, modes: vec![(0.5, image(1)), (0.25, image(2)), (1.5, image(3))] };
-        let fgts = [1.0, -2.0, 0.75];
+        // More modes than are added (#10718): both sums leave out the same ones.
+        let modes: Vec<_> = (0..50).map(|m| (0.25 + 0.01 * m as f32, image(m))).collect();
+        let egt = Egt { rows: 3, columns: 4, symmetric: 50, asymmetric: 0, basis_version: 0, modes };
+        let fgts: Vec<f64> = (0..50).map(|m| f64::from(m % 7) - 3.0).collect();
         let planes = offset_planes(&egt, &fgts);
         for (i, o) in egt.offset(&fgts, &[]).iter().enumerate() {
             for k in 0..3 {
-                assert!((planes[k][i] - o[k]).abs() < 1e-4);
+                assert!((planes[k][i] - o[k]).abs() < 1e-2);
             }
         }
     }

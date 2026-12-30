@@ -1,10 +1,12 @@
 //! ArchivePlugin: the game's virtual file system and the NIF schema as resources.
 
+use crate::anim_play::Clip;
 use bevy::prelude::*;
 use fnv_nif::Schema;
 use fnv_vfs::Vfs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 #[derive(Resource, Clone)]
 pub struct GameData {
@@ -19,6 +21,10 @@ pub struct GameData {
     /// ([`GameData::pbr_scalars`]); clones share both, as they share `vfs`. Private, so it is
     /// only ever made together with its VFS and renewed with it.
     pbr: Arc<PbrMount>,
+    /// The mount's KF clips in use, by path: one copy of each file however many threads
+    /// read it, so a clip can be told by its address (nvforever `clip_edits.rs`). Private
+    /// for the reason above.
+    clips: Arc<Mutex<HashMap<String, Weak<Clip>>>>,
 }
 
 /// What belongs to one mount's authored sets: the index and the scalar files read.
@@ -31,7 +37,24 @@ struct PbrMount {
 impl GameData {
     /// `vfs` and `schema` with an authored-material index of their own, not yet built.
     pub fn new(vfs: Arc<Vfs>, schema: Arc<Schema>) -> GameData {
-        GameData { vfs, schema, pbr: Arc::default() }
+        GameData { vfs, schema, pbr: Arc::default(), clips: Arc::default() }
+    }
+
+    /// The clip of the KF file at `path` (normalized): the copy in use, else what `read`
+    /// gives. Read outside the lock; of two threads that read it at once the first one's
+    /// copy is kept.
+    pub(crate) fn shared_clip(&self, path: &str, read: impl FnOnce() -> Result<Clip, String>) -> Result<Arc<Clip>, String> {
+        let in_use = |m: &HashMap<String, Weak<Clip>>| m.get(path).and_then(Weak::upgrade);
+        if let Some(c) = in_use(&self.clips.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(c);
+        }
+        let clip = Arc::new(read()?);
+        let mut clips = self.clips.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(c) = in_use(&clips) {
+            return Ok(c);
+        }
+        clips.insert(path.to_owned(), Arc::downgrade(&clip));
+        Ok(clip)
     }
 
     /// Mount another VFS: the authored-material index starts afresh with it. Clones made
@@ -41,6 +64,7 @@ impl GameData {
     pub fn set_vfs(&mut self, vfs: Arc<Vfs>) {
         self.vfs = vfs;
         self.pbr = Arc::default();
+        self.clips = Arc::default();
     }
 
     /// The sets of authored material maps the VFS supplies (docs/spec-notes/pbr-materials.md),
@@ -288,6 +312,28 @@ impl Plugin for ArchivePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One copy of a clip in use, whoever reads its file next; read again once nobody has
+    /// it, and by another mount.
+    #[test]
+    fn a_clip_in_use_is_shared_by_every_reader() {
+        let root = std::env::temp_dir().join(format!("nvf-shared-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let vfs = || Arc::new(Vfs::open(&root, &[]).unwrap());
+        let mut data = GameData::new(vfs(), Arc::new(Schema::default()));
+        let read = || Ok(Clip::from_controllers(Vec::new(), Vec::new(), Vec::new()));
+        let first = data.shared_clip("a.kf", read).unwrap();
+        let other_thread = data.clone();
+        let same = std::thread::spawn(move || other_thread.shared_clip("a.kf", || Err("read twice".into()))).join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        assert!(!Arc::ptr_eq(&first, &data.shared_clip("b.kf", read).unwrap()));
+        drop((first, same));
+        assert!(data.shared_clip("a.kf", || Err("gone".into())).is_err(), "nobody had it");
+        let kept = data.shared_clip("a.kf", read).unwrap();
+        data.set_vfs(vfs());
+        assert!(!Arc::ptr_eq(&kept, &data.shared_clip("a.kf", read).unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn broken_file_list() {

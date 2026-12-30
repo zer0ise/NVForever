@@ -131,7 +131,7 @@ original lacks it); **Save?**: *yes* (must be saved), *have* (already in the sna
 | Sneaking, always-run | `PlayerControl.sneak/always_run` | not found | **yes: add** (weapon out is already in `RefExtra`) |
 | Rounds in the clip | `Combat.cycle.magazine` | player record [hypothesis] | **yes: add** |
 | Flashlight (Pip-Boy light) | `Flashlight.on` | not found | **yes: add** |
-| Active quest in the Pip-Boy | `pipboy/data.rs` `DataState.active_quest` | global type 1 quest ref [hypothesis] | **yes: add** |
+| Active quest in the Pip-Boy | `pipboy/data.rs` `DataState.active_quest`; none by choice: `UiRequests::no_active_quest` (#10773) | global type 1 quest ref [hypothesis] | **yes: add** |
 | Sitting / lying | `PlayerSeat`; NPCs' seats in `Furnishings`/`OnFurniture` (engine/nvforever/src/furniture.rs); the use scripts read in `RefExtra::furniture` | not found | rebuild: a load stands the player and every NPC up (furniture stays free): `Game::restore` clears each actor's saved furniture use (`Game::stand_everyone_up`), so GetSitting and its kin read 0 until the engine seats the body again and reports it (`furniture: … goes to` / `is on`) [design, #1573 for the player, #2797 for NPCs]. The original keeps the seat: Easy Pete saved seated reads GetSitting 3 at his saved spot from the first sample after the load [observed 2026-11-25, observer check 220]; ours differs |
 | Current sky weather and fade | `SkyState` (engine/nvforever) | global type 8: two weather refs (§5.1) | **yes: add** the current and previous weather; the fade restarts |
 | Corpse poses | `Ragdolls.rest` | REFR/ACHR moved data [hypothesis] | **yes** (#10151, 2026-12-27): the engine's part `corpses`, for each dead actor its ragdoll's body poses and whether it was still falling (engine/nvforever/src/ragdoll/saved.rs); not poses the records have |
@@ -348,7 +348,7 @@ restore dropped effects. See [timed aid settlement](../spec-notes/aid-endurance-
 - **Engine** (`engine/nvf-play/src/save.rs`): `SaveRequest`, the QuickSave (F5) and
   QuickLoad (F9) keys, autosaves, `EngineSnapshot` (`nvf.engine.state/1`: first/third
   person and distance, sneak, always run, flashlight, the magazine of the weapon in hand,
-  the Pip-Boy's active quest, and parts of other crates through `SaveHook`: nvforever's
+  the Pip-Boy's active quest or that none is by choice, and parts of other crates through `SaveHook`: nvforever's
   sky saves its weather, whether a script holds it and the weather rolls' random state).
   The body is
   `nvf.save.body/1` = game snapshot + engine snapshot.
@@ -391,7 +391,7 @@ restore dropped effects. See [timed aid settlement](../spec-notes/aid-endurance-
   main menus) starts NVForever again with the same arguments and `--load` (those the save decides left out),
   so a save always lands in a world built fresh from the plugins and nothing of the run
   before carries over.
-- **The change of run is hidden** (`engine/nvforever/src/handoff.rs`) [design, owner
+- **The change of run is hidden** (`engine/nvf-platform/src/handoff.rs`) [design, owner
   2026-10-16: the window closing and another opening was jarring; owner 2026-11-01,
   #1357: the two runs no longer overlap for the whole load]: the old run puts a loading
   screen up (its picture one for the save's place) and holds the game, then starts the

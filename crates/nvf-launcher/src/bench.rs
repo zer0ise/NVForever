@@ -953,7 +953,7 @@ mod tests {
             let text = read(&format!("nvforever/src/benchmark/{file}"));
             assert_eq!(text.lines().filter(|l| l.trim() == "[[scenes]]").count(), suite.scenes(), "{file}");
         }
-        let settings = read("nvforever/src/settings.rs");
+        let settings = read("nvf-platform/src/settings.rs") + &read("nvforever/src/platform_rows.rs");
         for row in ["(\"resolution\", \"the window is the benchmark's own (--size)\")", "(\"borderless\", \"the window is the benchmark's own (--size)\")"] {
             assert!(settings.contains(row), "settings.rs: {row}");
         }
@@ -987,7 +987,7 @@ mod tests {
         }
         assert!(bench.contains("\"benchmark: quality preset {} from {}\","));
         assert!(bench.contains("&crate::quality::preset_folder(&install.root),"));
-        let quality = read("nvforever/src/quality.rs");
+        let quality = read("nvf-platform/src/quality.rs");
         let presets: Vec<String> = Tier::ALL.iter().map(|t| format!("(\"{}\", \"{}\")", t.label(), t.file())).collect();
         assert!(quality.contains(&format!("pub const PRESETS: [(&str, &str); 4] = [{}];", presets.join(", "))), "quality.rs PRESETS");
         assert!(quality.contains(&format!("pub const PRESETS_ENV: &str = \"{QUALITY_ENV}\";")));

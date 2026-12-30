@@ -21,9 +21,9 @@ use bevy::prelude::*;
 use fnv_sim::FormId;
 use nvf_assets::actor::LiveSkeleton;
 use nvf_assets::bone_overrides::{BoneOverridePlugin, BoneOverrideSystems, BoneOverrides};
-use nvf_play::codemod_p2a::Phase2aBridge;
-use nvf_play::codemod_p2c::Phase2cBridge;
-use nvf_play::codemod_p3e::{
+use nvf_codemods::codemod_p2a::Phase2aBridge;
+use nvf_codemods::codemod_p2c::Phase2cBridge;
+use nvf_codemods::codemod_p3e::{
     fnv_codemod, ActiveIkLayer, Phase3eBridge, Phase3eEngineOp,
 };
 use nvf_play::combat::ActorPush;
@@ -817,8 +817,8 @@ fn drain_anim_ik_ops(
     p2a: Option<Res<Phase2aBridge>>,
     p2c: Option<Res<Phase2cBridge>>,
     (scene, p4b, mut phys): (
-        Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
-        Option<Res<nvf_play::codemod_p4b::Phase4bBridge>>,
+        Option<Res<nvf_codemods::codemod_p3b::Phase3bBridge>>,
+        Option<Res<nvf_codemods::codemod_p4b::Phase4bBridge>>,
         Option<ResMut<nvf_play::phys::PhysState>>,
     ),
     mut runtime: ResMut<AnimIkRuntime>,
@@ -1134,7 +1134,7 @@ fn apply_ik_to_rig(
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct RigScene<'w, 's> {
-    scene: Option<Res<'w, nvf_play::codemod_p3b::Phase3bBridge>>,
+    scene: Option<Res<'w, nvf_codemods::codemod_p3b::Phase3bBridge>>,
     phys: Option<ResMut<'w, nvf_play::phys::PhysState>>,
     faces: Query<'w, 's, &'static mut bevy::mesh::morph::MeshMorphWeights>,
 }
@@ -1621,7 +1621,7 @@ fn remove_live_rig_proxy(
     token: HandleToken,
     v04: &mut AnimIkV04Runtime,
     phys: Option<&mut nvf_play::phys::PhysState>,
-    p4b: Option<&nvf_play::codemod_p4b::Phase4bBridge>,
+    p4b: Option<&nvf_codemods::codemod_p4b::Phase4bBridge>,
 ) {
     if let Some(old) = v04.proxies.remove(&token) {
         if let Some(p) = phys {
@@ -1647,8 +1647,8 @@ fn remove_live_rig_proxy(
 #[allow(clippy::too_many_arguments)]
 fn drive_anim_ik_v04(
     time: Res<Time>,
-    p4c: Option<Res<nvf_play::codemod_p4c_world::Phase4cWorldBridge>>,
-    p4b: Option<Res<nvf_play::codemod_p4b::Phase4bBridge>>,
+    p4c: Option<Res<nvf_codemods::codemod_p4c_world::Phase4cWorldBridge>>,
+    p4b: Option<Res<nvf_codemods::codemod_p4b::Phase4bBridge>>,
     nav: Option<Res<crate::nav::NavState>>,
     location: Option<Res<nvf_play::Location>>,
     mut phys: Option<ResMut<nvf_play::phys::PhysState>>,
@@ -1665,7 +1665,7 @@ fn drive_anim_ik_v04(
     // 1. Drain queued `AnimV04EngineOp`s.
     for op in p4c.drain_anim_ops() {
         match op {
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::MoveRigToNavmesh {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::MoveRigToNavmesh {
                 owner,
                 rig,
                 goal,
@@ -1694,10 +1694,10 @@ fn drive_anim_ik_v04(
                     },
                 );
             }
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::StopRigLocomotion { rig, .. } => {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::StopRigLocomotion { rig, .. } => {
                 v04.locomotion.remove(&rig);
             }
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::AttachRigProxy {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::AttachRigProxy {
                 owner,
                 rig,
                 token,
@@ -1755,10 +1755,10 @@ fn drive_anim_ik_v04(
                     },
                 );
             }
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::RemoveRigProxy { token } => {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::RemoveRigProxy { token } => {
                 remove_live_rig_proxy(token, &mut v04, phys.as_deref_mut(), p4b.as_deref());
             }
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::RemoveRig { rig } => {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::RemoveRig { rig } => {
                 v04.locomotion.remove(&rig);
                 let matching: Vec<_> = v04
                     .proxies
@@ -1769,7 +1769,7 @@ fn drive_anim_ik_v04(
                     remove_live_rig_proxy(t, &mut v04, phys.as_deref_mut(), p4b.as_deref());
                 }
             }
-            nvf_play::codemod_p4c_world::AnimV04EngineOp::RetireOwner { mod_id, owner_gen } => {
+            nvf_codemods::codemod_p4c_world::AnimV04EngineOp::RetireOwner { mod_id, owner_gen } => {
                 v04.locomotion
                     .retain(|_, l| !(l.owner_mod == mod_id && l.owner_gen == owner_gen));
                 let matching: Vec<_> = v04

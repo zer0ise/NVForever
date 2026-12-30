@@ -1406,6 +1406,12 @@ fn walk_layers(layers: &[(&Path, &[String])]) -> Vec<Walked> {
     walked
 }
 
+/// Whether a file or folder name ends in `.mohidden` (case-insensitive; MO2 hidden-file
+/// convention, maintainer decision on #7235, 2026-12-29).
+fn is_mo_hidden(name: &str) -> bool {
+    name.len() >= 9 && name.as_bytes()[name.len() - 9..].eq_ignore_ascii_case(b".mohidden")
+}
+
 /// Note the files of `dir`, whose key is `prefix`, in `out`, and return its folders in the
 /// order the listing gave them, each with whether it was reached through a link.
 fn list_dir(dir: &Path, prefix: &str, out: &mut Walked) -> Vec<(PathBuf, bool)> {
@@ -1425,6 +1431,9 @@ fn list_dir(dir: &Path, prefix: &str, out: &mut Walked) -> Vec<(PathBuf, bool)> 
                 continue;
             }
         };
+        if is_mo_hidden(&e.file_name().to_string_lossy()) {
+            continue;
+        }
         let p = e.path();
         match e.file_type() {
             Ok(t) if t.is_dir() => folders.push((p, false)),
@@ -1503,6 +1512,9 @@ fn archives_recursive(dir: &Path) -> Vec<(String, PathBuf)> {
         for e in rd.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
+            if is_mo_hidden(&name) {
+                continue;
+            }
             let lower = name.to_ascii_lowercase();
             if p.is_dir() {
                 if lower.starts_with('.') || matches!(lower.as_str(), "fomod" | "meta" | "__macosx" | "docs" | "source") {
@@ -2342,6 +2354,55 @@ mod tests {
         drop(archive);
         drop(vfs);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mohidden_files_directories_and_archives_are_skipped() {
+        use fnv_bsa::{encode_block, flags, write_archive, WriteFile, WriteFolder};
+        let dir = std::env::temp_dir().join(format!("nvf-vfs-mohidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = dir.join("Data");
+        let mods = dir.join("mods");
+        let mod_a = mods.join("ModA");
+        std::fs::create_dir_all(data.clone()).unwrap();
+        std::fs::create_dir_all(mod_a.join("meshes")).unwrap();
+        std::fs::create_dir_all(mod_a.join("textures/pack.mohidden")).unwrap();
+        std::fs::create_dir_all(mod_a.join("textures/Pack.MOHIDDEN")).unwrap();
+        std::fs::create_dir_all(mod_a.join("hidden.mohidden")).unwrap();
+        std::fs::write(mod_a.join("meshes/visible.nif"), b"ok").unwrap();
+        std::fs::write(mod_a.join("meshes/hidden.nif.mohidden"), b"no").unwrap();
+        std::fs::write(mod_a.join("textures/pack.mohidden/a.dds"), b"no").unwrap();
+        std::fs::write(mod_a.join("textures/Pack.MOHIDDEN/b.dds"), b"no").unwrap();
+
+        let mk_file = |name: &[u8], body: &[u8]| WriteFile { name: name.to_vec(), size_flag_bits: 0, data: encode_block(body, false, None) };
+        let mut bsa_bytes = Vec::new();
+        let folders = [WriteFolder { name: b"meshes".to_vec(), files: vec![mk_file(b"from_hidden_bsa.nif", b"no")] }];
+        write_archive(&mut bsa_bytes, flags::DIR_NAMES | flags::FILE_NAMES, 0x1, 0, &folders).unwrap();
+        std::fs::write(mod_a.join("hidden.mohidden/ModA.bsa"), &bsa_bytes).unwrap();
+
+        let mut vis_bsa = Vec::new();
+        let vis_folders = [WriteFolder { name: b"meshes".to_vec(), files: vec![mk_file(b"from_visible_bsa.nif", b"ok")] }];
+        write_archive(&mut vis_bsa, flags::DIR_NAMES | flags::FILE_NAMES, 0x1, 0, &vis_folders).unwrap();
+        std::fs::write(mod_a.join("Vis.bsa"), &vis_bsa).unwrap();
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("does-not-exist"), mod_a.join("meshes/broken.nif.mohidden")).unwrap();
+
+        let plugins = vec!["ModA.esp".to_string(), "Vis.esp".to_string()];
+        for vfs in [
+            Vfs::open_launcher_mods(&data, &mods, std::slice::from_ref(&mod_a), &plugins).unwrap(),
+            Vfs::open_for_plugins_layered(&data, std::slice::from_ref(&mod_a), &plugins).unwrap(),
+        ] {
+            assert!(vfs.exists("meshes/visible.nif"));
+            assert!(vfs.exists("meshes/from_visible_bsa.nif"));
+            assert!(!vfs.exists("meshes/hidden.nif.mohidden"));
+            assert!(!vfs.exists("meshes/hidden.nif"));
+            assert!(!vfs.exists("textures/pack.mohidden/a.dds"));
+            assert!(!vfs.exists("textures/Pack.MOHIDDEN/b.dds"));
+            assert!(!vfs.exists("meshes/from_hidden_bsa.nif"));
+            assert!(vfs.skipped().is_empty(), "broken .mohidden link should not be reported: {:?}", vfs.skipped_lines());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -19,7 +19,7 @@
 //! `tracing_subscriber`'s `Registry`, a push and a pop on the thread's span stack, a look
 //! at `EnvFilter`'s span map on entering and leaving, and the fmt layers' `on_new_span`,
 //! which keep an empty `FormattedFields` in the span's extensions (Bevy's fmt layer and
-//! `engine/nvforever/src/crash.rs` `file_layer`). They print nothing themselves, but a log
+//! `engine/nvf-platform/src/crash.rs` `file_layer`). They print nothing themselves, but a log
 //! line made inside one now names it. One span's create, enter, exit and close took about
 //! 440 ns in a scratch benchmark under the same kind of subscriber stack, which estimates
 //! 3.5 to 5.3 µs at 8 to 12 a frame; frame times of whole runs could not resolve a cost at
@@ -83,7 +83,7 @@ use fnv_ui::Value;
 use nvf_assets::GameData;
 
 #[derive(SystemParam)]
-pub(crate) struct MenuFiles<'w, 's> {
+pub struct MenuFiles<'w, 's> {
     data: Option<Res<'w, GameData>>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     paused: Option<Res<'w, crate::pause::Paused>>,
@@ -146,16 +146,14 @@ impl MenuFiles<'_, '_> {
         }
     }
 
-    pub(crate) fn load(&self, game: &mut fnv_game::Game<'_>, world: &fnv_sim::World<'_>, code_mods: Option<&crate::codemods::Launch>) {
+    pub(crate) fn load(&self, game: &mut fnv_game::Game<'_>, world: &fnv_sim::World<'_>, code_mods: Option<&crate::codemod_hooks::CodemodLaunchHooks>) {
         self.sync_window_and_cursor(game);
         let Some(data) = self.data.as_ref() else { return };
         let files = UiFiles::new(data.vfs.clone(), world);
         let paths = files.menu_paths();
-        let xml = code_mods.map_or_else(Vec::new, crate::codemods::Launch::xml);
-        let source: Box<dyn fnv_ui::Source + Send + Sync> = if xml.is_empty() {
-            Box::new(files)
-        } else {
-            Box::new(crate::codemods::MenuSource::new(files, xml))
+        let source: Box<dyn fnv_ui::Source + Send + Sync> = match code_mods {
+            Some(cm) => cm.0.menu_source(Box::new(files)),
+            None => Box::new(files),
         };
         let report = ui_loading::load(game, source, paths);
         self.write(game);
@@ -482,7 +480,7 @@ impl HudTiles<'_> {
             && !files.main_menu.as_ref().is_some_and(|m| m.open)
             && !self.loading.as_ref().is_some_and(|l| l.active());
         // A playing kill camera hides all of it, as an idle holding the camera does
-        // (`crate::kill_cam`) [owner's playtest request #1034].
+        // (`nvf_play_photo::kill_cam`) [owner's playtest request #1034].
         let driven = self.driven.as_ref().is_some_and(|d| d.0) || self.bars.as_ref().is_some_and(|b| b.kill_cam);
         let wheel = self.wheel.as_ref().is_some_and(|w| w.is_open());
         let creating = self.creator.as_ref().is_some_and(|c| c.is_open());
@@ -973,8 +971,17 @@ fn write(
     // When opt-in Native MCM is enabled, record legacy availability in LegacyModsAvailable
     // and let mods_native::sync_native_mcm own ModsEntry authoritatively [design].
     let ui_files = rt.game.ui_files.as_deref().map(|f| f as &dyn fnv_ui::Source);
-    let legacy_now = !rt.game.cfg.native_mcm
-        && mods::available(*menus, &rt.game.ui_tree, ui_files, &mut start_names);
+    let legacy_now = if rt.game.cfg.native_mcm {
+        let vanilla = ui_files.and_then(|f| {
+            rt.game
+                .ui_tree
+                .menu(mods::START_MENU)
+                .and_then(|m| draw::archived_names(&rt.game.ui_tree, m, f, &mut start_names))
+        });
+        menus.start && fnv_ui::mcm_virtual::has_custom_start_menu_tiles(&rt.game.ui_tree, vanilla)
+    } else {
+        mods::available(*menus, &rt.game.ui_tree, ui_files, &mut start_names)
+    };
     if let Some(avail) = legacy_mods_avail.as_deref_mut() {
         avail.0 = legacy_now;
     }

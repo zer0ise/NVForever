@@ -382,17 +382,26 @@ plays the run clip faster to match (up to its 2.5 rate limit), so the feet do no
   Victor the quest state the run does not have. Victor's patrol is the weak point: ours
   walks the eleven points without stopping (§7, note 6).
 - **`fnvtool ai reach`** asks, for every placed actor and every package of its list,
-  whether the place can be reached from where the actor stands in the editor (15,603
-  pairs, 17 seconds): 9,488 reachable (8,246 without a door, 762 through one, 257 two,
-  144 three, 79 four or more, up to eight) and 18 with a key the actor carries; 1,571
-  stay where they are; 512 cannot be reached (§7, notes 1 to 4); 2,810 are never chosen
-  (a linked reference the actor lacks); 177 are located at the player; 126 are
-  Dialogue packages without a wait location (the actor goes up to its target from
-  where it is); 901 are of types not carried out yet. (Before Dialogue packages were
-  carried out, 2026-10-10: 9,417 reachable, 17 with a key, 504 not reachable, 1,107
-  not carried out. The whole difference is the 209 Dialogue pairs: the wait location
-  of 71 is reachable, of 1 with a key, of 8 not; 126 have none; 3 are conversations
-  between two actors.)
+  whether the place can be reached from where the actor stands in the editor. On main of
+  2026-12-29 (FalloutNV.esm; the smoke scene `ai-packages` checks these figures): 16,935
+  pairs; 10,481 reachable and 31 with a key the actor carries; 61 only past a locked door
+  that opens in place (shut only while a player is there, #10219); 122 reached from where a
+  script moves the actor (MoveTo); 1,923 stay where they are; 3,134 are never chosen (a
+  linked reference the actor lacks); 182 are located at the player; 127 are Dialogue
+  packages that go up to their target from where the actor is; no package type is left
+  not carried out (§5.10). The pairs that cannot be reached, and how many doors a
+  reachable pair passes, were not read that day.
+
+  How the figures came to be, for a change to be explained against: on 2026-10-10,
+  15,603 pairs, 9,488 reachable, 1,571 staying, 512 not reachable, 2,810 never chosen,
+  177 at the player, 901 of types not carried out; on 2026-10-11, 16,935 pairs, 10,258
+  reachable, 1,602 staying, 3,185 never chosen, 182 at the player; every package type
+  carried out from 2026-10-17 (§5.10: reachable 10,403 to 10,620, staying 1,691 to 1,835);
+  staying 1,872 by 2026-12-14 (the 37 more come from a change not known); since #7659
+  (185143dfbb, 2026-12-14) a Follow package aimed at a linked reference the actor lacks is
+  chosen and the actor stays: 51 pairs from never chosen to staying (3,134 and 1,923);
+  since fb272f4518 (#10219) a locked door that opens in place is judged too: 10,481
+  reachable, 31 with a key, 61 past such a door.
 
 ### 5.4 In the engine (step 4b)
 
@@ -1032,7 +1041,10 @@ Now (`fnv_ai::process`, the residents' `process_levels`):
     cell is moved every frame, still without the high process's extras, so it comes
     through a load door when it would have in sight [design: the original's rule for
     actors heading to the player's area is not documented]. Smoke scenario
-    `ringo-comes-out`.
+    `ringo-comes-out`. It chooses its package at its periodic turn (about every 20 s), as
+    in sight, not at each of these updates: a random condition was drawn again every frame
+    until a package that kept the actor at home won (#10408). The 18 s and 120 s updates
+    choose before they walk (#3041).
 
   Moving between the two keeps the share of the interval the actor is owed.
 - **No Low Level Processing**: no update at all out of the loaded area, not even for
@@ -1130,7 +1142,7 @@ uses, attacks, reaches), `nothing_found`, `uses_at`, `uses_item`, `ambush_waits`
 `ambush_sprung`, `flee_runs`, `flee_safe`; the engine logs them as `ai [h] <actor>:
 escorts …: waits …`, `found …: takes (…)`, `uses … (…)`, `lies in wait, hidden (…)`,
 `springs its ambush on …`, `flees from …: runs …`, `is safe … (…)`. Tests:
-`crates/fnv-ai/tests/errands.rs`; smoke scenarios `package-escort`, `package-find`,
+`crates/fnv-ai/tests/errands.rs` and `tests/errands/`; smoke scenarios `package-escort`, `package-find`,
 `package-use-item-at`, `package-ambush`, `package-flee`.
 
 `fnvtool ai reach` over the ten masters [observed 2026-10-17]: the 362 actor/package
@@ -1154,8 +1166,8 @@ aggro-radius warnings); packages.md §3.1.
    one settler's nights; reversible in one line.
 2. **The linked-reference rule applies to every package type** that names the actor's
    linked reference, not only Patrol and Ambush.
-3. **10 seconds of real time** between choices, per-actor phases: until a capture
-   measures it (packages.md §6).
+3. **20 seconds of real time** between choices in the loaded area, from the actor's last choice
+   (measured, #10481; 10 s with per-actor phases before; packages.md §3).
 4. **Script packages stay as in Layer 5** (a stack; one stays until removed): the
    documentation says an actor holds one and loses it at the next evaluation unless it
    is Must Complete, but RingoTravelPackage, which is not, ran for 887 samples. To be
@@ -1220,7 +1232,7 @@ Rules that are our choice or a hypothesis (also §6):
 14. Actors far from the player walk the whole way in real time. The game moves unloaded
     actors differently (they were seen standing still for hours and then at their new
     package's location; ai-observer.md §7).
-15. The periodic choice every 10 seconds of real time, phases per actor (step 3); Once
+15. The periodic choice every 20 seconds of real time, from the last one (step 3, #10481); Once
     Per Day, Must Complete and Continue If PC Near follow the documentation and have not
     been seen in a capture; script packages are kept as in Layer 5.
 16. Twelve packages have a starting hour and duration 0: they never run under the window

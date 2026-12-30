@@ -159,7 +159,7 @@ pub fn draw(
     shown: Query<&InheritedVisibility>,
     layers: Query<&bevy::camera::visibility::RenderLayers>,
     camera: Query<&Transform, crate::particles::WorldCamera>,
-    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    photo: Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
 ) {
     st.basis = None;
     let Ok((root, root_at)) = root.single() else { return };

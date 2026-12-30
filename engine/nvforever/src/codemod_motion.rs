@@ -10,7 +10,7 @@
 //!   the same mod's visual-tier overrides. Higher claim priority takes a bone
 //!   first.
 //!
-//! `nvf_play::codemod_p4a` holds the claims and runs `on-motion-prepare`.
+//! `nvf_codemods::codemod_p4a` holds the claims and runs `on-motion-prepare`.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -18,10 +18,10 @@ use std::time::Instant;
 use bevy::prelude::*;
 use nvf_assets::actor::LiveSkeleton;
 use nvf_assets::bone_overrides::{BoneOverridePlugin, BoneOverrideSystems, BoneOverrides};
-use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
+use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{
     ActorPost, AnimEvent, BonePose, ClaimBones, GroundSample, RootTransform, SkeletonInfo,
 };
-use nvf_play::codemod_p4a::{
+use nvf_codemods::codemod_p4a::{
     claims_by_mod, pose_owners, MotionFrame, Phase4aBridge, PoseClaimInfo, PLAYER,
 };
 use nvf_play::phys::PhysState;
@@ -39,7 +39,7 @@ impl Plugin for CodemodMotionPlugin {
         if !app.is_plugin_added::<BoneOverridePlugin>() {
             app.add_plugins(BoneOverridePlugin);
         }
-        nvf_play::codemod_p4a::install(app);
+        nvf_codemods::codemod_p4a::install(app);
         app.init_resource::<MotionActors>()
             .add_systems(
                 PostUpdate,
@@ -96,7 +96,7 @@ pub(crate) fn combat_event(
 fn npc_combat_events(
     mut attacks: MessageReader<crate::attack_anims::PlayAttack>,
     times: Option<Res<crate::attack_anims::AttackTimes>>,
-    frame: Option<ResMut<nvf_play::codemod_p4a::MotionFrame>>,
+    frame: Option<ResMut<nvf_codemods::codemod_p4a::MotionFrame>>,
 ) {
     let Some(mut frame) = frame else {
         attacks.clear();
@@ -462,7 +462,7 @@ fn actor_state(actor: u32, player: &Player, phys: &PhysState, frame: &MotionFram
     }
     let heading = frame.npc_headings.get(&actor).copied();
     match phys.npcs.get(&actor) {
-        Some(body) => Some((body.ch.feet, nvf_play::codemod_p4a::npc_yaw(body, heading), body.ch.grounded)),
+        Some(body) => Some((body.ch.feet, nvf_codemods::codemod_p4a::npc_yaw(body, heading), body.ch.grounded)),
         None => frame.npc_feet.get(&actor).map(|&f| (f, heading.unwrap_or(0.0), true)),
     }
 }
@@ -487,7 +487,7 @@ fn pose_finalize(
         actors.last_writes.clear();
         return;
     };
-    let Some(host) = script.as_deref().and_then(nvf_play::codemods::visual_host) else {
+    let Some(host) = script.as_deref().and_then(nvf_codemods::codemods::visual_host) else {
         actors.last_writes.clear();
         return;
     };
@@ -578,7 +578,7 @@ fn pose_finalize(
     {
         let phys_cell = std::sync::Mutex::new(&mut *phys);
         let queries =
-            nvf_play::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
+            nvf_codemods::codemod_p2b::ScriptTickPhase2bQueries::new(&phys_cell, &[], 0, None);
         let mut host = host
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -601,7 +601,7 @@ fn pose_finalize(
             }
             let started = Instant::now();
             let budget = frame.remaining();
-            let result = nvf_play::codemod_p2b::with_live_phase2b_queries(&queries, || {
+            let result = nvf_codemods::codemod_p2b::with_live_phase2b_queries(&queries, || {
                 host.pose_finalize(&mod_id, dt, posts, budget)
             });
             let took = started.elapsed();
@@ -621,12 +621,12 @@ fn pose_finalize(
                         results.insert((mod_id.clone(), pose.actor), pose.bones);
                     }
                 }
-                Err(nvf_play::codemod_p4a::fnv_codemod::MotionCallError::NoMotionTier) => {}
+                Err(nvf_codemods::codemod_p4a::fnv_codemod::MotionCallError::NoMotionTier) => {}
                 Err(e) => {
                     frame.fallbacks += 1;
                     if matches!(
                         e,
-                        nvf_play::codemod_p4a::fnv_codemod::MotionCallError::Stopped(_)
+                        nvf_codemods::codemod_p4a::fnv_codemod::MotionCallError::Stopped(_)
                     ) {
                         frame.forget_mod(&mod_id);
                     }
@@ -717,11 +717,11 @@ mod tests {
         }
     }
     use super::*;
-    use nvf_play::codemod_p4a::fnv_codemod::modifiers::{
+    use nvf_codemods::codemod_p4a::fnv_codemod::modifiers::{
         InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
     };
-    use nvf_play::codemod_p4a::fnv_codemod::owned_handles::HandleToken;
-    use nvf_play::codemod_p4a::fnv_codemod::phase4a::ClaimSpec;
+    use nvf_codemods::codemod_p4a::fnv_codemod::owned_handles::HandleToken;
+    use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::ClaimSpec;
 
     fn claim(bones: ClaimBones, extra: &[&str]) -> PoseClaimInfo {
         PoseClaimInfo {
@@ -774,8 +774,7 @@ mod tests {
     ) -> (App, Entity, Vec<Entity>, tempfile::TempDir, tempfile::TempDir) {
         use bevy::transform::TransformPlugin;
         use nvf_assets::actor::{spawn_actor, PreparedSkeleton};
-        use nvf_play::codemods::Launch;
-        use nvf_play::script::fixtures;
+        use nvf_codemods::codemods::Launch;
         use std::sync::Arc;
 
         let empty_data = tempfile::tempdir().unwrap();
@@ -820,7 +819,7 @@ mod tests {
                     pose_finalize.in_set(BoneOverrideSystems::Visual),
                 ),
             );
-        fixtures::insert_codemod_save_fixture(&mut app, &launch);
+        nvf_codemods::codemod_save_fixture::insert_codemod_save_fixture(&mut app, &launch);
 
         let skel = Arc::new(PreparedSkeleton {
             names: bones.iter().map(|(n, _)| Some((*n).to_owned())).collect(),
@@ -871,7 +870,7 @@ mod tests {
 
     #[test]
     fn releasing_all_claims_and_reclaiming_on_skipped_lod_tick_does_not_replay_old_owner_writes() {
-        use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
+        use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{
             Phase4aAction, Phase4aCommand, Phase4aHost,
         };
 
@@ -1018,7 +1017,7 @@ mod tests {
 
     #[test]
     fn disjoint_owners_preserve_continuous_lower_body_writes_on_skipped_and_zero_dt_ticks() {
-        use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
+        use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{
             Phase4aAction, Phase4aCommand, Phase4aHost,
         };
 
@@ -1168,7 +1167,7 @@ mod tests {
 
     #[test]
     fn overlapping_priority_and_token_reacquisition_invalidate_only_affected_bones() {
-        use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
+        use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{
             Phase4aAction, Phase4aCommand, Phase4aHost,
         };
 
@@ -1336,7 +1335,7 @@ mod tests {
 
     #[test]
     fn sparse_higher_priority_claimant_preserves_lower_priority_write_until_token_or_new_claimant_changes() {
-        use nvf_play::codemod_p4a::fnv_codemod::phase4a::{
+        use nvf_codemods::codemod_p4a::fnv_codemod::phase4a::{
             Phase4aAction, Phase4aCommand, Phase4aHost,
         };
 

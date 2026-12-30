@@ -5,7 +5,7 @@ co-op games. The rules and the stake are in [the spec note](../spec-notes/drinki
 this page covers where its pieces stand in the Prospector Saloon (`goodsprings`).
 
 **Code.** Rules `crates/fnv-game/src/drink_contest.rs`, prop `drink_table.rs`; screen
-`engine/nvf-play/src/drink_contest.rs`, world side `drink_world.rs`, stake page, invitation and
+`engine/nvf-minigames/src/drink_contest.rs`, world side `drink_world.rs`, stake page, invitation and
 the host's rules `drink_coop.rs` and `engine/nvforever/src/coop/drink.rs`; the win shot's camera
 and light `engine/nvforever/src/drink_stage.rs`.
 

@@ -605,7 +605,7 @@ are fixed, but how many run per frame depends on frame times).
 NPCs and corpses at rest on the terrain in exteriors going through it, the same creatures at
 the same spots on many installs [observed: player reports, build 0.7.0, issue #2753]; the
 safety nets (`dropped 0x… fell through the world`, 10,000 units under the drop point, and
-the ragdoll's `fell through at`, 150 under the terrain under its first bone) put them back.
+the ragdoll's `fell through at`, 150 under the terrain) put them back.
 Synthetic fnv-phys experiments did not reproduce it (square reloads, waking, the contact
 shell, characters, slow motion, shots, blasts). Diagnostic lines (`engine/nvf-play`
 `phys/sinking.rs` [design, #2753]): `dropped 0x… woke after resting S s … touching …` when a
@@ -613,9 +613,10 @@ resting drop moves again, with what its colliders touch; `dropped 0x… sank: �
 actor … sank: bone …` once, the first frame a body's centre is more than 20 units under the
 terrain at its own x, y, with its speed, its rest or settle state, every collider a ray finds
 straight down there (whether the terrain collider is in place where the surface says) and,
-for a drop, what it touches. A ragdoll `fell through` line with no `sank` line before it is
-the guard's reading on a slope (it measures under the first bone), not a body under the
-ground. Smoke probes `sinking-drop-*-spot` and `sinking-corpse-*-spot` run at the reported
+for a drop, what it touches. In logs from before #9270 a ragdoll `fell through` line with no
+`sank` line before it is the guard's reading on a slope (it measured the lowest bone against
+the terrain under the first one), not a body under the ground; it now measures each bone at
+its own x, y (ragdoll.md §4, Guard). Smoke probes `sinking-drop-*-spot` and `sinking-corpse-*-spot` run at the reported
 spots.
 
 What the probes found [observed: smoke runs of 241f1581d, 2026-11-18, logs in the session's
@@ -724,8 +725,24 @@ display case, and a resting dropped item not woken by `SetPos` (§4.3, `pc_drop_
   added asleep before the next step and puts them back to sleep (`update_queries`). They
   wake when a body moves against them (the player, an actor, another item falling), when
   they are struck (shots, explosions: `push_ref`, `push_dynamic`) or when a body they
-  touch is removed (an item picked up from under them) [observed: fnv-phys tests
-  `clutter_added_asleep_*`]. Dropped items (§4.3) are added awake, as before.
+  touch is removed (an item picked up from under them; not one that is disabled, next)
+  [observed: fnv-phys tests `clutter_added_asleep_*`]. Dropped items (§4.3) are added
+  awake, as before.
+- **A support that is disabled leaves what rests on it in the air** (#9337). In the
+  original three tables of Doc Mitchell's house were disabled by a script with loose
+  things on them, one of them a hat the script had dropped there: the things' heights did
+  not change by 0.001 unit in 600 frames [observed: job p66a_support_disabled_9337,
+  2026-12-26]. So a loose reference's body that is asleep when the reference under it is
+  disabled (by itself or through its enable parent) stays asleep
+  (`PhysWorld::remove_ref_leaving_rest`; it is never woken, for even one step awake
+  dropped it 0.1 unit [observed: smoke `ttw-jury-street-pot-disabled`, 2026-12-29]); it wakes as above, by a hit, a push, a grab or
+  a body moving into it, and then falls. One still awake goes on falling. **Not
+  measured**, and left as it was: a support that is taken, deleted or destroyed by damage
+  (a destruction stage's Disable too, `Game::disabled_by_damage`), and a ragdoll lying on
+  what is disabled, wake what rests on them; so does a disabled support when another
+  one under the same thing is taken at the same moment [design]. A support disabled and then marked for deletion
+  counts as disabled [hypothesis]. TTW's Fort Constantine helmet, over the suit's stand,
+  is the player report behind it; the rule was not checked there in the original.
 - A placed **item** (WEAP, ARMO, AMMO, MISC, ALCH, BOOK, KEYM, NOTE, IMOD, CHIP, CMNY,
   CCRD) whose model is **two or more dynamic bodies** and nothing else (the teddy bear:
   six on five limited hinges) is joined into **one rigid dynamic body**, as a dropped one
@@ -1701,6 +1718,10 @@ input gets the same step from the controller, so the hold only differs when the 
 the world changed during the third of a second; the test shows the same steps held and
 not held in the groove, and none held walking up steps, along a wall, into a steep ramp
 and into a corner.
+The input did change under the stuck rule: its detours last 0.6 s and lost up to a third of
+a second each to the hold (issue #10285). So a held character asked to go more than 30
+degrees off the way it stuck on makes a full move at once [design]; asked to stand, or
+turning less, it stays held (test `a_held_character_moves_at_once_when_asked_another_way`).
 
 ### 6.2 Rest height after a teleport (arrival rule)
 
@@ -3399,6 +3420,15 @@ sideways where the original walks straight.
   its character stops (dead, restrained or out cold) at (..), walking at N units/s`); the
   body stays where it is drawn and the ragdoll (ragdoll.md) takes over there. Smoke
   `death-stops-character`.
+- **The same for whoever else nobody walks** (#10587) [observed in NVForever: geckos
+  disabled by a script while they ran at the player went on pushing the player, unseen,
+  about 850 units in five seconds]. **Cause** [observed in the code]: the AI stops stepping
+  a disabled or deleted actor too, and its activity also stayed Travelling. An actor that
+  walks out of the loaded area is moved on the navmesh by the low process, so its character
+  went on alone as well. **Now** all of them lose their character in the frame it happens
+  (`Core::drop_characters`; log line `… its character stops (disabled or deleted) at …`),
+  also in mid-fall; one a script moves lost it already, and a co-op guest keeps none for
+  anybody (`Core::follow`). Smoke `disabled-actor-pushes-nobody`.
 - **Item 35** [observed: owner; the nymphs `NVCrGiantMantisNymph` 0x000EF411 in
   `SLNHPStationINT`, Base Scale 0.3, OBND 132 × 102 × 99 unscaled, script
   `CrGiantMantisNymphScript` 0x000EF407: in an interior, `GetDistance player < 50` →
@@ -3670,6 +3700,107 @@ what follows was found on synthetic shapes, and that the reported places are the
   from the foot of the stair). At a sprint (520) along a wall a step can sink the feet about 2.5
   into a floor without thickness, and the character then stalls [observed: 1 synthetic walk].
 
+### 6.9.8 Flights of tall risers, a wall beside a ledge, a point overhead (issue #9495, 2026-12-28)
+
+The reported places were measured with game data [observed: walks in the game on main of
+2026-12-27, and `fnvtool phys cell` rays, reported on the issue's work]:
+
+- **Rivet City lab stairs** (`RCLgStairs01` 0x0A053E87): a low lip, a first riser of about 25,
+  then risers of about 30 every 24 units; the treads are 24 deep and tilt up about 7.5°. The
+  walk stood still for about 1.5 s on the first tread, the sprint further up.
+- **The same stairs, walked with the first version of this change** [observed: game runs and
+  `fnvtool phys walk` on the maintainer's PC, pull request #10410]: treads 21 deep, tilted by
+  about 7°, risers of 29 to 30, a wall along the side. At 100 steps a second and more the
+  walk was held for good where it slid along that wall.
+- **Project Purity's rotunda** (`PPurity01`) [observed: rays, the same]: the floor between a
+  pillar's slanted face (0x0A056575) and a plate about 27 high (0x0A07CBE8) closes to about
+  25, less than the character's width. It stood there, leaning on the plate's edge.
+- **The gift shop's rubble** (`PPurity02`, 0x0A09C060): the walk stops where a slope of 24°
+  turns into one of 10°. Over it hangs a static (0x0A09C07C) whose underside is a point,
+  its faces about 41° from level, lowest about 13 beside the way and some 128 above the
+  rubble: less than the character's height (128.9). The rubble lifts the head into it.
+
+**Causes** [observed: synthetic walks and debug traces, `CharacterParams::default()`]:
+
+- The tall step of §6.9.6 asked for a top that goes on level for `step_width` (22) past a
+  probe 24 ahead, 46 in all: a landing, never the next tread of the flight itself. The
+  character got up only where the cone's face crept up the edge until the ordinary step-up
+  took it.
+- A riser over 29.7 is met with the cone's full radius. A slow step at a high rate (87 units/s
+  at 144 Hz: 0.6) is shorter than the gap kept from the riser (0.7), so the lifted shape came
+  down in front of it again, step after step.
+- A first riser over 24 starts no climb, so the tall step was not tried on it.
+- Between the pillar and the ledge the wedge rule (§6.1) stops the walk while the ledge is
+  still up to 1.2 away. The step-up then found level ground and gave up, or its cast with
+  clearance met the pillar's face first and never reported the ledge's edge. Pressed against
+  the pillar closer than the clearance, the cast up took the pillar for a ceiling: no headroom,
+  no step.
+- A tread had to reach 22 from its edge, so one 21 deep, or one under a leaning riser, was
+  none. In the corner of a riser and a side wall the cone comes only 0.1 to 0.2 up the edge
+  in a step, less than the 0.25 asked for, and the wedge rule puts it back. Sliding along a
+  riser used up the 64 a climb lasts. A sprint goes from edge to edge without standing on a
+  tread, and its next riser was measured from the ground before the stairs.
+- A riser counted from the edge of the tread before it. These treads climb about 2.6
+  themselves, so a riser of 33 read as almost 36.
+- The lab stairs' last tread is only about 18.5 deep, and between it and the landing at the
+  same level is a slot about 7 wide that goes 224 down. The looks for a tread's depth fell
+  into it, found no floor and no riser, and steps under about 1 long never got over the last
+  riser, 29.4 high [observed: rays and `fnvtool phys walk`, pull request #10410].
+- The rotunda's plate is above `step_height` and no stair, so no step rule covered it. Whether
+  a step got further was compared in the wrong unit, which refused short steps along a wall.
+- Between the face overhead and the ground the controller's sweep slid from the one to the
+  other and back until its 20 sweeps were spent, and made no headway at all, though the way
+  along both was open.
+
+**Now** [design; what the original does at these places is not measured]:
+
+- A top also counts for the tall step when it reaches 22 from its own edge, level or tilted by
+  up to 11° (looked at in two parts, each within 2). The limits of §6.9.6 stay: at most 34 above
+  the tread, no thin wall, no crest.
+- With another riser behind it a tread needs to reach only 16. Any rise counts for a tall step.
+- Steps that were held back do not use up the climb, and a tread whose edge the character leans
+  on is the one the next riser is measured from (without a climb under way: only when that
+  riser is part of a flight).
+- A tall step goes at least 1.7 forward (the gap and 1).
+- A riser counts from the highest point of the tread before it, at most 4.5 above its edge
+  (`TREAD_CLIMB`); the limit of 34 is that of the riser itself.
+- A slot of at most 10 (`TREAD_SLOT`) does not end a tread when the floor beyond it is at the
+  same level and as deep as a tread (22). A wall's narrow top has no such floor and is still
+  no step.
+- A ledge of up to 30 that reaches 22 back from its edge is climbed when a wall presses the
+  character against its side (`PRESSED_LEDGE`): as high as it gets onto a ledge straight ahead
+  at a walk (§6.9.6).
+- From level ground a riser of up to 34 is climbed when it starts a flight: its tread is such a
+  top, and within 48 of its edge walkable ground lies another 12 to 34 higher. A single ledge
+  stays as it was.
+- The step-up's cast with clearance starts as far off the walls the lifted shape slid along.
+  A wedge that the lifted shape passes, coming down on the level it left, is passed on that
+  level. A wall beside the shape is no ceiling (`headroom`).
+- A step held back that met a face overhead and walkable ground goes along the crease of the
+  two, as far as the asked motion points that way. The character is not made smaller; under
+  a level ceiling too low for it, and walking straight at a point, it still stops.
+
+**Checked**: `crates/fnv-phys/tests/low_lips.rs`, made-up shapes of those ratios, the player and
+an actor, 60 to 520 units/s: flights of four kinds and pillar gaps of sixteen kinds are walked
+with no hold over 0.25 s. Before, 75 of 140 of these walks for each were held longer than that,
+68 of them to the end. A ledge of 34 or more beside the pillar still holds the character, and
+risers of 37 and 44 stop a walk. A mound under a hanging point 6 to 19 beside the way, with
+120 to 132 of room, is walked with no hold; of 1,540 such walks, straight at the point
+included, 506 were held before and 15 now, all 15 straight at it. The crate's other tests are
+unchanged. `crates/fnv-phys/tests/pressed_steps.rs` has the two shapes measured since, at 30,
+60, 75, 100, 144 and 240 steps a second and 75 to 520 units/s: stairs of 21 at slants up to 30°
+along a wall, and the closing floor beside a plate of 21 to 28.5, from six ways, all walked; a
+plate of 32, or one 14 deep, still stops the character. A last riser of up to 34 is climbed by
+steps from 0.3 to 5 long, one of 37.5 is not at a walk. The lab stairs as measured, with slots
+of 4 to 9 behind the last tread, are climbed by the same steps; before, those under about 1
+long were held at the place seen in the game. With nothing, a thin wall or a slot of 16 behind
+that tread, short steps still stop. Not run on the machine that made the
+change: anything with game data.
+
+**Open**: whether the original's player passes the gift shop's rubble at all is not known.
+At a run risers over 34 are climbed by the cone's perch on their edge, as before (§6.9.6). What the original does on the lab stairs:
+observer check `9495-flight-of-tall-risers`.
+
 ### 6.10 Heavy bodies do not give way to characters (playtest list 7 item 37, 2026-10-23)
 
 The cars could be pushed by running into them; the owner reports that in the game they
@@ -3879,8 +4010,9 @@ deck.rs`]:
   … under a deck over it: lifted N units onto …`. A saved pose is lifted only past 20 units
   (`SANK_NOTE`), as under the terrain.
 - **The fell-through guard's recovery** lifts a corpse onto what stands on the terrain where it
-  last lay (the first collision a ray finds coming down from 100 units over the terrain,
-  `PhysState::surface_over`: a rock, a road deck) and `LIFT_ABOVE` over it, rather than onto
+  last lay, at each body's own x, y (the first collision a ray finds coming down from 100
+  units over the terrain, `PhysState::surface_over`: a rock, a road deck) and `LIFT_ABOVE`
+  over it, also when the pose it last lay in was stuck in that deck, rather than onto
   the bare terrain, which at Grub n' Gulp lies inside the slab. The guard's trigger stays the
   terrain's: a corpse lying on the terrain under a bridge deck has fallen off it, not through.
 - Not changed: the static triangle meshes are still built without rapier's internal-edge fix

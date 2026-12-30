@@ -133,7 +133,7 @@ During Combat, read from the use's own package as `Game::package_def` gives it):
   #5449: the owner saw TTW's Citadel initiates not shoot at their targets; our run had
   the one on `CitInitiatePracticeRifleBASE` fire its Number of Bursts 3 in the first
   seconds, then the package stayed done through its hours; the pause between rounds, the
-  next periodic choice (about 10 s), is ours]. One aimed at an actor stays done: the
+  next periodic choice (about 20 s), is ours]. One aimed at an actor stays done: the
   staged shots and scripted kills run end scripts that must not repeat [design].
 - A script's use comes before the combat AI (`npc_combat` skips the actor), as the shipped
   scripts call StartCombat with UseWeapon (spec note §2). ResetAI drops the use.

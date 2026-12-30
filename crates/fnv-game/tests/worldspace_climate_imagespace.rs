@@ -413,3 +413,191 @@ fn get_moon_phase_indoors_uses_active_or_default_climate() {
     assert_eq!(g.current_climate(), None);
     assert_eq!(num(&mut g, "GetMoonPhase"), 3.0);
 }
+
+#[test]
+fn record_fields_remaps_formids_from_override_plugin_master_table() {
+    // Regression test: a patch plugin (index 3) whose master list puts `weathers.esp`
+    // (load-order index 2) at master index 1 overrides WRLD.CNAM and CLMT.WLST using
+    // plugin-local 0x01xxxxxx FormIDs. `RecordFields` must remap those FormIDs through
+    // the winning plugin's master table so `GetCurrentClimate`, `GetClimateNthWeatherType`,
+    // and `GetClimateNthWeatherGlobal` return load-order 0x02xxxxxx FormIDs.
+    let hedr = [&1.34f32.to_le_bytes()[..], &10i32.to_le_bytes(), &0x800u32.to_le_bytes()].concat();
+    let plugin_with_masters = |masters: &[&str], body: &[u8]| -> Vec<u8> {
+        let mut subs = vec![sub(b"HEDR", hedr.clone())];
+        for m in masters {
+            subs.push(sub(b"MAST", z(m)));
+            subs.push(sub(b"DATA", 0u64.to_le_bytes().to_vec()));
+        }
+        [record(b"TES4", 0, 0, &subs), body.to_vec()].concat()
+    };
+
+    let base = Plugin::parse(&plugin_bytes(), "base.esm".into()).unwrap();
+    let spacer = Plugin::parse(&plugin_with_masters(&["base.esm"], &[]), "spacer.esm".into()).unwrap();
+
+    // Index 2: weathers.esp defines ModGate (0x01000B80 local -> 0x02000B80 global),
+    // ModWeather (0x02000B60), and ModClimate (0x02000B50).
+    let mod_glob_local = 0x0100_0B80u32;
+    let mod_wthr_local = 0x0100_0B60u32;
+    let mod_clmt_local = 0x0100_0B50u32;
+    let weathers_body = [
+        group(*b"GLOB", 0, &edid(b"GLOB", mod_glob_local, "ModWeatherGate", &[sub(b"FNAM", vec![b'f']), sub(b"FLTV", 1.0f32.to_le_bytes().to_vec())])),
+        group(*b"WTHR", 0, &edid(b"WTHR", mod_wthr_local, "ModWeather", &[])),
+        group(*b"CLMT", 0, &edid(b"CLMT", mod_clmt_local, "ModClimate", &[sub(b"WLST", wlst(&[(mod_wthr_local, 50, mod_glob_local)])), sub(b"TNAM", vec![36, 48, 108, 120, 0, 0x83])])),
+    ]
+    .concat();
+    let weathers = Plugin::parse(&plugin_with_masters(&["base.esm"], &weathers_body), "weathers.esp".into()).unwrap();
+
+    // Index 3: patch.esp has masters [0: base.esm, 1: weathers.esp], so references to
+    // weathers.esp use 0x01xxxxxx locally while the load-order FormIDs are 0x02xxxxxx.
+    let patch_body = [
+        group(*b"CLMT", 0, &edid(b"CLMT", mod_clmt_local, "ModClimate", &[sub(b"WLST", wlst(&[(mod_wthr_local, 50, mod_glob_local)])), sub(b"TNAM", vec![36, 48, 108, 120, 0, 0x83])])),
+        group(*b"WRLD", 0, &edid(b"WRLD", WRLD_MAIN, "MainWorld", &[sub(b"CNAM", mod_clmt_local.to_le_bytes().to_vec()), sub(b"INAM", IMGS_A.to_le_bytes().to_vec())])),
+    ]
+    .concat();
+    let patch = Plugin::parse(&plugin_with_masters(&["base.esm", "weathers.esp"], &patch_body), "patch.esp".into()).unwrap();
+
+    let plugins = [base, spacer, weathers, patch];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let table = FunctionTable::load(&p).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = fnv_extender::new_game(&data, world, GameConfig { strict: true, ..GameConfig::default() });
+    enter(&mut g, EXT_MAIN);
+
+    let mod_clmt_global = 0x0200_0B50u32;
+    let mod_wthr_global = 0x0200_0B60u32;
+    let mod_glob_global = 0x0200_0B80u32;
+    assert_eq!(g.current_climate(), Some(FormId(mod_clmt_global)));
+    assert_eq!(num(&mut g, "GetCurrentClimate"), f64::from(mod_clmt_global));
+    assert_eq!(num(&mut g, "GetClimateNthWeatherType ModClimate 0"), f64::from(mod_wthr_global));
+    assert_eq!(num(&mut g, "GetClimateNthWeatherGlobal ModClimate 0"), f64::from(mod_glob_global));
+}
+
+#[test]
+fn refresh_current_climate_bumps_generation_and_overlays_session_climate_edits() {
+    let f = fixture();
+    let world = World::new(&f.forms, &f.refs, SimConfig::default());
+    let mut g = fnv_extender::new_game(&f.data, world, GameConfig { strict: true, ..GameConfig::default() });
+    enter(&mut g, EXT_MAIN);
+    assert_eq!(g.current_climate(), Some(FormId(CLMT_A)));
+    assert_eq!(g.climate_refresh_gen(), 0);
+
+    // Edit climate traits, textures, model, and weather table in session.
+    q(
+        &mut g,
+        concat!(
+            "SetClimateTraitNumeric ClimateAlpha 0 300\n",
+            "SetClimateTraitNumeric ClimateAlpha 1 420\n",
+            "SetClimateTraitNumeric ClimateAlpha 2 1080\n",
+            "SetClimateTraitNumeric ClimateAlpha 3 1200\n",
+            "SetClimateTraitNumeric ClimateAlpha 4 77\n",
+            "SetClimateTraitNumeric ClimateAlpha 5 3\n",
+            "SetClimateTraitNumeric ClimateAlpha 6 5\n",
+            "SetClimateSunTexture ClimateAlpha \"sky\\custom_sun.dds\"\n",
+            "SetClimateSunGlareTexture ClimateAlpha \"sky\\custom_glare.dds\"\n",
+            "SetClimateNightSkyModel ClimateAlpha \"sky\\custom_stars.nif\"\n",
+            "ClimateAddWeatherType ClimateAlpha TestWeatherStorm 90",
+        ),
+    );
+
+    // RefreshCurrentClimate returns 0, preserves GetCurrentClimate, and increments generation.
+    assert_eq!(num(&mut g, "RefreshCurrentClimate"), 0.0);
+    assert_eq!(g.current_climate(), Some(FormId(CLMT_A)));
+    assert_eq!(g.climate_refresh_gen(), 1);
+    assert_eq!(num(&mut g, "RefreshCurrentClimate"), 0.0);
+    assert_eq!(g.climate_refresh_gen(), 2);
+
+    // session_climate_data overlays all session edits onto an authored fnv_world::sky::Climate.
+    let authored = fnv_world::sky::Climate {
+        form_id: CLMT_A,
+        edid: Some("ClimateAlpha".into()),
+        weathers: vec![fnv_world::sky::WeatherChoice { weather: WTHR_CLEAR, chance: 100, global: None }],
+        sun_texture: Some("sky\\orig_sun.dds".into()),
+        sun_glare_texture: Some("sky\\orig_glare.dds".into()),
+        sunrise: (6.0, 8.0),
+        sunset: (18.0, 20.0),
+        model: Some("sky\\orig_stars.nif".into()),
+        moons: 0xC4,
+        volatility: 0,
+    };
+    let effective = g.session_climate_data(FormId(CLMT_A), authored);
+    assert_eq!(effective.sunrise, (5.0, 7.0));
+    assert_eq!(effective.sunset, (18.0, 20.0));
+    assert_eq!(effective.volatility, 77);
+    assert_eq!(effective.moons, (3 << 6) | 5);
+    assert_eq!(effective.sun_texture.as_deref(), Some("sky\\custom_sun.dds"));
+    assert_eq!(effective.sun_glare_texture.as_deref(), Some("sky\\custom_glare.dds"));
+    assert_eq!(effective.model.as_deref(), Some("sky\\custom_stars.nif"));
+    assert!(effective.weathers.iter().any(|w| w.weather == WTHR_STORM && w.chance == 90));
+
+    // Indoors: RefreshCurrentClimate still returns 0 and increments generation harmlessly.
+    enter(&mut g, ROOM);
+    assert_eq!(g.current_climate(), None);
+    assert_eq!(num(&mut g, "RefreshCurrentClimate"), 0.0);
+    assert_eq!(g.climate_refresh_gen(), 3);
+}
+
+#[test]
+fn climate_refresh_generation_survives_session_transfer() {
+    let f = fixture();
+    let mut startup = game(&f);
+    startup.other.jip12.climate_refresh_gen = 7;
+    let mut loaded = game(&f);
+    assert_eq!(loaded.other.jip12.climate_refresh_gen, 0);
+    loaded.put_session(startup.take_session());
+    assert_eq!(loaded.other.jip12.climate_refresh_gen, 7);
+}
+
+/// #10387: a plugin's climate, weathers, globals and image spaces come back in the load
+/// order's numbers wherever the plugin stands, though its own numbering stays the same. The
+/// second load order puts another plugin before it, as in the report.
+#[test]
+fn climate_and_image_space_functions_give_load_order_forms_wherever_the_plugin_stands() {
+    let hedr = [&1.34f32.to_le_bytes()[..], &10i32.to_le_bytes(), &0x800u32.to_le_bytes()].concat();
+    let plugin = |name: &str, body: &[u8]| {
+        let head = record(b"TES4", 0, 0, &[sub(b"HEDR", hedr.clone()), sub(b"MAST", z("base.esm")), sub(b"DATA", 0u64.to_le_bytes().to_vec())]);
+        Plugin::parse(&[head, body.to_vec()].concat(), name.into()).unwrap()
+    };
+    // The plugin's own forms, by their numbers in its file.
+    let own = |id: u32| 0x0100_0000 | id;
+    let (glob, wthr, clmt, imgs) = (0xB80, 0xB60, 0xB50, 0xB70);
+    let body = [
+        group(*b"GLOB", 0, &edid(b"GLOB", own(glob), "SkyGate", &[sub(b"FNAM", vec![b'f']), sub(b"FLTV", 1.0f32.to_le_bytes().to_vec())])),
+        group(*b"WTHR", 0, &edid(b"WTHR", own(wthr), "SkyWeather", &[])),
+        group(*b"IMGS", 0, &edid(b"IMGS", own(imgs), "SkyImageSpace", &[])),
+        group(*b"CLMT", 0, &edid(b"CLMT", own(clmt), "SkyClimate", &[sub(b"WLST", wlst(&[(WTHR_CLEAR, 10, 0), (own(wthr), 50, own(glob))])), sub(b"TNAM", vec![36, 48, 108, 120, 0, 0x83])])),
+        group(*b"WRLD", 0, &edid(b"WRLD", WRLD_MAIN, "MainWorld", &[sub(b"CNAM", u32s(&[own(clmt)])), sub(b"INAM", u32s(&[own(imgs)]))])),
+    ]
+    .concat();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let functions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let catalogue: Json = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
+    for before in [0u32, 1] {
+        let mut plugins = vec![Plugin::parse(&plugin_bytes(), "base.esm".into()).unwrap()];
+        plugins.extend((0..before).map(|k| plugin(&format!("other{k}.esm"), &[])));
+        plugins.push(plugin("sky.esp", &body));
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let (forms, refs) = (FormStore::build(&lo, &schema), RefTable::build(&lo, &schema));
+        let data = GameData::build(&lo, &schema, FunctionTable::load(&functions).unwrap(), &catalogue, &refs);
+        let mut g = fnv_extender::new_game(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig { strict: true, ..GameConfig::default() });
+        enter(&mut g, EXT_MAIN);
+        for (expr, want) in [
+            ("GetCurrentClimate", clmt),
+            ("GetWorldspaceClimate MainWorld", clmt),
+            ("GetWorldspaceImagespace MainWorld", imgs),
+            ("GetClimateNthWeatherType SkyClimate 1", wthr),
+            ("GetClimateNthWeatherGlobal SkyClimate 1", glob),
+        ] {
+            assert_eq!(num(&mut g, expr), f64::from((before + 1) << 24 | want), "{expr}, {before} plugin(s) before it");
+        }
+        assert_eq!(num(&mut g, "GetClimateNthWeatherType SkyClimate 0"), f64::from(WTHR_CLEAR), "a master's own form");
+        // The report's script guard: the climate is the named one.
+        let same = "Begin Function {}\nif GetCurrentClimate == SkyClimate\nSetFunctionValue 1\nendif\nEnd\n";
+        assert_eq!(g.run_query(same, RunCtx::default()).unwrap(), XVal::Num(1.0));
+    }
+}

@@ -54,7 +54,7 @@ fn with_flags(s: &RefState, enabled: bool, deleted: bool) -> RefState {
 
 #[test]
 fn zero_esp_created_props_follow_render_and_physics_residency() {
-    use fnv_codemod::phase3b::{CODEMOD_INTERIOR_CELL_FORM_BASE as FIRST, CODEMOD_INTERIOR_CELL_FORM_END as END};
+    use crate::codemod_hooks::consts::{CODEMOD_INTERIOR_CELL_FORM_BASE as FIRST, CODEMOD_INTERIOR_CELL_FORM_END as END};
 
     let ix = index();
     for id in [FIRST, END - 1] {

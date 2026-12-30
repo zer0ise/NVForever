@@ -187,3 +187,29 @@ fn resolves_navm_from_containing_cell_for_zero_and_unmapped_data_cells() {
         });
     }
 }
+
+#[test]
+fn actor_cover_state_keeps_minus_one_until_probed_and_stays_lazy() {
+    use fnv_game::combat_group::{Post, PostKind};
+    with_cover_game(CELL.0, |g| {
+        load_cell(g);
+        let actor_a = FormId(0x301);
+        g.world.get(actor_a).unwrap().pos = [10.0, 10.0, 0.0];
+
+        // Even when combat AI posts exist, GetActorCoverState stays lazy and honestly returns -1
+        // until a live combat-cover probe establishes positive state numbers.
+        for kind in [PostKind::Cover, PostKind::Duck, PostKind::Peek, PostKind::Flank] {
+            g.awareness.tactics.posts.insert(actor_a, Post { at: [300.0, 10.0, 0.0], kind, run: false });
+            assert_eq!(query(g, "TestActor.GetActorCoverState"), XVal::Num(-1.0));
+        }
+        assert_eq!(query(g, "PlayerREF.GetActorCoverState"), XVal::Num(-1.0));
+        assert!(!g.data.itr_cover_meshes_initialized(), "GetActorCoverState stays lazy");
+
+        // GetActorCoverInfo keeps hasCover=0, hasProcedure=0, state=-1 alongside live NAVM lookup.
+        assert_info(g, "TestActor.GetActorCoverInfo", MESH, 0.0);
+
+        // Removing the post after combat ends also returns -1.
+        g.awareness.tactics.posts.remove(&actor_a);
+        assert_eq!(query(g, "TestActor.GetActorCoverState"), XVal::Num(-1.0));
+    });
+}

@@ -142,7 +142,7 @@ pub fn revive_item_with_claim(data: &fnv_game::data::GameData, carried: &[(FormI
         .or_else(|| revive_item(data, carried.iter().copied()))
 }
 
-fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::sim::SimState>>, mates: Res<SocialMates>, mut kit: ResMut<ReviveKit>, p2c: Option<Res<crate::codemod_p2c::Phase2cBridge>>) {
+fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::sim::SimState>>, mates: Res<SocialMates>, mut kit: ResMut<ReviveKit>, p2c: Option<Res<crate::codemod_hooks::CodemodWorldHooks>>) {
     if !mates.mates.iter().any(|m| m.down) {
         if kit.0.is_some() {
             kit.0 = None;
@@ -152,7 +152,7 @@ fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::si
     let (Some(rt), Some(sim)) = (script.rt.as_ref(), sim.as_deref()) else { return };
     let carried: Vec<(FormId, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
     // A code mod's claim is read only here, while a player is down.
-    let claim = p2c.as_deref().and_then(crate::codemod_p2c::Phase2cBridge::revive_item_claim);
+    let claim = p2c.as_deref().and_then(|b| b.0.revive_item_claim());
     let named = revive_item_with_claim(rt.game.data, &carried, claim).map(|f| (f, rt.game.data.full_names.get(&f).cloned().unwrap_or_else(|| rt.game.data.name(f))));
     if kit.0 != named {
         info!("co-op: a revive would use {}", named.as_ref().map_or("nothing (no Stimpak)", |(_, n)| n.as_str()));

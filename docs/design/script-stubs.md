@@ -445,7 +445,7 @@ nvf-play `loading` `enable_loading_menu_screen_is_for_anywhere`.
 ShowSlotMachineMenuParams (0x1252, 5 calls, in the slot machines' activator scripts of
 The Tops, Gomorrah, the Atomic Wrangler and Vikki & Vance [observed]) asks for the slot
 machine menu (`functions/misc.rs` → `Game::slots_requests`; the engine opens it,
-nvf-play `slots`): the casino's chips carried and no ban, as roulette's [documented: GECK
+nvf-minigames `slots`): the casino's chips carried and no ban, as roulette's [documented: GECK
 wiki ShowSlotMachineMenuParams]. The reels come from the casino record's reel stops, the
 payouts from the machine model's payout screen; MenuMode 1103 [hypothesis]. Everything
 in docs/spec-notes/slots.md. Tests: `fnv_game::slots`, `casino` unit tests; smoke `slots`.

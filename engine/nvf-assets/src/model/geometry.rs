@@ -149,6 +149,7 @@ mod tests {
             missing_diffuse: None,
             block,
             skin: None,
+            hidden_at_rest: false,
         };
         Some(Arc::new(PreparedModel { shapes: vec![shape], ..default() }))
     }

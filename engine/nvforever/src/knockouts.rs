@@ -10,7 +10,7 @@
 //!   arm → right upper arm, crossed with pelvis → head) points up — is told to the game
 //!   (IsFacingUp).
 //! - **Getting up**: the ragdoll leaves the physics world, the actor stands where it was
-//!   again and plays the get-up clip of its side ([`crate::locomotion::ClipSet::getup`])
+//!   again and plays the get-up clip for how it lies ([`crate::get_ups`])
 //!   once, as a [`Dying`] clip from its first frame. In the frame the clip's first pose is
 //!   on the bones, before it is drawn, the actor is turned and moved so that the clip's
 //!   pelvis and pelvis → head line lie where the ragdoll's did ([`lay_over`]). When the
@@ -26,6 +26,7 @@ use crate::locomotion::{Dying, Flinch, Locomotion};
 use crate::ragdoll::{Corpse, Ragdolls};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
+use nvf_assets::actor::PreparedSkeleton;
 use nvf_assets::anim_play::{BlendPlayer, BoundClip};
 use nvf_assets::data::GameData;
 use nvf_play::phys::{PhysState, StandingGround};
@@ -115,9 +116,30 @@ pub(crate) fn bone(rig: &ActorRig, globals: &Query<&GlobalTransform>, name: &str
     globals.get(*rig.nodes.get(i)?).ok().map(|g| g.translation())
 }
 
-/// The pelvis and the head (world space).
+/// The two nodes that say where a body lies and which way: the pelvis and the head. A
+/// skeleton that lacks one, as a robot's may, has the end of a limb for it: the bone without
+/// a bone below it that stands farthest from the other in the bind pose [design, #10474: such
+/// a creature got up without its clip].
+pub(crate) fn lie_nodes(skel: &PreparedSkeleton) -> Option<(usize, usize)> {
+    let named = |n: &str| skel.by_name.get(n).copied();
+    let (pelvis, head) = (named("Bip01 Pelvis"), named("Bip01 Head"));
+    if let (Some(p), Some(h)) = (pelvis, head) {
+        return Some((p, h));
+    }
+    let mut bones: Vec<usize> = skel.by_name.iter().filter(|(n, _)| n.starts_with("Bip01 ")).map(|(_, &i)| i).collect();
+    bones.sort_unstable();
+    let ends: Vec<usize> = bones.iter().copied().filter(|&i| !bones.iter().any(|&b| skel.parents.get(b).copied().flatten() == Some(i))).collect();
+    let far = |a: usize, b: usize| skel.bind_world.get(a).zip(skel.bind_world.get(b)).map_or(0.0, |(a, b)| a.translation.distance(b.translation));
+    let one = |known: Option<usize>| known.map_or_else(|| ends.clone(), |k| vec![k]);
+    let pairs = one(pelvis).into_iter().flat_map(|p| one(head).into_iter().map(move |h| (p, h)));
+    pairs.filter(|&(p, h)| far(p, h) > 1.0).max_by(|a, b| far(a.0, a.1).total_cmp(&far(b.0, b.1)))
+}
+
+/// The pelvis and the head, or what stands for them ([`lie_nodes`]) (world space).
 pub(crate) fn pelvis_head(rig: &ActorRig, globals: &Query<&GlobalTransform>) -> Option<(Vec3, Vec3)> {
-    Some((bone(rig, globals, "Bip01 Pelvis")?, bone(rig, globals, "Bip01 Head")?))
+    let (p, h) = lie_nodes(&rig.skel)?;
+    let at = |i: usize| globals.get(*rig.nodes.get(i)?).ok().map(|g| g.translation());
+    Some((at(p)?, at(h)?))
 }
 
 /// Whether the body lies face up: its front, (left upper arm − right upper arm) ×
@@ -211,6 +233,7 @@ fn show_knockouts(
             if let Some(mut c) = body {
                 // Not falling, it lies without its ragdoll already (`ragdoll::unbuilt`).
                 c.laid_out = !falls;
+                c.fell_here = true;
                 ec.insert(c);
             }
             continue;
@@ -234,6 +257,7 @@ fn show_knockouts(
                 ec.insert(Dying { clip, t: 0.0 });
                 if let Some(mut c) = body {
                     c.laid_out = !falls;
+                    c.fell_here = true;
                     ec.insert(c);
                 }
             }
@@ -271,23 +295,30 @@ fn show_knockouts(
                         p.world.remove_ragdoll(r.0);
                     }
                     ragdolls.rest.remove(&r.0);
+                    ragdolls.from_host.remove(&r.0);
                     commands.entity(e).remove::<Corpse>();
                 }
-                let side = usize::from(ko.face_up == Some(false));
-                let clip: Option<Arc<_>> = lo.and_then(|lo| lo.set.getup[side].clone().or_else(|| lo.set.getup[1 - side].clone()));
+                let clip = lo.and_then(|lo| lo.set.getup.pick(ko.face_up, ko.left_up)).cloned();
                 shows.got_up += 1;
                 match (clip, lying) {
                     // Its root stays until the clip is on the bones: they still lie.
-                    (Some(clip), Some(lay)) => {
+                    (Some(crate::get_ups::GetUp { bound: clip, path }), Some(lay)) => {
                         let length = clip.clip.length();
-                        info!("knockout: {:08X} gets up face {} ({:.1} s clip)", r.0, if side == 0 { "up" } else { "down" }, length);
+                        let side = match ko.left_up {
+                            Some(true) => "left side up",
+                            Some(false) => "right side up",
+                            None => "neither side up",
+                        };
+                        info!("knockout: {:08X} gets up face {} ({:.1} s clip): {side}, plays {path}", r.0, if ko.face_up == Some(false) { "down" } else { "up" }, length);
                         shows.clips += 1;
                         commands.entity(e).insert(Dying { clip: Some(clip.clone()), t: 0.0 });
                         ko.phase = Phase::Align { lay, clip, until: now + length };
                     }
-                    _ => {
+                    (clip, _) => {
                         *t = ko.stood;
-                        info!("knockout: {:08X} stands up (no get-up clip)", r.0);
+                        // The two are told apart in the log (#10474).
+                        let why = if clip.is_some() { "no bones to lay its get-up clip over" } else { "no get-up clip" };
+                        info!("knockout: {:08X} stands up ({why})", r.0);
                         rt.game.finish_getting_up(id);
                         commands.entity(e).remove::<(Dying, KnockedOut)>();
                     }
@@ -372,11 +403,8 @@ fn lay_over(
         }
         let (lay, length) = (*lay, clip.clip.length());
         let world = parents.get(e).ok().and_then(|c| globals.get(c.parent()).ok()).map_or(Affine3A::IDENTITY, |g| g.affine());
-        let at = |name: &str| {
-            let node = *rig.nodes.get(*rig.skel.by_name.get(name)?)?;
-            under(node, e, &transforms, &parents).map(|a| Vec3::from(a.translation))
-        };
-        let laid = at("Bip01 Pelvis").zip(at("Bip01 Head")).and_then(|pose| laid_over(ko.stood, world, pose, lay));
+        let at = |i: usize| under(*rig.nodes.get(i)?, e, &transforms, &parents).map(|a| Vec3::from(a.translation));
+        let laid = lie_nodes(&rig.skel).and_then(|(p, h)| at(p).zip(at(h))).and_then(|pose| laid_over(ko.stood, world, pose, lay));
         let mut t = ko.stood;
         let mut lift = 0.0;
         if let Some((there, angle, moved)) = laid {
@@ -566,7 +594,6 @@ mod got_up_tests {
 mod lay_over_tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
-    use nvf_assets::actor::PreparedSkeleton;
     use nvf_assets::anim_play::Layer;
     use std::collections::HashMap;
 
@@ -636,6 +663,29 @@ mod lay_over_tests {
 #[cfg(test)]
 mod side_tests {
     use super::*;
+
+    /// Without a pelvis or a head, the ends of its limbs that lie farthest apart (#10474).
+    #[test]
+    fn a_skeleton_without_a_head_lies_along_its_limbs() {
+        let skel = |names: &[(&str, Option<usize>, Vec3)]| PreparedSkeleton {
+            names: names.iter().map(|n| Some(n.0.to_string())).collect(),
+            parents: names.iter().map(|n| n.1).collect(),
+            bind_world: names.iter().map(|n| Affine3A::from_translation(n.2)).collect(),
+            by_name: names.iter().enumerate().map(|(i, n)| (n.0.to_string(), i)).collect(),
+            ..Default::default()
+        };
+        let z = |z: f32| Vec3::Z * z;
+        let limbs = [("Scene Root", None, z(0.0)), ("Bip01 Pelvis", Some(0), z(40.0)), ("Bip01 Spine", Some(1), z(60.0)), ("Bip01 L Hand", Some(2), z(90.0)), ("Bip01 L Foot", Some(1), z(5.0)), ("Weapon", Some(3), z(900.0))];
+        assert_eq!(lie_nodes(&skel(&limbs)), Some((1, 3)), "from the pelvis to the hand");
+        let mut whole = limbs;
+        whole[2].0 = "Bip01 Head";
+        assert_eq!(lie_nodes(&skel(&whole)), Some((1, 2)), "the pelvis and the head when it has both");
+        let mut robot = limbs;
+        robot[1].0 = "Bip01 Wheel";
+        let (a, b) = lie_nodes(&skel(&robot)).unwrap();
+        assert_eq!((a.min(b), a.max(b)), (3, 4), "the two ends farthest apart");
+        assert_eq!(lie_nodes(&skel(&limbs[..1])), None);
+    }
 
     #[test]
     fn side_pairs_match_left_and_right_bones() {

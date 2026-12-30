@@ -330,6 +330,16 @@ to `"RAD/SEC"` in `fnv_ui::strings::BUILT_IN` is [hypothesis] because no `GMST` 
 that Editor ID appears in the vanilla masters or MAPMO plugins. Load-order `GMST` overrides
 still take precedence.
 
+**Mod-derived `BUILT_IN` addition (`sKBColon`)** [hypothesis]: also outside the vanilla menu
+census. The mod Sleep Wait Hardcore Needs (Nexus `#85148`, version 3.0.1.0,
+`menus/prefabs/stentorious/sleepwaithardcoreneeds/sleepwaitmenu/swm_hardcoreneeds.xml`)
+writes each label of its Wait menu row as two unprefixed names side by side,
+`&sStatsFODAbbrev;&sKBColon;`, and places the number after it from the label's width. With
+no text for `sKBColon` the name itself was drawn, and the longer labels pushed the numbers
+into the next label and the Wait button. NVForever's text is `":"`, read from the setting's
+name and from its place between a word and its value; the original's own text for it has not
+been looked at.
+
 ## 3. Traits
 
 - A trait holds a number or a string; in the original it is both at once [documented:
@@ -521,10 +531,12 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   comparison over the test install (2026-10-29, overlays [observed]): vanilla 0 tiles,
   Clean Vanilla Hud's loose HUD 0, Vanilla UI Plus 5, its `VUI+` outline tiles in the
   prompt box.
-- [design] A `rect` draws a filled box only when it sets `red`, `green` or `blue`
-  itself; otherwise it only places its children. `nif`, `radial` and `window` tiles,
-  and empty pictures and strings, draw nothing in v1 (the whole HUD's drawing draws
-  `nif` tiles, §3.1.3).
+- [observed: `tools/capture/hotrect_fill_probe.py`, §3.1.1: `P6791_RectCtrl:
+  non_black=0/4294 magenta=0/4294`] A `rect` never draws a filled box even when it sets
+  `red`, `green` or `blue` itself (those traits are only inherited by children); it only
+  places its children. Leaf non-target `hotrect` tiles with explicit alpha and colour
+  draw filled boxes (§3.1.1). `nif`, `radial` and `window` tiles, and empty pictures and
+  strings, draw nothing in v1 (the whole HUD's drawing draws `nif` tiles, §3.1.3).
 - [design] An `image` is its `filename` stretched over its box: the piece of
   `interfaceshared.tai` of that file name when the atlas has it, else the file under
   `textures\` (`interface::Pictures`). Another `.tai` named by `texatlas`, and `zoom`,
@@ -570,11 +582,12 @@ NVForever's own HUD, from the layout of §3.1.1. What it takes the traits to mea
   `draw::measure` gives that height (`tallest_glyph` + (lines - 1) × `line_pitch`; until
   this change lines × the font's size); the layout uses it for a text tile without its
   own `height` (§3.1.1). In the HUD's mod text sizing pass, the code publishes
-  height for clipped runtime template rows and for injected text with no clipping
-  ancestor [design: #5471 and #5803, hud.md]. When an ancestor enables clipping,
-  remove the injected text's engine-owned height, preserving authored and script-owned
-  heights. Measure an absent height again once no ancestor clips. The HUD checks
-  injected sizing after scripts settle and evaluates dependent expressions before
+  height for clipped runtime template rows and unclipped injected text [design:
+  #5471 and #5803, hud.md]. [design] Text from loose HUD files, including a replacement
+  `hud_main_menu.xml`, also gets a measured height when unclipped or directly under a
+  clipping parent. When clipping makes injected or loose text ineligible, remove only
+  the engine-owned height. Keep authored and script-owned heights. Measure again when
+  eligible. The HUD checks sizing after scripts settle and evaluates dependencies before
   drawing if sizing changed.
 - [hypothesis] Colour: a tile's own `systemcolor`; else its own non-black
   `red`/`green`/`blue` when it sets any; else the nearest tile above's `systemcolor` (so
@@ -636,6 +649,10 @@ stands unchanged: every picture stretched, the shared atlas only.
   at 100, from the box's top left, cut to the box: the compass window (345 x 64, zoom 100)
   then shows 345 of the 1024-texel strip, which turns 1024 units [observed: hud.md §14.4
   `filewidth` 1024, §14.5 the scale]. The anchor is not observed.
+- [design] With neither zoom nor tiling, stretch standalone `solid.dds` and
+  `solid_black.dds` over the box by file name. [hypothesis] The original fills the
+  box too. The layout in `generic_background.xml` uses the 8 × 8 texture over larger
+  boxes without zoom. Atlas pieces already stretch.
 - [hypothesis, T12c] No `zoom` (`draw::Fit::Natural`, `draw::placed`): an atlas piece
   is stretched over its box, a picture read from its own file stands at its texels' size
   (zoom's default 100) from the box's top left, cut to the box. The corner brackets'
@@ -888,7 +905,58 @@ Shiftclicked, Ref, Input, Hotrect, Wheelmoved pages and "Tutorial: Understanding
   a ref to another trait is reported, not followed [design].
 - [documented: ClickMenuButton, SetOnMenuClickEventHandler] `Menu#<id>` names the tile
   of that `<id>` in the menu. [hypothesis] The first in file order when two share one.
-- [documented] Wheelmoved, Draggable (`dragx` …), Repeathorizontal: not built (T8 left
+- Observer check 90(f). [observed] 2026-12-27, original Fallout: New Vegas 1.4.0.525 (040020D0),
+  xNVSE 6.4.9, JIP LN NVSE 57.30 (5730), 1280×720 windowed,
+  GSProspectorSaloonInterior, isolated copy with 10 official masters (in order):
+  FalloutNV, DeadMoney, HonestHearts, OldWorldBlues, LonesomeRoad,
+  GunRunnersArsenal, CaravanPack, ClassicPack, MercenaryPack, TribalPack.
+  No DLL, PDB or third-party source consulted.
+
+  Probes in `tools/capture/nvse/catalogs/issue10351_ui_drag_traits.json`.
+  The original runners used SetCursorPos x y 1 (XML units), Win32 left-button
+  input and WriteStringToFile. For console-only replay, run each ID's GetUIFloat
+  and PrintToConsole lines separately at the indicated phase in the open menu.
+  Supply the input yourself. The catalog neither drives the pointer nor writes files.
+
+  - v7 TraitMenu (1084), scrollbar_vert_marker, parent Y 156: `vert_before`,
+    `vert_down0` at Y 179, `vert_drag90` at 269, `vert_after` on release.
+  - v8 TraitMenu LUM_ResetButton: `btn_hover`, `btn_down`, `btn_up`.
+  - v8 SleepWaitMenu (1012), scrollbar_horiz_marker, parent X 535.8:
+    `horiz_before`, `horiz_down0` at requested X 552.8, `horiz_drag140`
+    after moving right 140, `horiz_after` on release. The v7 Wait attempt
+    had no open menu. Only v8 supplies the horizontal evidence.
+
+  ```text
+  PROBE|vert_before|dsy=-1.0 dy=0.0 doy=0.0 y=0.0
+  PROBE|vert_down0|dsy=179.0 dy=23.0 doy=23.0 y=0.0
+  PROBE|vert_drag90|dsy=179.0 dy=113.0 doy=23.0 y=90.0
+  PROBE|vert_after|dsy=-1.0 dy=113.0 doy=23.0 y=90.0
+  PROBE|btn_hover|md=-999.0 mo=1.0 cl=0.0
+  PROBE|btn_down|md=-999.0 mo=1.0 cl=0.0
+  PROBE|btn_up|md=-999.0 mo=1.0 cl=0.0
+  PROBE|horiz_before|dsx=-1.0 dx=0.0 dox=0.0 md=-999.0 x=0.0
+  PROBE|horiz_down0|dsx=552.0 dx=17.0 dox=17.0 md=-999.0 x=0.0
+  PROBE|horiz_drag140|dsx=552.0 dx=157.0 dox=17.0 md=-999.0 x=140.0
+  PROBE|horiz_after|dsx=-1.0 dx=157.0 dox=17.0 md=-999.0 x=140.0
+  ```
+
+  Release reset only the start. Position stayed parent-relative and the
+  grab offset stayed fixed. Both v8 targets returned -999 for mousedown.
+- [design] Pointer::step publishes drag inputs before menu commands. Lists
+  use the grab point and step height. Wait selects the nearest marker centre
+  and writes hours minus one. Dialogue and MessageBox ignore marker drags.
+  Code sets the bar's `_current_value` and `_SetInCode` (1) for the next
+  value update. An intermediate XML drag calculation can change during that
+  update without replacing either write. Later explicit writes take precedence.
+  On a subsequent source change without a menu write, XML owns the value again.
+- [design] Capture the draggable event target on press. For each declared or locally
+  referenced axis, dragstartx/y holds the screen coordinate and dragoffsetx/y the
+  distance from the tile origin at press. Only dragx/y follows the cursor relative
+  to the parent. XML computes movement, e.g. dragy minus dragoffsety. Use the supplied
+  XML coordinates directly. Release, loss of eligibility or menu closure resets only
+  the starts to -1. Leave mousedown alone. [hypothesis] A drag operand with a trait
+  and no src reads the tile itself. Referenced positions and offsets start at zero.
+- [documented] Wheelmoved, Repeathorizontal: not built (T8 left
   them; `wheelable` is the next step for lists).
 - [design] NVForever: `fnv_ui::input::hit` (the tile under a pointer in interface units,
   960 to the view's height as the tile renderer draws), `Pointer::step` (one frame:
@@ -1471,7 +1539,21 @@ What the original can settle (copied to docs/handoff/observer-checks.md):
 10. **The pointer functions with no menu, and on a tile without an id.**
     GetActiveUIComponentName, GetActiveUIComponentFullName and GetActiveUIComponentID in
     game mode with no menu open (ours: "", "" and -1), and over a target with no `<id>`
-    (ours: its name and -1); ClickMenuTile's return value.
+    (ours: its name and -1); `ClickMenuTile` return value and target-tile restriction
+    [observed 2026-12-28, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` +
+    `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 5.28 (528)` + `ShowOffNVSE 1.84 (184)` +
+    `SUP NVSE 8.55 (855)` + `ClimateControl 1.0`, 10 official base masters,
+    `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging (`harness.py emit`),
+    catalog `tools/capture/nvse/catalogs/review_grad_top15_real_mods_20261228.json`; no DLL,
+    PDB, or third-party source consulted, probe `t15_11_showskillmenu_and_clickmenutile`:
+    `PROBE|t15_11_showskillmenu_and_clickmenutile|sm(z0=0/m=0,z1=1/m=1027,busy=1,aft=0)|clk(miss=0,hud=0,non=0,tgt=1)`]:
+    returns `0` on missing paths, non-target HUD rects (`HUDMainMenu/HUDMainRect`), and
+    non-target menu text tiles (`LUM_Headline_Title`), and `1` on a direct target `<hotrect>`
+    (`LUM_ResetButton`), matching NVForever (`crates/fnv-game/src/ui_functions.rs`). However,
+    `t15_11` only verified return values `0`/`1`, not that the click caused a menu effect,
+    and hidden-target activation and child-of-target-`<hotrect>` resolution supported by
+    `ui_functions.rs` remain [hypothesis] (not exercised by `t15_11`), so `ClickMenuTile`
+    stays `review`.
 11. **Where MCM's shorthands point** (#976). With MCM installed and a mod's page open,
     GetUIFloat on `StartMenu/MCM/*:1/*:1/_optionID` and on
     `StartMenu/MCM/MCM_Options/Option1/_optionID`, and `GetMCMFloat 1 1 "_optionID"`,

@@ -934,7 +934,8 @@ Not checked: comrades with no sight of the player, and a group indoors.
   attack its attacker turns on it (a grudge, its Assault line), as on the player's hit,
   except a stray hit by its own ally or friend, or between two actors both fighting
   someone else (the owner's exception of §10.1, for everyone). The wiki's friendly-fire
-  counts (§10.1) stay the player's.
+  counts (§10.1) stay the player's, and those between a teammate of the player's and an
+  actor that is not after the player, in either direction (followers.md §4).
 - **Kin**: `would_attack` keeps actors of one kind (the same base, or a faction in
   common) from fighting each other (alert.md §3). That rule had the NCR and the Fiends at
   peace: both are in GeneralIdleFaction, which names no reactions, and their own
@@ -960,7 +961,8 @@ Not checked: comrades with no sight of the player, and a group indoors.
 ### 12.5 Searching together [documented: GECK wiki Combat Search; design for the split]
 
 - A hostile only **noticed** (−20 to 0) is searched for midway between the actor and it
-  [documented]; anything else (an event, a lost target, an ally's alarm) where it happened.
+  [documented]; a player noticed now, in Alert, is walked at instead of searched for [observed:
+  #10426; alert.md §5]; anything else (an event, a lost target, an ally's alarm) where it happened.
 - The comrades searching for the same actor's alarm are a **search party**
   (`Game::search_party`): each takes its own sector of the circle round the search's
   centre (index i of n: angles 360°·i/n to 360°·(i+1)/n) [design: the wiki has the group
@@ -2247,20 +2249,24 @@ its blows), `crippled-torso-arms` (the player is held).
   if the target is within reach at the `Hit` key, as every blow. Before, a creature
   attacked only once it stood within reach, and a failed attack roll made it hold for the
   style's hold timer (0.5–1.5 s): the "awkward delay". Log `npc combat: … attacks … on the
-  run from … units (a lunge, closing at …)`; style summary counts. Smoke
-  `combat-ghoul-lunge`.
+  run from … units (a lunge, closing at …)`; style summary counts. Since the measured
+  attack timing of #10161 most approaches have no such blow (four of six runs had none,
+  #10588) [observed in NVForever], so smoke `combat-ghoul-lunge` checks what the owner asked
+  for instead: the first blow comes as the ghoul arrives. Log `npc combat: … ran up to …:
+  its first blow came … s after it was within reach`, or `began on the run`.
 - **No lunge at a target backing out of reach** (`npc_combat::lunge_reaches`, #6101)
   [design]: a lunge's clip carries the creature no nearer than its target's body
   (`attack_anims::clamp_lunge`) and its legs wait for the clip, so a target moving away
   gains `speed away × hit time` on it before the `Hit` key. A creature lunges (on the run
-  or within reach) only when that stays within the room between the bodies touching and
-  its strike distance; otherwise it keeps running and strikes with ordinary blows, whose
+  or within reach) only when that stays within the room between where its lunge ends (the
+  bodies touching, or a long creature's length, `npc_combat::lunge_end`, #10552) and its
+  strike distance; otherwise it keeps running and strikes with ordinary blows, whose
   clips do not stop its legs. Before, a feral ghoul lunged from 223 units at a player
   running backwards (273 units/s), stopped at the body in the clip's first frames, missed,
   and needed about 3 s to catch up [observed in NVForever: smoke
   `melee-chases-backing-player`, 5 of 8 blows landed, 2026-12-10]. A standing target, or
   one coming at it or moving across, is lunged at as before.
-- **A target backing away is chased to its body** (`npc_combat::chase_stop`, #6101)
+- **A target backing away is chased to its body** (`npc_combat::chase`, #6101)
   [design]: a creature whose target moves away from it at 40 units/s or more
   (`fnv_ai::alert::CHASE_LEAD_MIN_SPEED`) closes in to `MELEE_STOP_GAP` from the target's
   body, not to its strike distance, so a blow begun within reach still finds the target
@@ -2268,7 +2274,22 @@ its blows), `crippled-torso-arms` (the player is held).
   the feral ghoul stopped about 120-138 units behind a player running backwards, began its
   combo blows from 125-141 units (reach 138) and 4 of 9 missed [observed in NVForever:
   smoke `melee-chases-backing-player`, 2026-12-11]; with the change 0 of 9 missed, the
-  player hit 8 times. An ordinary blow's hit time (`attack_anims::AttackTimes::hit`) is no longer taken
+  player hit 8 times. **A long creature keeps its length off** [design, #10552]: a dog
+  (reach 110) that chased a player who stepped back came to 52 units, its head and
+  shoulders inside the player. A creature now comes no nearer in a chase than its drawn
+  length ahead of its centre and the target's radius (`npc_combat::drawn_ahead`)
+  [hypothesis: the length is `creature_body_reach`'s, fitted to the original's swing
+  starts]: 84 units for that dog. Within its chase distance it goes no faster than its
+  target (`fnv_ai::alert::chase_speed`), so it does not run on into a target that stops, and
+  no step takes it past that distance (`fnv_nav::Walker::keep_from`): the check that ends
+  the chase sees where it stood a frame before, and a mole rat ended 9 units too near in 2
+  of 12 runs [observed in NVForever: smoke `molerat-stands-off-after-a-chase`, 2026-12-29]. A
+  ghoul is drawn no longer than its body and chases as before. **The chase over** [design,
+  #10552], the target not backing away for 0.3 s (`CHASE_OVER_SECONDS`), a creature nearer
+  than its usual way in ends steps back once to 95 % of its usual distance, facing its
+  target, for 1.5 s at most (`npc_combat::step_back`); its blows go on meanwhile. Log
+  `npc combat: … steps back from … after a chase`. Smoke `dog-stands-off-after-a-chase`,
+  `molerat-stands-off-after-a-chase`. An ordinary blow's hit time (`attack_anims::AttackTimes::hit`) is no longer taken
   from a power attack's clip: after the ghoul's lunge (hit at 0.67 s) its blow on the run
   had begun 232 units out by the lunge's time and missed.
 

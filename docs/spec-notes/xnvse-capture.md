@@ -229,6 +229,10 @@ closes the container menu a scripted `Activate` opened (`MenuMode` 0 afterwards)
 function called on an empty ref variable is reported by xNVSE ("Attempting to call a
 function on a NULL reference") and the step fails without harm.
 
+Scripts with the ref variables `rA`, `rN` and `rO` did not compile either, the same ones with
+`refActA`, `refNew` and `refObj` did [observed: the detection jobs, 2026-12-24, #9907]: give
+variables longer names.
+
 ## 6. Open points
 
 - **Only the first full script of a job compiles (2026-11-01) [observed].** In

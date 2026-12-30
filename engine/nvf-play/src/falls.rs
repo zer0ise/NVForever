@@ -277,12 +277,12 @@ fn report_landings(mut fell: MessageReader<Fell>, mut sim: Option<ResMut<SimStat
 const FALL_DISMEMBER_LOCATIONS: [i32; 2] = [7, 10];
 
 fn landing_damage(script: Option<&mut ScriptState>, sim: &mut SimState, actor: FormId, rules: FallRules, height: f32, mult: f64) -> f32 {
-    crate::codemods::hook(script, sim, fnv_game::code_mod::Hook::FallDamage { actor }, rules.damage(height) * mult as f32)
+    crate::codemod_hooks::run_hook(script, sim, fnv_game::code_mod::Hook::FallDamage { actor }, rules.damage(height) * mult as f32)
 }
 
 /// Apply the falls' damage.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn hurt(
+pub fn hurt(
     mut falls: ResMut<Falls>,
     mut fell: MessageReader<Fell>,
     mut sim: ResMut<SimState>,
@@ -417,20 +417,6 @@ mod tests {
         assert_eq!(falls.rules_now(&sim.world), FallRules { mult: 0.5, ..FallRules::default() });
     }
 
-    #[test]
-    fn fall_damage_uses_the_code_mod_hook_after_landing_rules() {
-        let mut script = ScriptState::over_no_plugins();
-        let mut sim = crate::codemods::m3b_tests::sim();
-        let rules = FallRules::default();
-        let actor = FormId(20);
-        let height = 700.0;
-        let multiplier = 1.23456789;
-        let base = rules.damage(height) * multiplier as f32;
-        assert_eq!(landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier).to_bits(), base.to_bits());
-        crate::codemods::m3b_tests::load_hooks(&mut script);
-        assert_eq!(landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier), 12.25);
-    }
-
     fn step(z: f32, grounded: bool, landed: Option<f32>, swimming: bool) -> CharacterStep {
         CharacterStep { feet: [0.0, 0.0, z], grounded, sliding: false, landed_speed: landed, jump_started: false, gap: 0.0, swimming, touched: Vec::new() }
     }
@@ -507,5 +493,28 @@ mod tests {
         f.step(3, 700.0, &step(690.0, false, None, false), DT);
         let (h, _) = f.step(3, 690.0, &step(0.0, true, Some(900.0), false), DT).expect("landed");
         assert!((h - 700.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub mod codemod_test_support {
+    use super::*;
+
+    pub fn check_falls(mut sim: SimState, load_hooks: fn(&mut ScriptState)) {
+        let mut script = ScriptState::over_no_plugins();
+        let rules = FallRules::default();
+        let actor = FormId(20);
+        let height = 700.0;
+        let multiplier = 1.23456789;
+        let base = rules.damage(height) * multiplier as f32;
+        assert_eq!(
+            landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier).to_bits(),
+            base.to_bits()
+        );
+        load_hooks(&mut script);
+        assert_eq!(
+            landing_damage(Some(&mut script), &mut sim, actor, rules, height, multiplier),
+            12.25
+        );
     }
 }

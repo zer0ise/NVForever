@@ -34,7 +34,7 @@ use bevy::prelude::*;
 
 pub mod binding;
 pub mod capture;
-pub(crate) mod device;
+pub mod device;
 pub mod resolver;
 pub mod pointer;
 pub use device::{ActionButtons, LiveKeys, PageKeys, TakingKeys, ActionPads, InputSwitchPlugin, InputSwitchSystems, SwitchingInput, TouchDeviceSwitch, PlatformInputGate, PlatformInputSystems};
@@ -1151,12 +1151,8 @@ pub const POKER_BETWEEN_HANDS: usize = 1;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct MenuPages<'w> {
     pip: Option<Res<'w, crate::pipboy::PipBoy>>,
-    caravan: Option<Res<'w, crate::caravan::CaravanScreen>>,
-    blackjack: Option<Res<'w, crate::blackjack::BlackjackScreen>>,
-    roulette: Option<Res<'w, crate::roulette::RouletteScreen>>,
-    slots: Option<Res<'w, crate::slots::SlotsScreen>>,
+    minigames: Option<Res<'w, crate::minigame_hooks::MinigameState>>,
     lockpick: Option<Res<'w, crate::lockpick::LockpickScreen>>,
-    poker: Option<Res<'w, crate::poker::PokerScreen>>,
     stats: Option<Res<'w, crate::pipboy::stats::StatsView>>,
     items: Option<Res<'w, crate::menu::ActiveMenu>>,
     hotkey: Option<Res<'w, crate::pipboy::hotkey_panel::HotkeyHold>>,
@@ -1171,15 +1167,13 @@ impl MenuPages<'_> {
 
     /// Where the menus are, the game's top menu being `code`.
     pub fn at(&self, code: Option<u16>) -> MenuAt {
-        if let Some(s) = self.poker.as_ref().and_then(|p| p.0.as_ref()) {
-            return s.hint_at();
+        if let Some(at) = self.minigames.as_ref().and_then(|m| m.poker_hint) {
+            return at;
         }
-        if let Some(s) = self.caravan.as_ref().and_then(|c| c.0.as_ref()).filter(|_| code == Some(crate::caravan::MENU_CARAVAN)) {
-            return s.hint_at();
+        if let Some(at) = self.minigames.as_ref().and_then(|m| m.caravan_hint).filter(|_| code == Some(crate::minigame_hooks::MENU_CARAVAN)) {
+            return at;
         }
-        let help = self.blackjack.as_ref().is_some_and(|b| b.0.as_ref().is_some_and(|s| s.help.is_some()))
-            || self.roulette.as_ref().is_some_and(|b| b.0.as_ref().is_some_and(|s| s.help.is_some()))
-            || self.slots.as_ref().is_some_and(|b| b.0.as_ref().is_some_and(|s| s.help.is_some()))
+        let help = self.minigames.as_ref().is_some_and(|m| m.casino_help_open)
             || self.lockpick.as_ref().is_some_and(|b| b.0.as_ref().is_some_and(|s| s.help.is_some()))
             // "How many?" over an item menu: the D-pad steps the amount, LT and RT by ten, A
             // is Ok and B Cancel, its keys through the shared buttons, not the menu's own

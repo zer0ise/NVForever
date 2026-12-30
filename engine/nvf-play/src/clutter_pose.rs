@@ -306,6 +306,7 @@ mod tests {
             missing_diffuse: None,
             block: 3,
             skin: Some(Arc::new(skin)),
+            hidden_at_rest: false,
         };
         (nodes, shape)
     }

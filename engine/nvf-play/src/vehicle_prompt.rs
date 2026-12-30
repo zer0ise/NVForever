@@ -1,11 +1,11 @@
 //! Label the nearest available seat or trunk. The mod handles the key press.
 
 use bevy::prelude::*;
-use fnv_codemod::phase2d::SeatRole;
+use crate::codemod_hooks::SeatRoleView as SeatRole;
 use fnv_util::words::{tr, trf};
 
 use crate::activate::{Target, Targeted, outcome::Action, pick::Source};
-use crate::codemod_p2d::{Phase2dBridge, VehicleSeatSnapshot};
+use crate::codemod_hooks::{CodemodVehicleHooks, VehicleSeatSnapshotView as VehicleSeatSnapshot};
 use crate::furniture::PlayerSeat;
 use crate::player::Player;
 
@@ -119,8 +119,8 @@ fn prompt_for(v: &VehicleSeatSnapshot, u: VehicleUse, distance: f32) -> Targeted
 }
 
 /// Shows the vehicle prompt when nothing else is targeted.
-fn show_vehicle_prompt(
-    bridge: Option<Res<Phase2dBridge>>,
+pub(crate) fn show_vehicle_prompt(
+    bridge: Option<Res<CodemodVehicleHooks>>,
     player: Option<Res<Player>>,
     seat: Option<Res<PlayerSeat>>,
     mut target: ResMut<Target>,
@@ -135,7 +135,7 @@ fn show_vehicle_prompt(
         return;
     }
     let feet = Vec3::from_array(player.feet);
-    let vehicles = bridge.vehicles_snapshot();
+    let vehicles = bridge.0.seat_snapshots();
     if vehicles.iter().any(|v| {
         v.seats
             .iter()
@@ -170,7 +170,7 @@ impl Plugin for VehiclePromptPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codemod_p2d::SeatSnapshot;
+    use crate::codemod_hooks::SeatSnapshotView as SeatSnapshot;
 
     fn car() -> VehicleSeatSnapshot {
         let seat = |role, x, y| SeatSnapshot {

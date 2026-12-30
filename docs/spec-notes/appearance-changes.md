@@ -107,7 +107,9 @@ So the NPC cases below are built for mods and the console; the quests need the p
 - **Kept** [design]: on an NPC each call is kept on the reference (`RefExtra::
   face_matches`, saved) with the source's coefficients when the game holds them (the
   player's, from the character creator), so the face matched is the one the source had
-  then; another source's are read from its record when the NPC is drawn. The engine
+  then; another source's are read from its record when the NPC is drawn, a person a script
+  created (PlaceAtMe) included [observed: capture `p159d_face_light_sun_8594`, 2026-12-28:
+  the call between two created people changes the face; #10501]. The engine
   keeps the morphs for the resolver (`ActorWorld::faces`) and draws the NPC anew, as for
   a race change (§2). On the player the creator's look itself changes, which needs a
   source face the game holds; otherwise the call is refused.

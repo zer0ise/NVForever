@@ -46,8 +46,8 @@ use fnv_codemod::phase3c::{
     MaterialOverrideSpec, MaterialTarget, MAX_GLOBAL_POST_SHADERS,
 };
 use nvf_assets::NifMaterial;
-use nvf_play::codemod_p2a::fnv_codemod;
-use nvf_play::codemod_p3c::{ActiveMaterialLayer, Phase3cBridge, Phase3cEngineOp};
+use nvf_codemods::codemod_p2a::fnv_codemod;
+use nvf_codemods::codemod_p3c::{ActiveMaterialLayer, Phase3cBridge, Phase3cEngineOp};
 use nvf_play::hud::HudView;
 use nvf_play::RefVisual;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -602,7 +602,7 @@ fn world_rtt_camera(image: Handle<Image>, order: isize, fov: f32, aspect_ratio: 
 /// the loading screen's existing pipeline gate. No guest texture or handle.
 fn warm_world_rtt(
     mut commands: Commands,
-    (loading, launch): (Option<Res<nvf_play::loading::Loading>>, Option<Res<nvf_play::codemods::Launch>>),
+    (loading, launch): (Option<Res<nvf_play::loading::Loading>>, Option<Res<nvf_codemods::codemods::Launch>>),
     camera: Query<&Transform, With<FlyCam>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -940,7 +940,7 @@ fn sync_render_fx(
         Option<Res<CodemodVfxState>>,
         Option<Res<HudView>>,
         Option<Res<nvf_play::sim::SimState>>,
-        Option<Res<nvf_play::codemod_p2c::Phase2cBridge>>,
+        Option<Res<nvf_codemods::codemod_p2c::Phase2cBridge>>,
         Option<Res<Time<Real>>>,
     ),
     time: Res<Time>,
@@ -1740,7 +1740,7 @@ impl Plugin for CodemodRenderFxPlugin {
                 .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate))
             .add_systems(PostUpdate, publish_player_view
                 .after(bevy::transform::TransformSystems::Propagate)
-                .run_if(nvf_play::codemods::host_active));
+                .run_if(nvf_codemods::codemods::host_active));
 
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

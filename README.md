@@ -22,6 +22,9 @@ be sure, compare the archive's checksum with `SHA256SUMS.txt` on the same releas
 (`Get-FileHash` in PowerShell). If they match, open the prompt's details and choose to run
 the program.
 
+On Linux there is also `NVForever-x86_64.AppImage`, one file to start: see
+[docs/linux-appimage.md](docs/linux-appimage.md).
+
 NVForever never writes into the game folder. Its settings, saves and logs live in
 `Documents\My Games\NVForever`. To keep them elsewhere (another drive, or out of a
 OneDrive-synced Documents), use **Home folder → Change…** on the launcher's Game folder
@@ -143,6 +146,11 @@ reports are written to `Documents\My Games\NVForever\logs`. Never attach game fi
 
 ReShade is not supported: it runs inside the game and can crash it. To remove it, run
 ReShade's own setup program again, choose `nvforever.exe` and uninstall.
+
+**Windows on Arm** (Snapdragon X PCs): there is no Arm build for Windows, so the x64 program
+runs under Windows' emulation. A crash inside Qualcomm's graphics driver has been reported
+there; its cause is not known yet. The crash message names the driver when it happens. Update
+the graphics driver first, then try lower graphics settings, and report it if it goes on.
 
 ## Contributing
 

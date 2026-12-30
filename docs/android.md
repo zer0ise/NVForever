@@ -3,9 +3,12 @@
 The Android work is tracked by [issue #2436](https://github.com/LootJunkieAzza/NVForever/issues/2436).
 It is not a qualified release yet. See [the design and acceptance gaps](design/android.md).
 
-Install Rust stable, Python 3.11+, JDK 17, Gradle 8.11.1, Android SDK platform 35/build tools,
+Install Rust through rustup (the repository pins the version), Python 3.11+, JDK 17, Gradle 8.11.1, Android SDK platform 35/build tools,
 and Android NDK r28c. Set `ANDROID_HOME` and `ANDROID_NDK_HOME` to their installed directories,
 and `JAVA_HOME` to JDK 17. On Windows the NDK's `windows-x86_64` toolchain is used.
+
+Run these inside the repository, so the target is added to the pinned Rust
+([development.md](development.md)):
 
 ```sh
 rustup target add aarch64-linux-android

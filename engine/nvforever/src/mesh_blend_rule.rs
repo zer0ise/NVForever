@@ -105,7 +105,7 @@ pub(crate) fn grey_row(app: &mut App) {
 }
 
 /// What a crash report's message says after a loss while the blend is on, on a listed card.
-pub(crate) const LOSS_NOTE: &str = "Blend meshes into ground was on, on a card with a known crash (issue #8607)";
+pub(crate) use nvf_platform::crash::LOSS_NOTE;
 
 /// Whether [`LOSS_NOTE`] holds now; read by the panic hook, so a plain atomic.
 static LOSS_NOTED: AtomicBool = AtomicBool::new(false);

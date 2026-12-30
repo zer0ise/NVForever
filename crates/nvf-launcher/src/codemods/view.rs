@@ -1,9 +1,9 @@
 use super::{
     developer,
     install::{self, Local, Receipt},
-    needs,
-    UNREADABLE, *,
+    needs, UNREADABLE, *,
 };
+use crate::skin_paint;
 use crate::theme;
 use eframe::egui::{self, RichText};
 use fnv_install::EngineHome;
@@ -92,6 +92,8 @@ struct DeveloperPopup {
     refused_f8: bool,
 }
 
+/// Room the heading's row keeps beside the search box for "Refresh", the spinner and "Checking…".
+const REFRESH_ROOM: f32 = 200.0;
 /// The filter row's fixed widths, so it stays one row in the smallest window.
 const SOURCE_WIDTH: f32 = 104.0;
 const TAG_WIDTH: f32 = 94.0;
@@ -385,7 +387,10 @@ impl Browser {
             self.set_developer_mode(home, on);
         }
         if ui
-            .add_enabled(idle, theme::button(theme::Kind::Regular, "Developer options…"))
+            .add_enabled(
+                idle,
+                theme::button(theme::Kind::Regular, "Developer options…"),
+            )
             .clicked()
         {
             self.open_developer_options(false);
@@ -426,7 +431,7 @@ impl Browser {
         }
         let response = egui::Modal::new(egui::Id::unique("codemod-developer-options")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading("Developer options");
+            skin_paint::heading(ui, "Developer options");
             ui.horizontal(|ui| {
                 ui.label("Refresh key");
                 let shown = if popup.listening {
@@ -479,10 +484,14 @@ impl Browser {
 
     pub(crate) fn page(&mut self, ui: &mut egui::Ui, home: Option<&EngineHome>, ini: &str) {
         ui.horizontal(|ui| {
-            ui.heading("Code Mods");
+            let title = skin_paint::heading(ui, "Code Mods");
+            let mut row = title.rect;
             ui.add_space(12.0);
             for (tab, label) in [(Tab::Browse, "Browse"), (Tab::Installed, "Installed")] {
-                if ui.add(theme::selectable(theme::Kind::Tab,self.tab == tab, label)).clicked() {
+                if ui
+                    .add(theme::selectable(theme::Kind::Tab, self.tab == tab, label))
+                    .clicked()
+                {
                     self.tab = tab;
                     self.selected = None;
                     self.back_to = None;
@@ -492,13 +501,36 @@ impl Browser {
             // Beside the tabs, so the filters fit one row in the smallest window.
             if self.selected.is_none() {
                 ui.add_space(12.0);
-                let width = ui.available_width().min(280.0);
+                let width = (ui.available_width() - REFRESH_ROOM).min(280.0);
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
+                    theme::text_line(&mut self.search)
                         .hint_text("Search code mods")
                         .desired_width(width),
                 );
             }
+            if let Some(home) = home {
+                if ui
+                    .add_enabled(
+                        self.refresh.is_none() && self.operation.is_none(),
+                        theme::button(theme::Kind::Regular, "Refresh"),
+                    )
+                    .clicked()
+                {
+                    self.open();
+                    self.reload(home, ui.ctx());
+                }
+            }
+            // In room of its own: the filters and the cards stay where they are when it comes.
+            if self.refresh.is_some() || self.operation.is_some() {
+                ui.spinner();
+                ui.label(if self.operation.is_some() {
+                    "Applying…"
+                } else {
+                    "Checking…"
+                });
+            }
+            row.max.x = ui.min_rect().right();
+            skin_paint::ornament(ui, row, ui.max_rect().right());
         });
         let Some(home) = home else {
             ui.label("NVForever needs a home folder before it can manage code mods.");
@@ -529,7 +561,10 @@ impl Browser {
             }) {
                 Ok(local) => self.local = Some(local),
                 Err(error) => {
-                    ui.colored_label(theme::p().bad, format!("Could not read installed code mods: {error}"));
+                    ui.colored_label(
+                        theme::p().bad,
+                        format!("Could not read installed code mods: {error}"),
+                    );
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_secs(2));
                 }
@@ -557,41 +592,42 @@ impl Browser {
             ui.colored_label(theme::p().gold, words);
         }
 
-        ui.horizontal_wrapped(|ui| {
+        crate::app::control_row(ui, |ui| {
             // Whole controls move to the next row, never the words inside one.
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            // Close together: all of it on one line in a window of the usual size.
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().button_padding.x = 7.0;
+            if self.selected.is_none() {
+                self.filters(ui);
+            }
             if ui
-                .add_enabled(self.operation.is_none(), theme::button(theme::Kind::Regular, "Manage sources…"))
+                .add_enabled(
+                    self.operation.is_none(),
+                    theme::button(theme::Kind::Regular, "Manage sources…"),
+                )
                 .clicked()
             {
                 self.panel.get_or_insert_with(Panel::default);
             }
-            if ui
-                .add_enabled(
-                    self.refresh.is_none() && self.operation.is_none(),
-                    theme::button(theme::Kind::Regular, "Refresh"),
-                )
-                .clicked()
-            {
-                self.open();
-                self.reload(home, ui.ctx());
-            }
             self.developer_row(ui, home);
-            if self.refresh.is_some() || self.operation.is_some() {
-                ui.spinner();
-                ui.label(if self.operation.is_some() {
-                    "Applying…"
-                } else {
-                    "Checking…"
-                });
-            }
         });
         if let Some((note, error)) = &self.note {
-            ui.colored_label(if *error { theme::p().bad } else { theme::p().good }, note);
+            ui.colored_label(
+                if *error {
+                    theme::p().bad
+                } else {
+                    theme::p().good
+                },
+                note,
+            );
         }
         if let Some(id) = self.review.clone() {
             if ui
-                .add_enabled(self.can_change(), theme::button(theme::Kind::Regular, "Review and turn on"))
+                .add_enabled(
+                    self.can_change(),
+                    theme::button(theme::Kind::Regular, "Review and turn on"),
+                )
                 .clicked()
             {
                 self.asked = Some((id, true));
@@ -603,7 +639,6 @@ impl Browser {
             self.details(ui, home)
         } else {
             self.source_note(ui);
-            self.filters(ui);
             // The third-party line takes the separator's place, to keep the first card row in.
             if !self.copies_row(ui) {
                 ui.separator();
@@ -727,7 +762,12 @@ impl Browser {
             .source_filter
             .take()
             .filter(|r| self.sources.iter().any(|s| s.matches(r)));
-        let on: Vec<Repo> = self.sources.iter().filter(|r| !self.is_off(r)).cloned().collect();
+        let on: Vec<Repo> = self
+            .sources
+            .iter()
+            .filter(|r| !self.is_off(r))
+            .cloned()
+            .collect();
         self.fetch_sources(home, ctx, on);
     }
 
@@ -799,68 +839,78 @@ impl Browser {
         self.permission_filter = None;
     }
 
+    /// The filters, in the row the caller has open.
     fn filters(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.spacing_mut().button_padding.x = 6.0;
-            let source = self.source_filter.as_ref().map(|r| r.0.clone());
-            let shown = source.clone().unwrap_or_else(|| "All sources".to_owned());
-            let response = filter_combo(ui, "codemod-source", SOURCE_WIDTH, shown, |ui| {
-                theme::selectable_value(ui, &mut self.source_filter, None, "All sources");
-                for repo in &self.sources {
-                    theme::selectable_value(ui, &mut self.source_filter, Some(repo.clone()), &repo.0);
-                }
-            });
-            if let Some(source) = source {
-                response.on_hover_text(source);
-            }
-            let tag_shown = match self.tag_filter {
-                None => "All tags",
-                Some(TagFilter::Untagged) => "Untagged",
-                Some(TagFilter::Tag(tag)) => tag.label(),
-            };
-            filter_combo(ui, "codemod-tag", TAG_WIDTH, tag_shown.to_owned(), |ui| {
-                theme::selectable_value(ui, &mut self.tag_filter, None, "All tags");
-                theme::selectable_value(ui, &mut self.tag_filter, Some(TagFilter::Untagged), "Untagged");
-                for tag in Tag::ALL {
-                    theme::selectable_value(ui, &mut self.tag_filter, Some(TagFilter::Tag(tag)), tag.label());
-                }
-            })
-            .on_hover_text(tag_shown);
-            let choices = [
-                (StatusFilter::All, "All statuses"),
-                (StatusFilter::Compatible, "Compatible"),
-                (StatusFilter::Incompatible, "Incompatible"),
-                (StatusFilter::Installed, "Installed"),
-                (StatusFilter::UpdateAvailable, "Update available"),
-            ];
-            let name = choices
-                .iter()
-                .find(|(s, _)| *s == self.state_filter)
-                .map_or("", |(_, name)| *name);
-            filter_combo(ui, "codemod-status", STATUS_WIDTH, name.to_owned(), |ui| {
-                for (status, name) in choices {
-                    theme::selectable_value(ui, &mut self.state_filter, status, name);
-                }
-            })
-            .on_hover_text(name);
-            let sorts = [
-                (SortBy::Name, "By name"),
-                (SortBy::Source, "By source"),
-            ];
-            let shown = sorts[usize::from(self.sort == SortBy::Source)].1;
-            filter_combo(ui, "codemod-sort", SORT_WIDTH, shown.to_owned(), |ui| {
-                for (sort, name) in sorts {
-                    theme::selectable_value(ui, &mut self.sort, sort, name);
-                }
-            })
-            .on_hover_text(shown);
-            self.more_filters_button(ui);
-            if self.filtered() && ui.add(theme::button(theme::Kind::Regular, "Clear filters")).clicked() {
-                self.clear_filters();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.spacing_mut().button_padding.x = 7.0;
+        let source = self.source_filter.as_ref().map(|r| r.0.clone());
+        let shown = source.clone().unwrap_or_else(|| "All sources".to_owned());
+        let response = filter_combo(ui, "codemod-source", SOURCE_WIDTH, shown, |ui| {
+            theme::selectable_value(ui, &mut self.source_filter, None, "All sources");
+            for repo in &self.sources {
+                theme::selectable_value(ui, &mut self.source_filter, Some(repo.clone()), &repo.0);
             }
         });
+        if let Some(source) = source {
+            response.on_hover_text(source);
+        }
+        let tag_shown = match self.tag_filter {
+            None => "All tags",
+            Some(TagFilter::Untagged) => "Untagged",
+            Some(TagFilter::Tag(tag)) => tag.label(),
+        };
+        filter_combo(ui, "codemod-tag", TAG_WIDTH, tag_shown.to_owned(), |ui| {
+            theme::selectable_value(ui, &mut self.tag_filter, None, "All tags");
+            theme::selectable_value(
+                ui,
+                &mut self.tag_filter,
+                Some(TagFilter::Untagged),
+                "Untagged",
+            );
+            for tag in Tag::ALL {
+                theme::selectable_value(
+                    ui,
+                    &mut self.tag_filter,
+                    Some(TagFilter::Tag(tag)),
+                    tag.label(),
+                );
+            }
+        })
+        .on_hover_text(tag_shown);
+        let choices = [
+            (StatusFilter::All, "All statuses"),
+            (StatusFilter::Compatible, "Compatible"),
+            (StatusFilter::Incompatible, "Incompatible"),
+            (StatusFilter::Installed, "Installed"),
+            (StatusFilter::UpdateAvailable, "Update available"),
+        ];
+        let name = choices
+            .iter()
+            .find(|(s, _)| *s == self.state_filter)
+            .map_or("", |(_, name)| *name);
+        filter_combo(ui, "codemod-status", STATUS_WIDTH, name.to_owned(), |ui| {
+            for (status, name) in choices {
+                theme::selectable_value(ui, &mut self.state_filter, status, name);
+            }
+        })
+        .on_hover_text(name);
+        let sorts = [(SortBy::Name, "By name"), (SortBy::Source, "By source")];
+        let shown = sorts[usize::from(self.sort == SortBy::Source)].1;
+        filter_combo(ui, "codemod-sort", SORT_WIDTH, shown.to_owned(), |ui| {
+            for (sort, name) in sorts {
+                theme::selectable_value(ui, &mut self.sort, sort, name);
+            }
+        })
+        .on_hover_text(shown);
+        if self.filtered()
+            && ui
+                .add(theme::button(theme::Kind::Regular, "Clear filters"))
+                .clicked()
+        {
+            self.clear_filters();
+        }
+        self.more_filters_button(ui);
     }
 
     /// The tier and permission filters, in a pop-up so they take no room from the cards.
@@ -892,7 +942,12 @@ impl Browser {
                 ui.horizontal(|ui| {
                     theme::selectable_value(ui, &mut self.tier_filter, None, "All tiers");
                     for tier in [Tier::Visual, Tier::Gameplay] {
-                        theme::selectable_value(ui, &mut self.tier_filter, Some(tier), tier_name(tier));
+                        theme::selectable_value(
+                            ui,
+                            &mut self.tier_filter,
+                            Some(tier),
+                            tier_name(tier),
+                        );
                     }
                 });
                 ui.separator();
@@ -901,15 +956,19 @@ impl Browser {
                     .max_height(height)
                     .min_scrolled_height(height)
                     .show(ui, |ui| {
-                        theme::selectable_value(ui, &mut self.permission_filter, None, "All permissions");
+                        theme::selectable_value(
+                            ui,
+                            &mut self.permission_filter,
+                            None,
+                            "All permissions",
+                        );
                         for (&(permission, words), count) in PERMISSIONS.iter().zip(counts) {
                             // Only what a mod on this tab has, and the one selected.
                             if count == 0 && self.permission_filter != Some(permission) {
                                 continue;
                             }
                             theme::selectable_value(
-                                ui,
-                                &mut self.permission_filter,
+                                ui, &mut self.permission_filter,
                                 Some(permission),
                                 format!("{words} ({count})"),
                             );
@@ -952,7 +1011,7 @@ impl Browser {
             ui.set_max_width(400.0);
             let label = match confirm {
                 Confirm::Uninstall(id, _) => {
-                    ui.heading("Uninstall code mod");
+                    skin_paint::heading(ui, "Uninstall code mod");
                     ui.label(id);
                     ui.label("The mod's local package will be removed. Its storage stays in your saves.");
                     if dependents.is_empty() {
@@ -1002,9 +1061,8 @@ impl Browser {
         let ini = ini.to_owned();
         std::thread::spawn(move || {
             // Read when asked: a game may have started during the download.
-            let may_change = || {
-                toggle::unless_running(&running, aid || started.load(Ordering::Relaxed), ticked)
-            };
+            let may_change =
+                || toggle::unless_running(&running, aid || started.load(Ordering::Relaxed), ticked);
             let result = apply(&home, &ini, action, &may_change);
             let _ = send.send(result);
             ctx.request_repaint();
@@ -1040,7 +1098,10 @@ fn after_install(
     }
     let (name, version) = (&info.name, &info.version);
     let off = needs::keep_on(home, data, before, id, updating).map_err(|error| {
-        format!("Installed {name} {version}, but these are left off: {}: {error}", names())
+        format!(
+            "Installed {name} {version}, but these are left off: {}: {error}",
+            names()
+        )
     })?;
     let mut note = format!("Installed {name} {version}.");
     if !updating {
@@ -1052,7 +1113,10 @@ fn after_install(
     }
     let others: Vec<_> = off.mods.iter().filter(|m| *m != id).cloned().collect();
     if !others.is_empty() {
-        note.push_str(&format!(" Turned off as they need it: {}.", others.join(", ")));
+        note.push_str(&format!(
+            " Turned off as they need it: {}.",
+            others.join(", ")
+        ));
     }
     let review = updating && off.mods.iter().any(|m| m == id);
     Ok(Done {
@@ -1101,7 +1165,10 @@ fn apply(
         Action::Pin(id, expected, pinned) => {
             may_change()?;
             install::set_pin(home, &id, &expected, pinned)?;
-            Ok(done(format!("{id} {}.", if pinned { "pinned" } else { "unpinned" })))
+            Ok(done(format!(
+                "{id} {}.",
+                if pinned { "pinned" } else { "unpinned" }
+            )))
         }
         Action::Uninstall(id, receipt, dependents) => {
             may_change()?;

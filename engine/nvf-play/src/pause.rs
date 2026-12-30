@@ -630,7 +630,7 @@ pub(crate) fn tick_play_clock(virt: Res<Time<Virtual>>, real: Res<Time<Real>>, l
 
 /// Pause the virtual clock while the picture is held ([`picture_held`]), while the
 /// console's free camera holds the world (`crate::free_cam`, mode 1), while photo mode
-/// does (`crate::photo_mode`, which stands the picture still), or while a seamless door's
+/// does (`nvf_play_photo::photo_mode`, which stands the picture still), or while a seamless door's
 /// black holds the game as a loading screen does (`crate::seamless::Staged::holds_world`),
 /// and let it run again after. Nothing else pauses it.
 #[allow(clippy::too_many_arguments)]
@@ -639,7 +639,7 @@ fn freeze_picture(
     paused: Res<Paused>,
     state: Res<State<PlayState>>,
     free_cam: Option<Res<crate::free_cam::FreeCam>>,
-    photo: Option<Res<crate::photo_mode::PhotoMode>>,
+    photo: Option<Res<crate::camera_hooks::PhotoModeState>>,
     hold: Res<crate::coop_hold::CoopHold>,
     seamless: Option<Res<crate::seamless::Staged>>,
     mut clock: ResMut<Time<Virtual>>,
@@ -1076,7 +1076,7 @@ struct SaveMenu<'w> {
     saves: MessageWriter<'w, crate::save::SaveRequest>,
     loads: MessageWriter<'w, crate::save::LoadRequest>,
     script: Option<Res<'w, crate::script::ScriptState>>,
-    code_mods: Option<Res<'w, crate::codemods::Launch>>,
+    code_mods: Option<Res<'w, crate::codemod_hooks::CodemodLaunchHooks>>,
     status: ResMut<'w, PauseStatus>,
     motion: Option<Res<'w, AccumulatedMouseMotion>>,
     scroll: Option<Res<'w, AccumulatedMouseScroll>>,
@@ -1190,7 +1190,7 @@ enum Entry {
     Continue,
     Save,
     Load,
-    /// Back to the world in photo mode (`crate::photo_mode`), the way a controller opens it
+    /// Back to the world in photo mode (`nvf_play_photo::photo_mode`), the way a controller opens it
     /// [design].
     Photo,
     /// Co-op: the Co-op screen, `crate::lobby` (its switch and the lobby) [design].
@@ -1605,7 +1605,7 @@ impl PauseLook {
         })
     }
 
-    #[cfg(any(test, feature = "test-fixtures"))]
+    #[cfg(any(test, feature = "test-fixtures", feature = "test-support"))]
     fn plain() -> PauseLook {
         PauseLook { faces: Faces::plain(), band: None, screen: None, tick: None, shapes: None }
     }
@@ -4222,10 +4222,9 @@ struct DetailLine;
 
 
 type PauseOpenBlocks<'w> = (
-    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::camera_hooks::PhotoModeState>>,
     Option<Res<'w, crate::live_tool::LiveTool>>,
-    Option<Res<'w, crate::codemod_p3f::Phase3fBridge>>,
-    Option<Res<'w, crate::codemod_p3g::Phase3gBridge>>,
+    Option<Res<'w, crate::codemod_hooks::CodemodModalHooks>>,
 );
 
 /// The play state and the menu a pause menu opens over ([`OverMenu`]).
@@ -4244,7 +4243,7 @@ fn open(
     wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     (script, mut seen, mut request): (Option<Res<crate::script::ScriptState>>, Local<u64>, ResMut<PageRequest>),
     form: Option<Res<FormOver>>,
-    (photo, live_tool, phase3f, phase3g): PauseOpenBlocks<'_>,
+    (photo, live_tool, modals): PauseOpenBlocks<'_>,
     (state, under, over): PauseOpenUnder<'_>,
 ) {
     let keys = keys.snapshot();
@@ -4272,16 +4271,15 @@ fn open(
             _ => None,
         };
     }
-    // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`crate::photo_mode`),
+    // Esc closes the weapon wheel (`crate::weapon_wheel`), photo mode (`nvf_play_photo::photo_mode`),
     // a live tool (`crate::live_tool`, also in the frame it closed), or an open modal
-    // `ui-menus` panel (`crate::codemod_p3f`), not the game.
+    // `ui-menus` panel (`crate::codemod_hooks::CodemodModalHooks`), not the game.
     // A form such as the co-op join error keeps Esc through its dismissal frame.
     if (!no_form(form)
         || wheel.is_some_and(|w| w.holds_input())
         || photo.is_some_and(|p| p.on)
         || live_tool.is_some_and(|t| t.holds())
-        || phase3f.is_some_and(|b| b.has_modal_open())
-        || phase3g.is_some_and(|b| b.is_devtools_open()))
+        || modals.is_some_and(|b| b.any_open()))
         && !by_aid
         && by_script.is_none()
     {
@@ -4593,7 +4591,7 @@ fn take_typed_value((row, text): (RowId, String), settings: &Settings, aim_pixel
 
 /// Do `action` on row `id` ([`RowAction`]).
 #[allow(clippy::too_many_arguments)]
-fn act_on_row(id: RowId, action: RowAction, settings: &Settings, launch: Option<&crate::codemods::Launch>, view: &mut PauseView, fx: &mut RowEffects, controls: ControlState, listening: &mut Listening, commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
+fn act_on_row(id: RowId, action: RowAction, settings: &Settings, launch: Option<&crate::codemod_hooks::CodemodLaunchHooks>, view: &mut PauseView, fx: &mut RowEffects, controls: ControlState, listening: &mut Listening, commands: &mut Commands, sounds: &mut MessageWriter<crate::ui_sounds::UiSound>) {
     use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
     use RowAction::{Activate, Clear, Step};
     let flipped = UiSound { menu: UiMenu::Settings, event: UiEvent::Flipped };
@@ -5098,18 +5096,34 @@ fn collect_search_keys(
     paused: Option<Res<Paused>>,
     page: Option<Res<Page>>,
     view: Option<Res<PauseView>>,
+    (native_cfg, native_state): (Option<Res<mods_native::NativeMcmConfig>>, Option<Res<mods_native::NativeMcmState>>),
     (form, live_tool, creator, chat): TypingOver,
     mut out: ResMut<SearchKeys>,
     mut capture: ResMut<crate::bindings::KeyboardCapture>,
 ) {
     let keys = keys.snapshot();
     let events: Vec<KeyboardInput> = typed.read().filter(|e| switching.as_ref().is_none_or(|s| s.allows(e))).cloned().collect();
-    // The settings page's search or typed value, or the load page's rename prompt (module notes).
-    let open = paused.is_some_and(|p| p.0) && page.zip(view).is_some_and(|(p, v)| match *p {
-        Page::Settings { .. } => v.scope == SettingsScope::Search || v.focus == SettingsFocus::SearchText || v.typed.is_some() || (v.scope == codemod_settings::SCOPE && v.code_mods.editing()),
-        Page::Load { .. } => v.rename.is_some(),
-        _ => false,
-    });
+    let native_typing = native_cfg.is_some_and(|c| c.enabled)
+        && native_state.is_some_and(|s| {
+            matches!(
+                s.focus,
+                mods_native::NativeMcmFocus::Search | mods_native::NativeMcmFocus::TextModal
+            )
+        });
+    // The settings page's search or typed value, the load page's rename prompt, or the opt-in
+    // Native MCM search / text modal (module notes).
+    let open = paused.is_some_and(|p| p.0)
+        && page.as_deref().is_some_and(|p| match *p {
+            Page::Settings { .. } => view.as_deref().is_some_and(|v| {
+                v.scope == SettingsScope::Search
+                    || v.focus == SettingsFocus::SearchText
+                    || v.typed.is_some()
+                    || (v.scope == codemod_settings::SCOPE && v.code_mods.editing())
+            }),
+            Page::Load { .. } => view.as_deref().is_some_and(|v| v.rename.is_some()),
+            Page::Mods => native_typing,
+            _ => false,
+        });
     let modifiers = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     out.0 = if open { search_keys(&events, modifiers) } else { Vec::new() };
     // A live tool's text field (nvforever's visual preset editor) or the character creator's
@@ -5330,7 +5344,7 @@ fn choose(
         Option<ResMut<ReportEntry>>,
         Option<ResMut<crate::pad::capture::PadCapture>>,
         touch::Input,
-        Option<ResMut<crate::photo_mode::PhotoRequest>>,
+        Option<ResMut<crate::camera_hooks::PhotoRequest>>,
         fos_import::Inputs,
     ),
 ) {
@@ -6919,7 +6933,7 @@ fn choose(
                 pick = Some(*selected);
             }
             if let Some((i, (path, header))) = pick.and_then(|i| menu.list.saves.get(i).map(|save| (i, save))) {
-                let warnings = crate::codemods::load_menu_warnings(menu.script.as_deref(), menu.code_mods.as_deref(), header);
+                let warnings = menu.code_mods.as_deref().map_or_else(Vec::new, |l| l.0.load_menu_warnings(menu.script.as_deref(), header));
                 if !warnings.is_empty() && !view.drawn.as_ref().is_some_and(|drawn|
                     drawn.page == (Page::Load { selected: i }) && drawn.load_codemod_warnings == warnings
                 ) {
@@ -7449,14 +7463,15 @@ fn drawn_now(world: &mut World) -> Drawn {
     let thumb = list.thumb.as_ref().map(|(i, h)| (*i, h.is_some()));
     let load_codemod_warnings = if let Page::Load { selected } = page {
         list.saves.get(selected).map_or_else(Vec::new, |(_, header)| {
-            crate::codemods::load_menu_warnings(world.get_resource(), world.get_resource(), header)
+            world.get_resource::<crate::codemod_hooks::CodemodLaunchHooks>().map_or_else(Vec::new, |l| l.0.load_menu_warnings(world.get_resource(), header))
         })
     } else {
         Vec::new()
     };
     let code_mods = (matches!(page, Page::Settings { .. }) && view.scope == codemod_settings::SCOPE)
-        .then(|| world.get_resource::<crate::codemods::Launch>())
+        .then(|| world.get_resource::<crate::codemod_hooks::CodemodLaunchHooks>())
         .flatten()
+        .filter(|launch| launch.0.has_launch())
         .map(|launch| (view.code_mods.clone(), codemod_settings::rows(launch)));
     Drawn {
         page,
@@ -10108,40 +10123,6 @@ mod tests {
         assert!(all.iter().any(|t| t.0 == "No picture"), "{all:?}");
     }
 
-    #[test]
-    fn load_menu_surfaces_missing_and_older_code_mods_before_loading() {
-        use crate::codemods::tests::{fixture, open_dev};
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = fnv_install::EngineHome::new(dir.path());
-        let (_, launch) = open_dev(&home, &fixture("", "", ""));
-        let mut app = settings_app(&[], Page::Load { selected: 0 });
-        app.init_resource::<Settings>();
-        app.insert_resource(launch);
-        let mut header = SaveHeader::new(SaveKind::Manual);
-        header.codemods = vec![("absent".into(), "1.2.0".into()), ("hello".into(), "0.2.0".into())];
-        app.world_mut().resource_mut::<LoadList>().saves.extend([
-            (PathBuf::from("with-mods.nvfsave"), header),
-            (PathBuf::from("old-save.nvfsave"), SaveHeader::new(SaveKind::Manual)),
-        ]);
-        app.update();
-
-        let world = app.world_mut();
-        let drawn = world.resource::<PauseView>().drawn.as_ref().unwrap();
-        assert_eq!(drawn.load_codemod_warnings, [
-            "codemod[absent]: save used 1.2.0, but the mod is missing or inactive",
-            "codemod[hello]: save used 0.2.0, but loaded version 0.1.0 is older",
-        ]);
-        let mut texts = world.query::<&Text>();
-        let text = texts.iter(world).map(|text| text.0.as_str()).collect::<Vec<_>>().join(" ");
-        assert!(text.contains("Code mod warnings"));
-        assert!(text.contains("codemod[absent]") && text.contains("codemod[hello]"), "{text}");
-
-        *world.resource_mut::<Page>() = Page::Load { selected: 1 };
-        app.update();
-        assert!(app.world().resource::<PauseView>().drawn.as_ref().unwrap().load_codemod_warnings.is_empty());
-    }
-
     #[derive(Resource, Default)]
     struct Lamp(bool);
 
@@ -11202,5 +11183,65 @@ mod tests {
         );
 
         // What counts as an overlay: `tiles::mods` tests (#6798).
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub mod codemod_test_support {
+    use super::*;
+
+    pub use super::codemod_settings::codemod_test_support::*;
+
+    pub fn check_load_menu(mut app: App) {
+        app.init_resource::<Paused>()
+            .insert_resource(Page::Load { selected: 0 });
+        app.insert_resource(PauseView::default())
+            .init_resource::<LoadList>()
+            .init_resource::<PauseStatus>()
+            .init_resource::<crate::pad::PadGlyphs>()
+            .insert_resource(PauseLook::plain());
+        app.world_mut().resource_mut::<Paused>().0 = true;
+        app.add_systems(Update, draw);
+        app.init_resource::<Settings>();
+        let mut header = SaveHeader::new(SaveKind::Manual);
+        header.codemods = vec![("absent".into(), "1.2.0".into()), ("hello".into(), "0.2.0".into())];
+        app.world_mut().resource_mut::<LoadList>().saves.extend([
+            (PathBuf::from("with-mods.nvfsave"), header),
+            (PathBuf::from("old-save.nvfsave"), SaveHeader::new(SaveKind::Manual)),
+        ]);
+        app.update();
+
+        let world = app.world_mut();
+        let drawn = world.resource::<PauseView>().drawn.as_ref().unwrap();
+        assert_eq!(
+            drawn.load_codemod_warnings,
+            [
+                "codemod[absent]: save used 1.2.0, but the mod is missing or inactive",
+                "codemod[hello]: save used 0.2.0, but loaded version 0.1.0 is older",
+            ]
+        );
+        let mut texts = world.query::<&Text>();
+        let text = texts
+            .iter(world)
+            .map(|text| text.0.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Code mod warnings"));
+        assert!(
+            text.contains("codemod[absent]") && text.contains("codemod[hello]"),
+            "{text}"
+        );
+
+        *world.resource_mut::<Page>() = Page::Load { selected: 1 };
+        app.update();
+        assert!(
+            app.world()
+                .resource::<PauseView>()
+                .drawn
+                .as_ref()
+                .unwrap()
+                .load_codemod_warnings
+                .is_empty()
+        );
     }
 }

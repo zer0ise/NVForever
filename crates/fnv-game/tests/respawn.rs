@@ -300,6 +300,7 @@ fn a_respawned_actor_keeps_no_effect_fight_or_script_order_of_the_dead_one() {
         worn: None,
         inactive: false,
         scripted: false,
+        flags: 0,
         aid_state: Default::default(),
     };
     let base = g.next_effect;

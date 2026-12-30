@@ -191,9 +191,13 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
             XVal::Num(0.0)
         }
-        // [documented: Update3D] the 3D is rebuilt [hypothesis: the engine redraws an
-        // actor's look from the game state each time it loads; nothing to do here].
-        "update3d" => XVal::Num(0.0),
+        // Void, calling reference only. AlternateUpdate3D is off by default (update3d.md).
+        "update3d" => {
+            if let Some(r) = subject.filter(|&r| r != FormId::PLAYER_REF && g.present(r)) {
+                crate::nvse_vheyes::queue_once(&mut g.vheyes.rebuild, r);
+            }
+            XVal::Num(0.0)
+        }
         // [documented: IsSpellTargetAlt] the reference is under an effect of that form.
         "isspelltargetalt" => {
             let (Some(r), Some(s)) = (subject, form(args, 0)) else { return Some(Ok(XVal::Num(0.0))) };

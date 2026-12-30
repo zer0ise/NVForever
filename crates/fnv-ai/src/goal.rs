@@ -196,13 +196,21 @@ pub struct Find {
 /// What a Use Item At package has its actor do [documented: Category:Packages "Use
 /// Item: Idles play at idle location"; Combat Package Flags, "travel behavior on the way
 /// to the fire location"]: go to the object the package names (or the nearest of its
-/// kind in the area) and use it: sit on furniture, stand at a marker facing its way, or
-/// use an item it carries [hypothesis for the kinds; packages.md §3.1].
+/// kind in the area) and use it: sit on furniture, activate an activator, stand at a
+/// marker facing its way, or eat, drink or otherwise use up an item at the location, one it
+/// carries or one it finds [hypothesis for the kinds; packages.md §3.1].
 #[derive(Debug, Clone, PartialEq)]
 pub struct UseAt {
+    /// Where it uses an item, and goes with nothing to use (the package's location 1).
     pub at: Box<Goal>,
+    /// Where it looks: round location 2 when the package has one, else round location 1
+    /// [hypothesis for location 2; #7376].
     pub area: Area,
     pub wanted: Wanted,
+    /// Allow Killing, Allow Stealing and Allow Buying, as a [`Find`]'s (#7376).
+    pub kill: bool,
+    pub steal: bool,
+    pub buy: bool,
     /// "Sit Down": only furniture to sit on is chosen [hypothesis].
     pub sit_down: bool,
 }
@@ -906,8 +914,24 @@ fn use_at(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> Goal 
         Ok(x) => x,
         Err(g) => return g,
     };
+    // The area of location 2 instead, unless that is "at package location" or a place that
+    // is not there [design].
+    let area = def
+        .location2
+        .filter(|l| l.kind != LocationKind::AtPackageLocation)
+        .and_then(|l| place_and_area(game, nav, actor, Some(&l)).ok())
+        .map_or(area, |(_, area)| area);
+    use fnv_game::package::type_flags as t;
     match wanted(game, actor, def) {
-        Ok(wanted) => Goal::UseAt(UseAt { at: Box::new(at), area, wanted, sit_down: def.sit_down() }),
+        Ok(wanted) => Goal::UseAt(UseAt {
+            at: Box::new(at),
+            area,
+            wanted,
+            kill: def.search_flag(t::ALLOW_KILLING),
+            steal: def.search_flag(t::ALLOW_STEALING),
+            buy: def.search_flag(t::ALLOW_BUYING),
+            sit_down: def.sit_down(),
+        }),
         Err(g) => g,
     }
 }

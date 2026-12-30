@@ -60,6 +60,21 @@ impl Game<'_> {
             self.field_overrides.insert((clone, "MODL/".into()), val);
         }
     }
+
+    /// Whether `f` (or its `TempCloneForm` origin) is an authored `FLST` record.
+    pub fn is_form_list(&self, f: FormId) -> bool {
+        self.unclone_checked(f).and_then(|orig| self.data.sig(orig)) == Some(*b"FLST")
+    }
+
+    /// Snapshot `source`'s effective `FLST` members onto `clone` at `TempCloneForm`
+    /// creation time so untouched and mutated temporary list clones inherit the source's
+    /// current members while keeping post-clone edits on either list isolated.
+    pub fn snapshot_form_list(&mut self, source: FormId, clone: FormId) {
+        if self.is_form_list(source) {
+            let members = crate::functions::list_members(self, source);
+            self.list_edits.insert(clone, members);
+        }
+    }
 }
 
 /// Session edits on a directly placeable scene clone. Unchanged fields come from

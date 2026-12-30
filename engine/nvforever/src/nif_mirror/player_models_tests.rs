@@ -1108,3 +1108,137 @@ fn root_in_reference_is_undone_by_the_drawn_turn() {
     let still = root_in_reference(Transform { translation: Vec3::from(pos), rotation: turn, scale: Vec3::ONE }, pos, angles);
     assert!(still.translation.length() < 1e-3 && still.rotation.angle_between(Quat::IDENTITY) < 1e-3);
 }
+
+#[test]
+fn mirror_emits_actor_load_and_unload_3d_for_unwatched_and_watched_rigs() {
+    use fnv_game::code_mod::Event;
+    use fnv_game::functions::codemod::Runtime;
+    use std::sync::Mutex;
+
+    struct RecordingRuntime(Arc<Mutex<Vec<(FormId, bool)>>>);
+
+    impl Runtime for RecordingRuntime {
+        fn gameplay_stage(&self, game: &mut Game<'_>, _dt: Option<f32>) {
+            let mut out = self.0.lock().unwrap();
+            while let Some(ev) = game.next_code_mod_event() {
+                if let Event::Ref3d { reference, loaded } = ev {
+                    out.push((reference, loaded));
+                }
+            }
+            game.finish_code_mod_stage();
+        }
+
+        fn call(
+            &self,
+            _game: &mut Game<'_>,
+            _name: &str,
+            _ctx: &fnv_game::functions::Ctx,
+            _args: Vec<XVal>,
+        ) -> Result<XVal, String> {
+            Err("unused".into())
+        }
+    }
+
+    const WATCHED_LATER_NPC: FormId = FormId(0x0001_0001);
+    const UNWATCHED_NPC: FormId = FormId(0x0001_0002);
+    const DRAW_ONLY_NPC: FormId = FormId(0x0001_0003);
+    const LATE_NPC: FormId = FormId(0x0001_0004);
+
+    let (mut app, _authored_files) = crate::outfits::tests::asset_fixture();
+    let forms = Box::leak(Box::<fnv_sim::FormStore>::default());
+    let refs = Box::leak(Box::<fnv_sim::RefTable>::default());
+    let mut game = crate::outfits::tests::game(fnv_sim::World::new(forms, refs, Default::default()));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    game.set_code_mod_runtime(Some(Arc::new(RecordingRuntime(Arc::clone(&recorded)))));
+
+    let third = rig(app.world_mut(), "ThirdRoot", 30.0);
+    let first = rig(app.world_mut(), "FirstRoot", 10.0);
+    app.insert_resource(crate::player_body::PlayerBody::synthetic_script_models(third, Some(first)));
+
+    let (watched_later_root, mut watched_later_rig) = rig(app.world_mut(), "NpcRootA", 5.0);
+    watched_later_rig.reference = WATCHED_LATER_NPC.0;
+    app.world_mut()
+        .entity_mut(watched_later_root)
+        .insert(watched_later_rig);
+
+    let (unwatched_root, mut unwatched_rig) = rig(app.world_mut(), "NpcRootB", 5.0);
+    unwatched_rig.reference = UNWATCHED_NPC.0;
+    app.world_mut()
+        .entity_mut(unwatched_root)
+        .insert(unwatched_rig);
+
+    let (draw_only_root, mut draw_only_rig) = rig(app.world_mut(), "DrawOnlyRoot", 5.0);
+    draw_only_rig.reference = DRAW_ONLY_NPC.0;
+    app.world_mut()
+        .entity_mut(draw_only_root)
+        .insert((draw_only_rig, nvf_play::DrawOnly));
+
+    app.insert_resource(TestMemory::default())
+        .insert_resource(TestGame(game))
+        .insert_resource(nvf_play::control::PlayerControl::default())
+        .add_systems(Update, produce);
+
+    // Watch PLAYER_REF so mirror publishes both ThirdPerson and FirstPerson views.
+    assert_eq!(scale(&mut app, None), XVal::Num(0.0));
+
+    let drain = |app: &mut App, recorded: &Arc<Mutex<Vec<(FormId, bool)>>>| {
+        app.world_mut()
+            .resource_mut::<TestGame>()
+            .0
+            .run_code_mod_stage(None);
+        std::mem::take(&mut *recorded.lock().unwrap())
+    };
+
+    // Frame 1: PLAYER_REF emits once (not twice across ThirdPerson/FirstPerson),
+    // both unwatched NPCs emit load-3d in FormId order, and DrawOnly actor is excluded.
+    app.update();
+    assert_eq!(
+        drain(&mut app, &recorded),
+        vec![
+            (FormId::PLAYER_REF, true),
+            (WATCHED_LATER_NPC, true),
+            (UNWATCHED_NPC, true),
+        ]
+    );
+
+    // Frame 2: steady scene emits nothing.
+    app.update();
+    assert!(drain(&mut app, &recorded).is_empty());
+
+    // Frame 3: watching an already-live NPC later must not duplicate load-3d.
+    app.world_mut()
+        .resource_mut::<TestGame>()
+        .0
+        .scene
+        .watch(WATCHED_LATER_NPC);
+    app.update();
+    assert!(drain(&mut app, &recorded).is_empty());
+
+    // Frame 4: despawning both watched-after-load and never-watched NPC rigs emits
+    // unload-3d once each (no duplicate unload for the watched rig).
+    app.world_mut().despawn(watched_later_root);
+    app.world_mut().despawn(unwatched_root);
+    app.update();
+    assert_eq!(
+        drain(&mut app, &recorded),
+        vec![(WATCHED_LATER_NPC, false), (UNWATCHED_NPC, false)]
+    );
+
+    // Frame 5: detaching the code-mod runtime disables tracking completely.
+    app.world_mut()
+        .resource_mut::<TestGame>()
+        .0
+        .set_code_mod_runtime(None);
+    let (late_root, mut late_rig) = rig(app.world_mut(), "LateRoot", 5.0);
+    late_rig.reference = LATE_NPC.0;
+    app.world_mut().entity_mut(late_root).insert(late_rig);
+    app.update();
+    assert!(
+        !app.world()
+            .resource::<TestGame>()
+            .0
+            .scene
+            .tracks_code_mod_transitions()
+    );
+    assert!(drain(&mut app, &recorded).is_empty());
+}

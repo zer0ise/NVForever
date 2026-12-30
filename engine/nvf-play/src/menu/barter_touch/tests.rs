@@ -255,7 +255,7 @@ fn actual_touch_barter_buys_and_sells_only_after_amount_then_accept_in_both_pres
 #[test]
 fn actual_touch_barter_accept_settles_through_the_price_hook() {
     let (mut app, stock) = scene(false, crate::PlayState::Menu);
-    crate::codemods::m3b_tests::load_hooks(&mut app.world_mut().resource_mut::<crate::script::ScriptState>());
+    crate::codemod_hooks::install_barter_test_hook(&mut app.world_mut().resource_mut::<crate::script::ScriptState>());
     // Buy 2 GOODS from the merchant. The hook doubles each row's quoted price, so the
     // dispatch re-read matches the held quote and the tap is not refused.
     let token = row(&app, Side::Container, GOODS);

@@ -65,6 +65,36 @@ alignment (`CrossFadeAnims`, `BlendToAnim`, `BlendToAnimFromPose`), and clip met
 publication (`Game::set_sequence_info` from `anim_state.rs` and `script_sequences.rs`)
 [design].
 
+### 4.1 The engine's own clips (2026-12-26)
+
+SetAnimSequenceFrequency, SetAnimCurrentTime, SetAnimWeight, AddAnimTextKey and
+SetAnimTextKeys also act on the clips the engine plays by itself, on the player and on
+drawn actors (`nvforever` `clip_edits.rs`; the player's in `player_body.rs`). Before, they
+reached only sequences a script had started: a pistol reload at frequency 0.5 took its usual
+1.28 s, a set time moved nothing, and an added `ScriptLine:` never ran [observed: NVForever,
+2026-12-26]. Now that reload takes 2.6 s, and a key on a standing clip runs four times as
+often at frequency 4 and not at all at 0 [observed: NVForever, 2026-12-26].
+
+- **Which clip:** the file's path, the sequence's name, then `"*"` (a frequency); the path
+  alone for the others.
+- **Frequency:** in place of the file's own [documented: GECK wiki
+  SetAnimSequenceFrequency sets a sequence's frequency]. The engine's rate for the clip
+  (Agility on a reload, a weapon's speed, a walk's pace) still multiplies it [design]. 0
+  holds the clip, and with it the reload or the blow it times.
+- **The weapon goes with its clip [design]:** the cycle counts its phases by itself, so each
+  frame it is told how much further the clip went than the time that passed
+  (`Cycle::move_clip`): a reload at half speed loads the magazine after twice the time. An
+  automatic weapon's pause between shots is its Fire Rate, not a clip's length, and stays.
+  An attack's up and down forms go at the level form's frequency.
+- **Time and weight** are for the clip as it plays now: started again, it is whole
+  [design]. A time set on the player's weapon clip in one view moves the other view's too.
+- **Text keys** come in place of the file's wherever the engine reads them: sounds,
+  `ScriptLine:`, `Hit`, the next attack and the rest. The clips stay the shared, read-only
+  ones (`KeyEdits`), one copy of each file whichever thread read it
+  (`GameData::shared_clip`), told by its address. An NPC's gun takes new key times the next time its clips are read.
+- **Left:** special idles, furniture and jump clips; a weight on an actor's movement, draw
+  or holster clip.
+
 ## 5. The player, conditions and folders (2026-11-13)
 
 - **Conditions** [documented: SetActorAnimationPath, `pollConditionFunction

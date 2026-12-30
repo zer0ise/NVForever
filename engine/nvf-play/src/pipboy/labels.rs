@@ -16,20 +16,6 @@ mod tests {
         ours.extend([Words::SET_QUESTION, Words::CHANGE_QUESTION, Words::YES, Words::NO, Words::MOVE, Words::REMOVE].map(|w| w.1));
         ours.extend(travel::Refusal::ALL.map(travel::Refusal::own_text));
         ours.push(travel::OWN_QUESTION);
-        ours.extend(crate::photo_mode::Setting::ALL.map(|s| s.label()));
-        ours.extend(crate::photo_lights::Row::ALL.map(|r| r.label()));
-        for on in [false, true] {
-            for other in [false, true] {
-                ours.extend(crate::photo_mode::help_lines(on, other));
-                ours.extend(crate::photo_mode::light_help_lines(on, other));
-                ours.extend(crate::photo_folder::folder_help_lines(on, other));
-            }
-            ours.extend(crate::photo_path_tab::path_help_lines(on));
-        }
-        for s in crate::photo_mode::Setting::ALL {
-            // The numbers among the choices (apertures, picture shapes) are the same everywhere.
-            ours.extend(s.choices().unwrap_or_default().iter().copied().filter(|c| !c.contains(|c: char| c.is_ascii_digit())));
-        }
         let (tables, problems) = fnv_util::words::read_dirs(&[std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lang")]);
         assert!(problems.is_empty() && tables.len() >= 8, "{problems:?}");
         for t in &tables {

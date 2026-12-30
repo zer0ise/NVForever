@@ -47,6 +47,9 @@ pub struct StanceMotion {
     pub sprint_share: f32,
     /// Sprinting is the target state (the key held, moving forward, AP left).
     pub sprinting: bool,
+    /// True while sprinting is actively draining Action Points (false when AP cost is 0 or
+    /// combat-only out of combat, so AP regeneration can continue).
+    pub sprint_draining_ap: bool,
     /// Out of breath after a sprint, 0 (not) to 1 (fully winded): the strength of the view's
     /// and the gun's breathing shake.
     pub winded: f32,

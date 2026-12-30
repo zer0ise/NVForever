@@ -186,7 +186,7 @@ fn engine_menu_open_and_close_run_handlers_with_live_world_and_transition_modes(
 
     // An authored Pip-Boy masked to 0 while closed still resolves to Frame::Device.
     assert!(wears_pipboy(&sim));
-    assert_eq!(frame_for(false, wears_pipboy(&sim)), Frame::Device);
+    assert_eq!(frame_for(false, wears_pipboy(&sim), false), Frame::Device);
 
     {
         let rt = script.rt.as_mut().unwrap();

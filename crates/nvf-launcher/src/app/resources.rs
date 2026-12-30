@@ -140,7 +140,7 @@ impl App {
 
     /// The field that takes a new one.
     pub(super) fn link_field(&mut self, ui: &mut egui::Ui) {
-        let field = ui.add(egui::TextEdit::singleline(&mut self.resources.typed).hint_text(HINT).desired_width(f32::INFINITY));
+        let field = ui.add(theme::text_line(&mut self.resources.typed).hint_text(HINT).desired_width(f32::INFINITY));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if self.resources.typed.trim().is_empty() {
             (self.resources.named, self.resources.editing) = (false, None);
@@ -157,7 +157,7 @@ impl App {
         let mut add = enter;
         ui.horizontal(|ui| {
             ui.label("Name");
-            let name = ui.add(egui::TextEdit::singleline(&mut self.resources.name).char_limit(LONGEST_NAME).desired_width((ui.available_width() - 90.0).clamp(80.0, 260.0)));
+            let name = ui.add(theme::text_line(&mut self.resources.name).char_limit(LONGEST_NAME).desired_width((ui.available_width() - 90.0).clamp(80.0, 260.0)));
             self.resources.named |= name.changed();
             add |= name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             add |= ui.add(gold_button(if self.resources.editing.is_some() { "Save" } else { "Add" }, true)).clicked();

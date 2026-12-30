@@ -2,7 +2,7 @@
 # compile Bevy (docs/adr/0001-bevy-viewer.md, docs/design/layer3.md §2.2).
 [workspace]
 resolver = "2"
-members = ["nvf-assets", "nvf-base", "nvf-cli", "nvf-shader-types", "nvf-ui", "nvf-play", "nvf-tool-kit", "nvf-coop-voice", "nvf-rtgi", "nvf-rtgi-live", "nvf-viewer", "nvforever", "nvf-coop", "nvf-shader-tests", "nvf-android"]
+members = ["nvf-assets", "nvf-base", "nvf-cli", "nvf-shader-types", "nvf-ui", "nvf-play", "nvf-minigames", "nvf-play-photo", "nvf-codemods", "nvf-tool-kit", "nvf-coop-voice", "nvf-touch", "nvf-rtgi", "nvf-rtgi-live", "nvf-viewer", "nvf-platform", "nvforever", "nvf-coop", "nvf-shader-tests", "nvf-android"]
 exclude = ["vendor/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx-shaders-spv", "vendor/opus-rs"]
 
 [workspace.package]
@@ -51,8 +51,14 @@ nvf-cli = { path = "nvf-cli" }
 nvf-ui = { path = "nvf-ui" }
 nvf-shader-types = { path = "nvf-shader-types" }
 nvf-play = { path = "nvf-play" }
+nvf-platform = { path = "nvf-platform", default-features = false }
+nvf-minigames = { path = "nvf-minigames" }
+nvf-play-photo = { path = "nvf-play-photo" }
+# Code Mods bridges sitting above nvf-play so nvf-play has zero fnv-codemod/wasmtime dep (#9334).
+nvf-codemods = { path = "nvf-codemods" }
 nvf-tool-kit = { path = "nvf-tool-kit" }
 nvf-coop-voice = { path = "nvf-coop-voice" }
+nvf-touch = { path = "nvf-touch" }
 # The bounce-light solver (#3009): on the CPU, and the same on the GPU.
 nvf-rtgi = { path = "nvf-rtgi" }
 nvf-rtgi-live = { path = "nvf-rtgi-live" }
@@ -67,7 +73,7 @@ bevy_egui = { version = "=0.43.1", default-features = false, features = ["render
 
 # Bevy is slow unoptimised; optimise dependencies even in dev builds.
 [profile.release]
-# File and line numbers in backtraces, for the crash reports (engine/nvforever/src/crash.rs):
+# File and line numbers in backtraces, for the crash reports (engine/nvf-platform/src/crash.rs):
 # line tables only, no variable info, so the optimised code is unchanged.
 debug = "line-tables-only"
 
@@ -97,6 +103,7 @@ opt-level = 3
 [patch.crates-io]
 winit = { path = "vendor/winit" }
 rapier3d = { path = "../vendor/rapier3d" }
+wasmtime-internal-fiber = { path = "../vendor/wasmtime-internal-fiber" }
 bevy_winit = { path = "vendor/bevy_winit" }
 gpu-allocator = { path = "vendor/gpu-allocator" }
 bevy_light = { path = "vendor/bevy_light" }

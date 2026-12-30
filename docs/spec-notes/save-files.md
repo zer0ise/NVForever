@@ -850,6 +850,12 @@ records (script variables), the player and every actor.
   types beyond those listed in §6.2 (such as `0x70`), plus the player record of nvfLanius
   and nvfSlides (flag 10, a different shape after the actor values), and any actor or item
   extra-data types beyond those listed in §§6.2 and 6.4.
+- **Where the original keeps the dialogue topics the player knows** (the ones a line's Add
+  Topics list or `AddTopic` gave; #10550). Not decoded. No DIAL change record is among the
+  types seen in A–D (§6.1), and the player record (§6.4) is read only in part, so the list may
+  be in either, or in a global table [hypothesis: none of these checked]. The converter
+  carries over no known topic until a save pair shows the layout: one save, then
+  `AddTopic` of one topic in the console and a second save, diffed as §6.2's pairs are.
 - The trailing fields past offset 32 on created `0xFF` `REFR`s (when change flags beyond
   bit 1 are set), created `0xFF` projectile (`PGRE`/`PMIS`) and `MISC` forms, and global
   type 9, which grows with play.

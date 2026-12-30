@@ -316,7 +316,7 @@ pub fn shown_text(text: &str) -> String {
 
 /// The name an actor is shown by: its template's or base form's display name, else its
 /// Editor ID (`SimState::ref_name`).
-fn speaker_name(g: &Game, sim: &SimState, actor: FormId) -> String {
+pub(crate) fn speaker_name(g: &Game, sim: &SimState, actor: FormId) -> String {
     sim.ref_name(Some(g), actor.0).map(std::borrow::Cow::into_owned).unwrap_or_else(|| g.data.name(actor))
 }
 
@@ -390,6 +390,12 @@ pub(crate) fn challenge_name(data: &GameData, form: FormId) -> String {
     }
 }
 
+/// A choice's check tag as the menu shows it ("[Speech 50]"), if it has one and the
+/// player's tweak does not leave tags off [design: docs/design/tweaks.md].
+pub(crate) fn choice_tag(g: &Game, ch: &Choice) -> Option<String> {
+    ch.challenge.as_ref().filter(|_| !g.tweaks.no_skill_tags).map(|t| tag_of(g, t))
+}
+
 /// The rows the menu offers: the conversation's choices, then the entries scripts added
 /// while the list was built ([`view_named`]).
 fn rows(g: &Game, conv: &fnv_game::dialogue::Conversation) -> usize {
@@ -426,19 +432,25 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
         // Talk subtitles off: the line is heard, not shown (#7519, `crate::voice::talk_line`).
         return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), crate::voice::dialogue_subtitles()), choices: Vec::new(), goodbye: false });
     }
+    let own = c.choices.len();
+    let entry_alpha = |idx: usize| g.other.itr2.entry_alpha.get(&idx).map(|&a| a.clamp(0, 255) as u8);
     let choices = c
         .choices
         .iter()
-        .map(|ch| {
+        .enumerate()
+        .map(|(i, ch)| {
             let fallback = g.data.name(ch.topic);
-            // The player's tweak leaves the skill tags off [design: docs/design/tweaks.md].
-            let tag = ch.challenge.as_ref().filter(|_| !g.tweaks.no_skill_tags).map(|t| tag_of(g, t));
+            let tag = choice_tag(g, ch);
             let short = ch.challenge.as_ref().is_some_and(|t| matches!((t.needed, t.have), (Some(n), Some(h)) if h < n));
-            ChoiceRow { label: row_label(&g.shown_choice_text(ch), &fallback, tag), darkened: ch.darkened, short }
+            ChoiceRow { label: row_label(&g.shown_choice_text(ch), &fallback, tag), darkened: ch.darkened, short, votes: Vec::new(), alpha: entry_alpha(i) }
         })
         // Scripts' own entries (ITR's AddDialogueTopicEntry) after the list's choices, as rows
         // like theirs: chosen, they go to `Game::itr_topic_selected` ([`chosen_entry`], #9197).
-        .chain(g.itr_topic_entries().iter().map(|(prompt, _)| ChoiceRow { label: shown_text(prompt), ..default() }))
+        .chain(g.itr_topic_entries().iter().enumerate().map(|(k, (prompt, _))| ChoiceRow {
+            label: shown_text(prompt),
+            alpha: entry_alpha(own + k),
+            ..default()
+        }))
         .collect();
     // The hint stands where Tab leaves: a Goodbye choice, or a topic list (`resolve`).
     let goodbye = c.topic_list || c.choices.iter().any(|ch| ch.goodbye);
@@ -446,6 +458,23 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
 }
 
 // ---- the log ----------------------------------------------------------------------------
+
+/// The log's line for a function no system of ours answers when a condition of a
+/// dialogue line, or of a line's quest, asks for it (#9479): it reads 0, so a line only its
+/// own speaker should have can pass for everyone, or for nobody. `None` for a script's
+/// call. The trace has one such event per function and line, so each is said once. A
+/// function without a name in the catalogue goes by the opcode table's name.
+pub(crate) fn unbuilt_condition_line(opcode: &str, name: &str, unit: &str) -> Option<String> {
+    // The labels `Game::line_verdict` gives; a script's unit names its plugin first
+    // (`<plugin>|<owner>`).
+    let condition = unit.strip_prefix("INFO ").is_some_and(|i| !i.contains('|')) || (unit.starts_with("QUST ") && unit.ends_with(" dialogue"));
+    if !condition {
+        return None;
+    }
+    let known = opcode.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).map(fnv_game::command_opcodes::opcode_names).unwrap_or_default();
+    let name = if name == opcode { known.first().map_or(name, String::as_str) } else { name };
+    Some(format!("dialogue: a condition of {unit} asks {name} ({opcode}), which is not built: it reads 0"))
+}
 
 /// The log lines of the conversation's trace events (called for every event
 /// `script::log_event` has no line of its own for).
@@ -873,8 +902,9 @@ pub(crate) fn input(
     touch: Option<ResMut<crate::dialogue_touch::TouchFrame>>,
     classic: Option<ResMut<crate::dialogue_touch::classic_state::State>>,
     classic_menus: crate::dialogue_touch::classic_state::Menus,
+    (listen, voice): (Option<Res<crate::coop_listen::Listen>>, Option<Res<crate::coop_voice::VoiceChat>>),
 ) {
-    let keys = keys.snapshot();
+    let mut keys = keys.snapshot();
     use KeyCode::*;
     // Taken whatever happens below: what a view asked is for this frame only.
     let mut asked = std::mem::take(&mut *view_input);
@@ -1050,6 +1080,36 @@ pub(crate) fn input(
 
     // The player.
     if act.is_none() && *state.get() == PlayState::Dialogue {
+        // The speaker must be able to discuss a vote without choosing a row.
+        // Filter the local snapshot only. Voice still sees the physical input.
+        let mut voice_click = false;
+        if listen.is_some_and(|l| l.listeners().next().is_some()) && crate::coop_listen::push_to_talk(voice.as_deref()) {
+            use crate::pad::{PadInput, StickDir};
+            let binding = controls.bindings.get(Control::VoicePushToTalk);
+            if let Some(k) = binding.key.filter(|&k| keys.just_pressed(k) && (!controls.controller() || controls.keys.physical_just_pressed(k))) {
+                keys.to_mut().reset(k);
+            }
+            if controls.controller() {
+                // The menu turns pad buttons into key presses before dialogue runs.
+                let reserved = |p| crate::coop_listen::voice_pad(&controls, p);
+                for (button, key) in [(GamepadButton::South, Enter), (GamepadButton::East, Tab), (GamepadButton::DPadUp, ArrowUp), (GamepadButton::DPadDown, ArrowDown)] {
+                    if keys.just_pressed(key) && reserved(PadInput::Button(button)) && controls.pads.iter().any(|p| p.pressed(button)) {
+                        keys.to_mut().reset(key);
+                    }
+                }
+                for (dir, key) in [(StickDir::Up, ArrowUp), (StickDir::Down, ArrowDown)] {
+                    if keys.just_pressed(key) && reserved(PadInput::Stick(dir)) && controls.stick_buttons().is_some_and(|s| s.pressed(dir)) {
+                        keys.to_mut().reset(key);
+                    }
+                }
+            }
+            voice_click = binding.mouse == Some(MouseButton::Left) && controls.mouse.just_pressed(MouseButton::Left);
+            if voice_click {
+                asked.pick = None;
+                asked.skip = false;
+                asked.leave = false;
+            }
+        }
         let shift = keys.any_pressed([ShiftLeft, ShiftRight]);
         // On a controller pad A is Enter here (`crate::pad::menu_keys`, as it goes down); an
         // Activate on that button is not read again (#7322).
@@ -1067,7 +1127,7 @@ pub(crate) fn input(
         } else if speaking.is_some() {
             // The player's tweak: spoken lines are not cut short by the player [design: docs/design/tweaks.md].
             let no_skip = rt.game.tweaks.no_skip_dialogue;
-            if !no_skip && (confirm || controls.mouse.just_pressed(MouseButton::Left) || asked.skip) {
+            if !no_skip && (confirm || (!voice_click && controls.mouse.just_pressed(MouseButton::Left)) || asked.skip) {
                 act = Some((Act::Skip, if asked.skip { "tile click" } else { "key or click" }));
             }
         } else if choosing {
@@ -1080,7 +1140,7 @@ pub(crate) fn input(
             let wheel = if camera_holds { 0.0 } else { scroll.delta.y };
             // The hand-built buttons ask as the tiles do, for the list they were spawned or last
             // brought up to date for.
-            for (i, b) in clicks.iter().filter(|(_, b)| !touch_active && b.1 == list_now) {
+            for (i, b) in clicks.iter().filter(|(_, b)| !touch_active && !voice_click && b.1 == list_now) {
                 match i {
                     PointerState::Pressed => asked.pick = Some(b.0),
                     PointerState::Hovered => asked.hover = Some(b.0),
@@ -1237,7 +1297,7 @@ fn sync_state(
 pub struct ChoiceButton(pub usize, pub Option<ListId>);
 
 /// Hand the menu what it shows and the selection.
-pub(crate) fn draw(script: Option<Res<ScriptState>>, sim: Res<SimState>, screen: Res<DialogueScreen>, mut menu: ResMut<DialogueMenu>) {
+pub fn draw(script: Option<Res<ScriptState>>, sim: Res<SimState>, screen: Res<DialogueScreen>, mut menu: ResMut<DialogueMenu>) {
     let v = script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| view(&rt.game, &sim));
     if menu.view != v {
         menu.view = v;
@@ -1588,5 +1648,24 @@ mod tests {
         let hidden = view_named(&g, "Moriarty".into()).unwrap();
         assert!(!hidden.choices[0].label.contains("[Speech"));
         assert!(!hidden.choices[1].label.contains("[Speech"));
+    }
+
+    /// #9479: an unbuilt function a dialogue condition asks for is named in the log; a
+    /// script's call is not a condition.
+    #[test]
+    fn an_unbuilt_condition_function_is_named() {
+        let line = |opcode: &str, name: &str, unit: &str| unbuilt_condition_line(opcode, name, unit);
+        let said = line("0x1ABC", "MadeUpCheck", "INFO 0x01000ABC").unwrap();
+        assert!(said.contains("INFO 0x01000ABC asks MadeUpCheck (0x1ABC)"), "{said}");
+        assert!(line("0x1ABC", "MadeUpCheck", "QUST 0x01000ABD dialogue").is_some());
+        // Nameless in the catalogue: the opcode table's name, else the opcode alone.
+        let (known, code) = fnv_game::command_opcodes::opcodes().iter().find(|(_, c)| fnv_game::command_opcodes::opcode_names(**c).len() == 1).unwrap();
+        let hex = format!("0x{code:04X}");
+        assert!(line(&hex, &hex, "INFO 0x01000ABC").unwrap().to_ascii_lowercase().contains(&format!("asks {known} (")));
+        assert!(line("0xFFFFFF", "0xFFFFFF", "INFO 0x01000ABC").unwrap().contains("asks 0xFFFFFF (0xFFFFFF)"));
+        // A line's result script, a quest's script, another record's conditions.
+        for unit in ["Made.esp|INFO 0x01000ABC begin", "INFO 0x1|x", "Made.esp|SCPT 0x01000ABE", "MESG 0x01000ABF button 0"] {
+            assert_eq!(line("0x1ABC", "MadeUpCheck", unit), None, "{unit}");
+        }
     }
 }

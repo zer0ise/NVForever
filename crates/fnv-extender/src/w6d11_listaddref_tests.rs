@@ -58,13 +58,15 @@ fn listaddreference_rejects_bad_negative_and_oob_indices_and_non_flst() {
     assert_eq!(rm2_third, XVal::Num(1.0), "-2 on 2-element list returns old_len.saturating_sub(1) == 1");
     assert_eq!(fnv_game::functions::list_members(&g, FormId(0x100)), vec![FormId(0x10), FormId(0x11), FormId(0x13)]);
 
-    // TempCloneForm clone of a FLST must pass FLST validation via unclone.
+    // TempCloneForm clone of a FLST must pass FLST validation via unclone and
+    // start with a snapshot of the source list's current members.
     let ctx = fnv_game::game::RunCtx::default();
     let cloned_flst = match crate::nvse::call(&mut g, &ctx, "tempcloneform", None, &[XVal::Ref(0x100)]).unwrap().unwrap() {
         XVal::Ref(id) => FormId(id),
         other => panic!("expected cloned FLST ref, got {other:?}"),
     };
     let rclone = nvse_misc::call(&mut g, "listaddreference", Some(FormId(0x14)), &[XVal::Ref(cloned_flst.0), XVal::Num(-2.0), XVal::Num(0.0)]).unwrap().unwrap();
-    assert_eq!(rclone, XVal::Num(0.0));
-    assert_eq!(fnv_game::functions::list_members(&g, cloned_flst), vec![FormId(0x14)]);
+    assert_eq!(rclone, XVal::Num(2.0));
+    assert_eq!(fnv_game::functions::list_members(&g, cloned_flst), vec![FormId(0x10), FormId(0x11), FormId(0x13), FormId(0x14)]);
+    assert_eq!(fnv_game::functions::list_members(&g, FormId(0x100)), vec![FormId(0x10), FormId(0x11), FormId(0x13)]);
 }

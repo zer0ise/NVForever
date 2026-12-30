@@ -410,7 +410,7 @@ impl App {
         let escape = ask_box(ctx, "box-note", "Note", 480.0, |ui| {
             ui.add(egui::Label::new(small(&name)).truncate());
             ui.add_space(4.0);
-            ui.add(egui::TextEdit::multiline(&mut self.mod_note).hint_text("Kept by the launcher, not inside the mod").desired_rows(5).desired_width(f32::INFINITY));
+            ui.add(theme::text_lines(&mut self.mod_note, 5).hint_text("Kept by the launcher, not inside the mod").desired_width(f32::INFINITY));
             self.box_error_line(ui);
             answer = buttons(ui, "Save", "Cancel");
         });
@@ -618,7 +618,7 @@ pub(super) fn text_line(ui: &mut egui::Ui, id: &'static str, text: &mut String, 
     // Not drawn in the last pass or two: the box has just opened.
     let last = ui.data_mut(|d| d.get_temp::<u64>(id));
     ui.data_mut(|d| d.insert_temp(id, pass));
-    let edit = ui.add(egui::TextEdit::singleline(text).id(id.with("text")).hint_text(hint).desired_width(width));
+    let edit = ui.add(theme::text_line(text).id(id.with("text")).hint_text(hint).desired_width(width));
     if last.is_none_or(|last| pass > last + 2) {
         edit.request_focus();
     }

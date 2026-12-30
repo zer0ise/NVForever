@@ -404,7 +404,8 @@ Food:      fMagicSurvivalSkillBase + fMagicSurvivalSkillMult × Survival / 100  
   Morphine, Rocket, Slasher, Rebound, Steady …), 12 / 2,880 on two, 20 / 3,600 on Ant
   Nectar]. It is the "UMON" usage monitor of the Addiction Formula page [hypothesis:
   GetSpellUsageNum's example returns "the number of times Psycho has been used, multiplied
-  by 30", the magnitude these effects have].
+  by 30", the magnitude these effects have]. See also the [hypothesis] note at the end of this file
+  on Healing Systems.esp and PipBoyUITweaks.
 - GetSpellUsageNum returns the uses while the monitor is active, times its magnitude
   [documented]. Modelled: the monitor is an active effect of the item; a use while it is
   active adds the magnitude to its count and its duration to its time (the rule for the
@@ -936,6 +937,9 @@ An aid item's EFFECTS card (pipboy.md §5) is what using it would do to the play
 - **`SetHardcore 0` stage spell clearing & `IsAlwaysHardcore`** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_23_hardcore_toggle_need_reset_and_always_hardcore`]: `SetHardcore 0` clears active need stage spells (`hcOff(d=0.0,h=0.0,s=0.0,sp=1->0)`) and flips `IsAlwaysHardcore` (`always(1->0)`). Note: original FNV hid needs at `0.0` while preserving underlying values on `SetHardcore 1` (`hcBack(d=250.0,h=250.0,s=250.0,sp=0)`); NVForever retains the 2026-10-25 owner policy clearing needs on `SetHardcore 0`.
 - **Radiation and Dehydration stage boundaries** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7_24_rads_and_needs_stage_thresholds_and_replacement`]: stage 1 is absent at `199` and active at `200`, stage 4 (`800`) replaces stage 1, clearing to `0` removes stages, and Deadly Dehydration applies its stat penalties (`rad(199=0,200=1,800=0/1,clr=0)|deh(199=0,200=1,800=0/1,clr=0)|d800(e=-5.0,p=-2.0,i=0.0)`).
 - **`GetHardcoreTracking` / `ToggleHardcoreTracking` live return values** [observed 2026-11-25, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`), isolated clean-room staging, catalog `tools/capture/nvse/catalogs/wave6d7_actors_avs_aid_slots_observed.json`, probe `w6d7p2_25b_hardcore_tracking_toggle`]: JIP `GetHardcoreTracking` read `0` initially and `1` after `ToggleHardcoreTracking 0` (`trk(hc0=0,hc1=0,s1=0,s0=1)|sp(at0=1,at1=1)`).
+- **Wave 4 Live Observation (`ToggleHardcoreTracking` polarity, 2026-12-29)** [observed 2026-12-29, Fallout: New Vegas 1.4.0.525 (`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 5.28 (528)`, 10 official base masters, isolated clean-room staging, catalog `tools/capture/nvse/catalogs/w4_toggle_hardcore_tracking_20261229.json`, probe `w4_toggle_hc_polarity`; no DLL, PDB, or third-party source consulted]: confirms `SetHardcore 1` leaves `GetHardcoreTracking = 0`, `ToggleHardcoreTracking 0` sets `GetHardcoreTracking = 1`, and `ToggleHardcoreTracking 1` sets `GetHardcoreTracking = 0` (matching `w6d7p2_25b_hardcore_tracking_toggle`); preserving sleep recovery while paused is [design], and post-chargen needs-delta & sleep-recovery verification remains open (`review`).
+  `PROBE|w4_toggle_hc_polarity|hcPre=0|trkPre=0|hc1=1|trkHc1=0|trk0=1|trk1=0|trk0b=1`
+- **`ToggleHardcoreTracking` session lifetime** [design]: the toggle lives only in session state (`Jip2State::hardcore_tracking_off`, not serialized in `GameSnapshot`), so loading a save resets `GetHardcoreTracking` to `0` and resumes Hardcore needs accumulation while preserving accumulated need values.
 
 ### Loaded actor lookup
 
@@ -944,3 +948,9 @@ actors and actors away from their authored placements. A touched reference
 replaces its previous bucket membership. Current presence and package checks
 still decide eligibility, and actors with active or dispelled effects still get
 the cleanup pass when they leave loaded cells.
+
+[hypothesis: Nuclear Sunset A; Healing Systems.esp and PipBoyUITweaks loose `MouseDefaultMenu` read via the local plugin loader, exact mod versions and script FormIDs not recorded here]
+Healing Systems.esp compares `GetNthEffectBase` with `UMON` and includes `0x0000014F` in
+its reference table (`SCRO`). PipBoyUITweaks also uses `UMON` in its loose
+`MouseDefaultMenu` function. [design] Resolve this name as the usage monitor magic
+effect when no loaded editor ID takes precedence.

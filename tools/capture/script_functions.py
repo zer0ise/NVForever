@@ -628,7 +628,7 @@ PAGELESS += [
     _x("GetRaceVoice", _J, "ref", [_p("race", "form"), _I("female")]), _x("SetRaceVoice", _J, "int", [_p("race", "form"), _I("female"), _p("voice", "form")]),
     _x("GetScriptBlockDisabled", _J, "int", [_p("script", "form"), _I("block")]),
     _x("SetScriptBlockDisabled", _J, "int", [_p("script", "form"), _I("block"), _I("disable", True)]),
-    _x("GetBodyPartVATSTarget", _J, "string_var", [_p("bodyPartData", "form"), _I("part", True)]),
+    _x("GetBodyPartVATSTarget", _J, "string_var", [_I("part")], ref="reference"),
     _x("GetObjectiveTeleportLinks", _J, "array", [_p("quest", "form"), _I("objective")]),
     _x("CalculateShotsPerSec", _J, "float", [_p("weapon", "form")]),
     _x("GetEquippedArmorRefs", _J, "array", ref="reference"), _x("GetCollisionNodes", _J, "array", ref="reference"),

@@ -1,0 +1,12 @@
+[[scenario]]
+name = "veronica-cut-off"
+kind = "tool"
+source = "issue #10550: Add Topics were learned only once the answer's line was heard out, so a talk ended while VDialogueVeronicaVeronicaTopic008's line was said left Topic009 unlearned and later talks offered only Goodbye (the coordinator's run of veronica-come-back on #10805). A line the player chose that the talk's end cuts now teaches its Add Topics [design; observer check p213]"
+note = "The talk is ended (the runner's end_talk) right after the choice, while the line is said. If p213 shows the original learns nothing then, this scenario and Game::end_dialogue_as change together"
+areas = ["dialogue"]
+paths = ["crates/fnv-game/walkthrough/veronica-cut-off.actions.json", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/data.rs"]
+commands = [["script", "run", "{data}", "FalloutNV.esm", "--schema", "schemas/fnv", "--actions", "crates/fnv-game/walkthrough/veronica-cut-off.actions.json"]]
+expect = [
+  { json = "observations.?label=topic 009 in a later talk.info", equals = "0x001467B2", label = "a later talk offers Topic009 although the answer that teaches it was cut" },
+  { json = "observations.?label=veronica hired after asking again.var.bVeronicaHired", equals = 1.0, label = "Veronica is hired after asking again" },
+]

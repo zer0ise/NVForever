@@ -105,7 +105,7 @@ impl Game<'_> {
             let mut ids = Vec::new();
             for index in indices {
                 let mods = crate::aid::Mods { hit, only: Some(index), ..crate::aid::Mods::default() };
-                ids.extend(self.apply_magic_item_with(target, item, caster, false, &mods).into_iter().filter(|a| !a.extended).map(|a| a.id));
+                ids.extend(self.apply_magic_item_with(target, item, caster, false, &mods).into_iter().filter(|a| !a.extended && !a.inactive).map(|a| a.id));
             }
             out.push((target, ids));
         }

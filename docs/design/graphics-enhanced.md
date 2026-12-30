@@ -85,7 +85,7 @@ Code: `graphics.rs` (preset, switches, applying them), `ssao.rs`/`ssao.wesl`,
 `settings.rs`.
 
 [design: `engine/nvf-play/src/graphics_resume.rs`, `settings.rs`, `pause.rs`;
-`engine/nvforever/src/settings.rs`, `pipeline_gate.rs`] **Resuming after graphics edits
+`engine/nvf-platform/src/settings.rs`, `pipeline_gate.rs`] **Resuming after graphics edits
 (pipeline portion of #1820).** Effective edits to the registered renderer rows latch for
 the pause session, including Defaults. Continue, Esc and the timed resume aid use one
 request. An unchanged session resumes immediately. A changed session keeps
@@ -1130,6 +1130,13 @@ Settings rows that are not improvements and do not change the vanilla picture un
   hundredth of a frame's time at a time. Bevy has no limiter of its own (`bevy_framepace` is a
   separate crate); this plain one is enough to keep a fast GPU from drawing hundreds of
   frames a second in menus [engineering choice].
+- **Menu pacing** (`menu_pace.rs`, no row; #7873, #10478): the Pip-Boy, barter (over a
+  conversation too), containers, the other still menus, the pause menu and the main menu get
+  no more frames a second than play had over about the 5 seconds before, at least 30 and at
+  most the refresh rate. The 3 seconds after a loading screen are not counted, and a menu
+  opened before a second of play was counted after them is held to the refresh rate (60 when
+  it is not known). Conversations are not held: faces and the camera move in them. The log
+  says the cap and why; `NVF_MENU_PACE=0` turns it off [design].
 
 ### 3.11 Light glow (`glow`; on in vanilla too)
 
@@ -1812,7 +1819,9 @@ because there a same-handle republish is the signal of an in-place edit.
 The first frame after the blend turns on always runs it. A pass's own commands can call for one more pass in the next frame, which changes
 nothing. Every frame, pass or not, follows the coverage of the recorded publications
 (`follow_coverage`: one check per publication, a walk over its clones only when its
-coverage changed or it gained a clone). A quiet frame then stores `settled` again and
+coverage changed, it gained a clone or its last walk was cut short by the frame's budget:
+without the last, a coverage that went back before the walk ended left up to all of the
+changed clones with the wrong one, #10554). A quiet frame then stores `settled` again and
 refreshes a ready line a census change deferred (60 frames, `REFRESH_FRAMES`) from the last
 pass's census.
 Before this, the full pass ran every frame: [observed] Tracy, RTX 5070 Ti, 2560x1440,
@@ -3089,7 +3098,9 @@ of it is measured in game yet**:
   1,024-unit cells (larger than 512 units, unbounded or not culled: listed for every light),
   kept up to date from what moved or went; each drawing lamp is tested only against the
   meshes of the cells its sphere (grown by 512) overlaps. The flashlight and the menu
-  scenes' lights keep Bevy's search. Aid `NVF_LIGHT_SHADOW_CASTER_GRID=0`.
+  scenes' lights keep Bevy's search. A lamp whose box holds more cells than have a mesh (its
+  range is the data's, not capped) goes over the filed cells instead, so its search ends
+  (#9544). Aid `NVF_LIGHT_SHADOW_CASTER_GRID=0`.
 - **Fade by distance** (`distance_fade`, `DISTANCE_FADE` 20 %): a light's shadow weakens over
   the last fifth of the reach to none at it, times its time fade, instead of ending there.
   Transients keep full strength. Aid `NVF_LIGHT_SHADOW_DISTANCE_FADE=0`.
@@ -3164,8 +3175,8 @@ measured in game yet.**
   25 MB a lamp. The start line says `static shadow cache on (<n> MB)`.
 - **Log**: the performance line ends `static cache (on) <s> static redraws (faces) a frame,
   <c> dynamic recomposites a frame, <k> layer copies a frame, <p> faces put back after a
-  static redraw, <d> shapes became dynamic, <u> moving casters without bounds kept out of the
-  cache`; the renderer line's events add `static cache
+  static redraw, <d> shapes became dynamic, <m> moving casters (<u> without bounds) kept out
+  of the cache`; the renderer line's events add `static cache
   draws`, `static cache composites` and `static cache misses` (a composite whose cache layer
   held no map of its light: drawn with the dynamic casters only; expected 0).
 - **Aid** `NVF_LIGHT_SHADOW_STATIC_CACHE=0`: no cache, every face drawn with every caster,
@@ -3192,7 +3203,7 @@ measured in game yet.**
   nothing on screen (it lies in no cluster). Their faces out of view go into the static cache
   as any. Within the same 3-s cap; 32 lamps take four frames. When the screen comes down:
   `light shadows: <n> lights pre-drawn under the loading screen (<f> faces, <s> into the
-  static cache); <c> casting, <u> of them not drawn yet; <o> of those pre-drawn out of view`
+  static cache, <m> moving casters kept out of it); <c> casting, <u> of them not drawn yet; <o> of those pre-drawn out of view`
   (`<u>` should now be 0 but for the cap). In play they then sample their held maps when
   seen, with nothing to draw.
 - [hypothesis] Where it should help: a lamp near an idle or walking actor redrew every
@@ -5224,8 +5235,10 @@ and names its functions `vc_m2_*`); a run draws with it and nothing else.
     physical_ibl.rs; the values design]: outdoors, with the archetype clouds active, three compute passes
     rewrite the Physical environment map in place (`nvf_cloud_ibl`): a 10-step march of the maps and the
     height table with the shadow field plus the cirrus over the clear sky and ground cube (32x32 a face),
-    the sun's disc and aureole dimmed by the clouds' transmittance; a 32-tap diffuse convolution (16x16 a
-    face); a GGX prefilter of specular levels 1 to 4. It runs every 12 frames (`CLOUD_IBL_REFRESH_INTERVAL`)
+    the sun's disc and aureole dimmed by the clouds' transmittance; a diffuse convolution (16x16 a face)
+    over every 2x2 cell of that cube, so that a lit cloud's edge cannot fall between samples and draw
+    bands on faces and arms (#10284; it was 32 point samples; the three passes took 0.45 ms
+    where they took 0.12, once in 12 frames, on a GTX 1050); a GGX prefilter of specular levels 1 to 4. It runs every 12 frames (`CLOUD_IBL_REFRESH_INTERVAL`)
     and at once when the clear-sky cubes are rewritten, when the camera has moved over 2,500 units, when
     the cloud amount has moved by over 0.015, and during a flash; when the clouds go, the CPU's clear-sky
     cubes are written back. A visual preset reaches it only through the environment map's intensity

@@ -128,7 +128,7 @@ impl SimState {
         let base = self.base_of(form_id)?;
         let shown = self.shown_base(game, base, form_id);
         let renamed = game
-            .and_then(|g| g.script_name(base).or_else(|| g.script_name(shown)))
+            .and_then(|g| g.ref_name(FormId(form_id)).or_else(|| g.script_name(base)).or_else(|| g.script_name(shown)))
             .map(std::borrow::Cow::Borrowed);
         renamed.or_else(|| self.name(shown)).or_else(|| self.name(base))
     }
@@ -147,7 +147,7 @@ impl SimState {
             }
         };
         let renamed = game
-            .and_then(|g| g.script_name(base).or_else(|| g.script_name(shown)))
+            .and_then(|g| g.ref_name(FormId(form_id)).or_else(|| g.script_name(base)).or_else(|| g.script_name(shown)))
             .map(std::borrow::Cow::Borrowed);
         renamed.or_else(|| full(shown)).or_else(|| full(base))
     }

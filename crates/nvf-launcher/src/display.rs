@@ -1,6 +1,6 @@
 //! The Display rows the launcher shows as lists rather than text: Resolution, Monitor,
 //! Display sync and Frame rate limit. Each list's words and the text it writes are the game's
-//! (engine/nvforever/src/window_mode.rs, frame_pace.rs, settings.rs); the tests read those
+//! (engine/nvforever/src/window_mode.rs, frame_pace.rs, nvf-platform/src/settings.rs); the tests read those
 //! files so a change there shows here.
 
 /// One entry of a list: what the page shows and what the INI keeps.
@@ -385,6 +385,14 @@ mod tests {
         std::fs::read_to_string(format!("{}/../../engine/nvforever/src/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
+    fn settings_source() -> String {
+        platform("settings.rs") + &engine("platform_rows.rs")
+    }
+
+    fn platform(file: &str) -> String {
+        std::fs::read_to_string(format!("{}/../../engine/nvf-platform/src/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    }
+
     #[test]
     fn lists_match_the_games_words_and_values() {
         let src = engine("frame_pace.rs");
@@ -457,7 +465,7 @@ mod tests {
         assert!(i.contains("pub const UI_SCALE_CHOICES: usize = 21;") && i.contains("pub const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.5);"));
         let m = play("menu_scale.rs");
         assert!(m.contains("const CHOICES: usize = 11;") && ui("menu_scale.rs").contains("scale.clamp(0.5, 1.0)"));
-        let st = engine("settings.rs");
+        let st = settings_source();
         for c in ["const FOV_MIN: f32 = 50.0;", "const FOV_MAX: f32 = 110.0;", "const FOV_CHOICES: usize = 13;", "const VIEWMODEL_FOV_MIN: f32 = 30.0;", "const VIEWMODEL_FOV_MAX: f32 = 90.0;", "const VIEWMODEL_FOV_CHOICES: usize = 13;"] {
             assert!(st.contains(c), "settings.rs no longer has {c}");
         }
@@ -470,12 +478,12 @@ mod tests {
         assert_eq!((strength.len(), strength[0].as_str(), strength[15].as_str(), strength[20].as_str()), (21, "0%", "150%", "200%"));
         assert_eq!(strength[(0.75f64 * 20.0).round() as usize], "150%");
         assert_eq!(steps("terrain-parallax-depth"), Some(strength), "the terrain parallax's depth: the same steps (#7342)");
-        assert!(engine("settings.rs").contains("shown: Some(TerrainParallaxDepth::shown)") && engine("terrain.rs").contains("pub const PARALLAX_DEPTH_MOST: f32 = 2.0;"));
+        assert!(settings_source().contains("shown: Some(TerrainParallaxDepth::shown)") && engine("terrain.rs").contains("pub const PARALLAX_DEPTH_MOST: f32 = 2.0;"));
         // #7403: the contrast's 11 steps; a stored 0.3 reads 30 %, as the game's page shows it.
         let contrast = steps("terrain-parallax-contrast").unwrap();
         assert_eq!((contrast.len(), contrast[0].as_str(), contrast[3].as_str(), contrast[10].as_str()), (11, "0%", "30%", "100%"));
         assert_eq!(contrast[(0.3f64 * 10.0).round() as usize], "30%");
-        assert!(engine("settings.rs").contains("shown: Some(TerrainParallaxContrast::shown)") && engine("terrain.rs").contains("pub const PARALLAX_CONTRAST_STEPS: f32 = 10.0;"));
+        assert!(settings_source().contains("shown: Some(TerrainParallaxContrast::shown)") && engine("terrain.rs").contains("pub const PARALLAX_CONTRAST_STEPS: f32 = 10.0;"));
         // The screen-space reflections' reach: 13 steps; a stored 0.5 reads 0.60, as the game's
         // page shows it.
         let reach = steps("screen-space-reflections-reach").unwrap();
@@ -501,12 +509,12 @@ mod tests {
             assert!(pad.contains(&format!("ButtonStyle::{} => \"{}\"", c.label.replace(' ', ""), c.label)), "{c:?}");
         }
         assert!(pad.contains("save: |w| w.resource::<ButtonStyle>().name().to_string()"));
-        let st = engine("settings.rs");
+        let st = settings_source();
         assert!(st.contains("const UPSCALERS: [(&str, Upscaler); 6] = [(\"Off\", Upscaler::Off), (\"FSR 3.1\", Upscaler::Fsr), (\"DLSS\", Upscaler::Dlss), (\"SGSR 2\", Upscaler::Sgsr2), (\"Bilinear\", Upscaler::Bilinear), (\"MetalFX\", Upscaler::MetalFx)];"));
         assert!(st.contains("save: upscaler_chosen,") && st.contains("save: quality_chosen,") && st.contains("save: model_chosen,"));
         assert!(st.contains("const FSR_LIBRARY_BUILT_IN: &str = \"Built-in\";") && st.contains("const FSR_LIBRARY_FOLDER: &str = \"Game folder\";"));
         assert!(st.contains("const FRAMES_CHOICES: [&str; 3] = [\"2x\", \"3x\", \"4x\"];"));
-        let up = engine("upscaler.rs");
+        let up = platform("upscaler.rs");
         for key in ["upscaler-quality", "dlss-model"] {
             for c in named_choices(key).unwrap() {
                 assert!(up.contains(&format!("=> \"{}\"", c.label)), "{key}: {c:?}");
@@ -516,7 +524,7 @@ mod tests {
         for c in frame_gen_choices() {
             assert!(fg.contains(&format!("=> \"{}\"", c.label)) && fg.contains(&format!("=> \"{}\"", c.stored)), "{c:?}");
         }
-        let gr = engine("graphics.rs");
+        let gr = engine("graphics.rs") + &platform("quality.rs");
         for w in steps("anti-aliasing").unwrap().iter().chain(steps("shadow-filter").unwrap().iter()).chain(steps("shadow-resolution").unwrap().iter()) {
             assert!(gr.contains(&format!("(\"{w}\", ")), "graphics.rs: {w}");
         }
@@ -544,9 +552,9 @@ mod tests {
             let w = format!("(\"{n}\", ");
             at += line[at..].find(&w).unwrap_or_else(|| panic!("cloud_height.rs `CHOICES`: {n} after the one before it: {line}")) + w.len();
         }
-        assert!(st.contains("pub(crate) const LEGACY_KEY: &str = \"fsr-upscaling\";") && st.contains("set_older_key(app, UPSCALER_KEY, LEGACY_KEY)"));
+        assert!(st.contains("pub const LEGACY_KEY: &str = \"fsr-upscaling\";") && st.contains("set_older_key(app, UPSCALER_KEY, LEGACY_KEY)"));
         assert!(st.contains("if fnv_install::ini_get(&text, section, \"display-sync\").is_some() {") && st.contains("let Some(old) = fnv_install::ini_get(&text, section, \"vsync\")"), "the old vsync key is read only without display-sync");
-        let q = engine("quality.rs");
+        let q = platform("quality.rs");
         assert!(q.contains("fn load_quality(_world: &mut World, text: &str) -> bool") && !q.contains("fn load_enhanced("), "the preset's INI word is read only to check it; no Enhanced row (#2803)");
     }
 

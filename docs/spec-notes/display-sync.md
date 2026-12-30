@@ -4,7 +4,7 @@ Not a behaviour of the original game: how NVForever's frames meet the screen's r
 (#1082). Tags: **[documented]** cites a public vendor, Microsoft, Khronos or crate source,
 **[observed]** was measured here, **[hypothesis]** needs checking, **[design]** is our
 choice. Code: `engine/nvforever/src/frame_pace.rs`, the settings row in
-`engine/nvforever/src/settings.rs`; design: docs/design/graphics-enhanced.md §3.10.
+`engine/nvf-platform/src/settings.rs`; design: docs/design/graphics-enhanced.md §3.10.
 
 ## 1. What NVForever does
 
@@ -153,7 +153,7 @@ with "full screen only" too); on AMD, FreeSync is reported to support borderless
   the new window reaches full size before it is shown. On GNOME Wayland the monitor
   then alternates between 48 and 96 Hz until the player changes Display sync. The
   report covers all three starting choices.
-- [documented] `engine/nvforever/src/handoff.rs` (`reveal`) releases the save after
+- [documented] `engine/nvf-platform/src/handoff.rs` (`reveal`) releases the save after
   showing the window and waiting for the old run's acknowledgement or timeout.
   In `engine/vendor/bevy_render/src/view/window/mod.rs`, `extract_windows` compares
   the size and present mode on each frame. Neither has to change at release.

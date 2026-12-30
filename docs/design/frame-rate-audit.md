@@ -1800,3 +1800,87 @@ alternated runs a side]:
 - RTX 4080 SUPER (VM, Vulkan, default rows, 75 s medians): `main_transparent_pass_3d` moves
   0.08 → 0.07 ms at 1920×1080 and 0.11 → 0.10 ms at 3840×2160 on the Strip, and 0.11 → 0.10 ms in
   Goodsprings; `main_opaque_pass_3d` unchanged.
+
+## 16. Dust close to the camera (#9463, 2026-12-27)
+
+A player's Radeon 610M fell from 25 to 14 frames a second near blowing dust or a moving
+shrub [observed: the report's words; no breakdown of the frame at that moment]. The report
+suspected the processor, from one reading of the frame rate counter (processor 100 %, graphics
+11 %), which is the counter's first and may be of the loading. What the code says:
+
+- **The processor's part does not depend on how near the dust is.** A dust devil
+  (`fxdustwhirlwind01.nif`, particles.md §6.8) is at most 219 squares: 876 vertices of 48
+  bytes and 1,314 indices, some 47 KB written a frame, the same at any distance it is in view at.
+- **The pixels do.** Its 19 wisps are 330 units across. Nineteen made-up puffs of that size and
+  a camera of 50° by 8:5 give, in layers over the whole picture [particles.rs
+  `a_near_dust_devil_covers_the_picture_many_times`]:
+
+  | Distance | 2,000 | 800 | 300 | 150 |
+  |---|---|---|---|---|
+  | Layers | 0.37 | 2.31 | 11.13 | 17.54 |
+
+- **With FSR 3.1 each of them is shaded twice**: once in the picture and once for FSR's masks
+  (`fsr.rs` `particle_layer`), by the same pipelines.
+- **A swaying shrub** changes no mesh, shadow schedule or draw list: tree.wesl moves it from
+  the clock. Its cost near the camera is its leaf cards' overdraw, cut and sorted in §10.
+  While the weather's wind changes, though, `tree.rs` `wind` writes every tree material at
+  each thousandth of the wind's strength, wherever the trees are; not changed here.
+
+[hypothesis] So what the two have in common is the pixels they cover, on a GPU with little
+to spare. Only a run on such a GPU shows it.
+
+**Measured** [observed: smoke `dust-whirlwind-cover`, 2026-12-28]: as the dust devil
+passes the camera, all the particle squares in view cover the picture 5.2 and 5.3 times over in
+the busiest two seconds of two runs, and 4 times or less in the others. `NVF_PLAY_TEST_PROFILE` prints it (`profile
+particle cover:`). Nothing here makes dust cheaper, and no frame times were taken.
+
+**Tried and taken out: cutting each square to the part of its texture that shows anything**, as
+leaf cards are (§10). The clear pixels draw nothing (§15) but are still run up to their drop.
+It gave the dust devil nothing: the squares covered the same number of screens cut and uncut, to
+the third decimal, in every reading. The wisps' texture (`FXWisps02.dds`) is visible over 95 % of
+its width and 94 % of its height [observed: the texture's alpha], and the border that filtering
+needs, a sixteenth of the square on each side, takes the rest. About a third of its texels are
+clear, but in the corners and between the wisps: an eight-cornered shape round it with the same
+border would leave out about a tenth of the square [computed, not built]. In the particle
+scenes the textures that did leave something out were mostly those of sparks, debris, blood and
+faint dust specks, not of the large puffs that fill the picture.
+
+**Left** [design proposals]: the overlapping layers themselves are the cost. Fewer or smaller
+puffs near the camera change the look, so they need the maintainer's yes, as an option that is
+off by default; half-resolution drawing is #8537.
+
+## 17. A large actor's shadows on the staggered schedule (#10714, 2026-12-29)
+
+Shadows flickered on Liberty Prime's body while the player followed him (TTW, Take it Back!)
+[observed: the owner's playthrough]. A held cascade (§10, §12; `shadow_rate.rs`) is a map of
+where its casters were when it was drawn, one to three frames ago. Something that shades
+itself from such a map is lit and shaded by turns as its limbs run ahead of the map and the
+map catches up. That was seen on the player's clothes in #9191, and the nearest cascade has
+been drawn every frame since. Liberty Prime is some 700 units tall, so he is seen from where the farther
+cascades shade him: on Quality the nearest one ends at 700.
+
+**Reproduced** [observed: GTX 1050, 1280 × 720, 14:00, the march of smoke
+`ttw-prime-first-gate-fades`, the player on the bridge behind him looking up at his back, 24
+consecutive frames captured]:
+
+| | Schedule for all (before) | Large actors left out (now) |
+|---|---|---|
+| Heel of the raised foot, Quality | lit and dark on alternate frames | lit in each frame |
+| His shadow on the bridge, Quality | moves every other frame, stands still between | moves every frame |
+| Pixels on him that alternate by more than 4 of 255, Quality | 6,451 | 5,754 (5,648 with every cascade drawn every frame) |
+| The same, Performance | 8,089 | 5,323 |
+| The same, Quality, with a fixed frame time of 16.7 ms | 1,763 | 1,613 |
+
+What is left in the right column is his own movement, which the measure does not wholly
+cancel. Capturing a picture every frame lengthens the frame, so he moves further between two
+of them than in play; the last row has the step of 60 frames a second, where the effect is
+smaller. Whether it is all that the owner saw is [hypothesis]: their picture was not measured.
+
+**Changed** [design]: while a living actor 256 units tall or more (twice a person) is in the
+camera's view, the cascades its body reaches into are drawn every frame
+(`large_actor_cascades`). The others keep their schedule, and so do these once it is gone.
+
+**Cost** [observed: the same scene on the GTX 1050, `--log-frame-times 2`, the mean of the
+last 8 s of each of two runs a side, no captures]: 15.49 and 15.46 ms a frame before, 15.52 and 15.57 ms now, no
+difference beyond the noise. That machine waits for its processor in this scene, so a
+computer held back by its graphics card may pay for the maps drawn more often.

@@ -391,6 +391,7 @@ fn topics(l: &Loaded, f: &Filter, top_level: bool, ty: Option<&str>) -> anyhow::
     let mut top_by_type: BTreeMap<String, u64> = BTreeMap::new();
     let mut priorities: BTreeMap<String, u64> = BTreeMap::new();
     let mut lines_hist: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut named_only_shared, mut named_no_line_at_all) = (0u64, 0u64);
     let (mut named_n, mut no_lines, mut with_quests, mut qsti, mut rumors, mut dumb, mut shared_topics, mut shared, mut shared_known, mut shared_no_quest, mut several) =
         (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let mut shared_elsewhere = 0u64;
@@ -414,6 +415,15 @@ fn topics(l: &Loaded, f: &Filter, top_level: bool, ty: Option<&str>) -> anyhow::
         }
         named_n += t.name.is_some() as u64;
         no_lines += (n == 0) as u64;
+        // A named player topic with no line of its own (#10550): offered through the lines it
+        // shares (INFC/INFX), or never when it shares none.
+        if n == 0 && t.name.is_some() && t.topic_type == topic_type::TOPIC {
+            if d.lines_tried(t.form).is_empty() {
+                named_no_line_at_all += 1;
+            } else {
+                named_only_shared += 1;
+            }
+        }
         with_quests += !t.quests.is_empty() as u64;
         qsti += t.quests.len() as u64;
         rumors += (t.flags & TopicDef::RUMORS != 0) as u64;
@@ -459,6 +469,8 @@ fn topics(l: &Loaded, f: &Filter, top_level: bool, ty: Option<&str>) -> anyhow::
             "with_quests": with_quests,
             "quest_entries": qsti,
             "without_lines": no_lines,
+            "player_topics_with_a_name_and_only_shared_lines": named_only_shared,
+            "player_topics_with_a_name_and_no_line_at_all": named_no_line_at_all,
             "lines_per_topic": count(&lines_hist),
             "most_lines": {"topic": named(l, max_lines.1), "lines": max_lines.0},
             "defined_in_several_plugins": several,

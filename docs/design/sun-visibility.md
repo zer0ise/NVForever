@@ -218,7 +218,7 @@ pipeline; the cost, on and off.
 
 - Settings row `cloud-shadows`, "Cloud shadows (experimental)", under Graphics › Shadows
   after Longer sun shadows (`crates/nvf-settings-layout/src/lib.rs`; registered in
-  `engine/nvforever/src/settings.rs`, docs/settings-reference.md). Off by default. It is
+  `engine/nvf-platform/src/settings.rs`, docs/settings-reference.md). Off by default. It is
   among the rows Continue waits for (`register_pipeline_waits`): switching it rebuilds the
   world views' material pipelines, nothing else does.
 - `graphics.rs`: `Graphics::cloud_shadows`, the key `cloud-shadows` for `--graphics-only`

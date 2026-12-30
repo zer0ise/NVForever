@@ -251,7 +251,27 @@ pub struct CornerMessagesPlugin;
 
 impl Plugin for CornerMessagesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<CornerMessages>().add_systems(Update, (note_notices, draw).chain().in_set(crate::PlaySet::Ui));
+        app.init_resource::<CornerMessages>()
+            .add_systems(Update, (note_notices, failing_mods, draw).chain().in_set(crate::PlaySet::Ui));
+    }
+}
+
+/// The corner line for a code mod that keeps failing the same way (#10443).
+pub fn failing_mod_text(id: &str) -> String {
+    fnv_util::words::trf("Code mod {id} is not working: it keeps reporting the same error. The log says which.", &[("id", &id)])
+}
+
+/// A code mod whose same warning or error came again and again (fnv-codemod's log
+/// counts, `take_failing_mods`) is named in the corner once a run: its log line is no
+/// longer written each time, so the player is told the mod is not working [design, #10443].
+pub fn failing_mods(source: Option<Res<crate::codemod_hooks::FailingMods>>, mut told: Local<std::collections::HashSet<String>>, mut corner: ResMut<CornerMessages>) {
+    let Some(source) = source else { return };
+    for (id, line) in (source.0)() {
+        // Both tiers of one mod (gameplay, visual) can fail: it is named once.
+        if told.insert(id.clone()) {
+            warn!("codemod[{id}]: not working: the same error keeps coming ({line}); the player is told");
+            corner.push(Note::from(failing_mod_text(&id)));
+        }
     }
 }
 
@@ -292,7 +312,7 @@ fn moved_away(g: &fnv_game::Game) -> bool {
 
 // The area's root; the marker lives with the tile HUD's, which hides it while the HUD is
 // drawn from tiles (`crate::tiles::vanilla::hide_hand_built`).
-pub(crate) use crate::tiles::vanilla::MessagesArea as AreaRoot;
+pub use crate::tiles::vanilla::MessagesArea as AreaRoot;
 
 /// A picture or text that carries the interface's colour, to come and go with the
 /// message, and how strongly it is drawn when the message is fully there.
@@ -344,7 +364,7 @@ fn spawn_area(commands: &mut Commands, note: &Note, kit: &mut Kit, data: Option<
 /// menu open; for a terminal in particular a hypothesis; that the original's timers stop
 /// there is not observed: decision, issue #1239]; while an idle holds the camera (the
 /// opening's wake-up, `crate::player::ViewDriven`): only subtitles then [owner
-/// 2026-10-24]; and while a kill camera plays (`crate::kill_cam`) [owner's playtest
+/// 2026-10-24]; and while a kill camera plays (`nvf_play_photo::kill_cam`) [owner's playtest
 /// request #1034].
 pub(crate) fn held(panel_open: bool, state: Option<crate::PlayState>, driven: bool, kill_cam: bool) -> bool {
     panel_open || state.is_some_and(|s| s != crate::PlayState::Playing) || driven || kill_cam
@@ -366,7 +386,7 @@ fn draw(
     mut kit: Local<crate::interface::Kept<Kit>>,
     state: Option<Res<State<crate::PlayState>>>,
     driven: Option<Res<crate::player::ViewDriven>>,
-    (kill_cam, vats, photo, mut rebuild): (Option<Res<crate::kill_cam::KillCam>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::photo_mode::PhotoMode>>, crate::interface::HudRebuild),
+    (kill_cam, vats, photo, mut rebuild): (Option<Res<crate::camera_hooks::KillCamState>>, Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::camera_hooks::PhotoModeState>>, crate::interface::HudRebuild),
 ) {
     // The HUD's lengths at the UI scale (`crate::interface::hud_units`, #1631).
     let _hud = crate::interface::hud_units();
@@ -387,7 +407,7 @@ fn draw(
     // (As under a kill camera while the classic VATS style plays its queued attacks.)
     let cut = kill_cam.is_some_and(|k| k.active()) || vats.is_some_and(|v| v.playing_back());
     // Photo mode holds them as a menu does, hidden with their clocks stopped, like the
-    // rest of the HUD (`crate::photo_mode`; its "Photo saved" is its own).
+    // rest of the HUD (`nvf_play_photo::photo_mode`; its "Photo saved" is its own).
     let photo = photo.is_some_and(|p| p.on);
     let held = held(panel.view.is_some(), state.map(|s| *s.get()), driven.is_some_and(|d| d.0), cut || photo);
     let away = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| moved_away(&rt.game));

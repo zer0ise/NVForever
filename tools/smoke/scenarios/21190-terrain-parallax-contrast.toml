@@ -5,7 +5,7 @@ note = "The slider is set to 0 % at 11 s first (nothing changes then on a fresh 
 areas = ["renderer", "graphics", "terrain", "textures", "settings"]
 paths = [
   "engine/nvf-shader-types/src/lib.rs",
-  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/terrain_surface.rs", "engine/nvforever/src/settings.rs",
+  "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/terrain_surface.rs", "engine/nvf-platform/src/settings.rs", "engine/nvforever/src/platform_rows.rs",
   "engine/nvf-play/src/settings_layout.rs", "crates/nvf-settings-layout/src/lib.rs",
 ]
 env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-parallax-contrast-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "11:terrain-parallax-contrast=0,12:terrain-parallax-contrast=0.5,13.5:terrain-parallax-contrast=1,15:terrain-parallax-contrast=0" }

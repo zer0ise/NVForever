@@ -5,7 +5,7 @@
 //! notes: docs/design/live-tools.md.
 //!
 //! - **Two surfaces, one language** [design]: [`Surface::Soft`] keeps Photo Mode's
-//!   borderless, wide-feathered dark sheet (`nvf_play::photo_mode`'s panel, whose sizes
+//!   borderless, wide-feathered dark sheet (`nvf_play_photo::photo_mode`'s panel, whose sizes
 //!   [`look`] takes) [observed: photo_mode.rs]; [`Surface::Framed`] gives utilitarian
 //!   editors a crisp bounded dark panel with a 1-unit HUD hairline border, four corner
 //!   ticks, a tinted header strip, framed inputs and bordered buttons that leave the scene

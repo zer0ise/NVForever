@@ -68,7 +68,9 @@ run their blocks. [observed, 2026-10-16:]
 
 The conditions of CazadorPoison are `GetIsReference player` (function 136) and
 `IsHardcore` (586) [observed: the CTDA records; the function numbers from the catalogue];
-they run on the target (the effect's subject), as every effect condition here.
+they run on the target (the effect's subject), as every effect condition here. The lines
+whose conditions fail are listed inactive (aid-items.md) and are no part of what the hit
+did: not logged, no Poisoned line, no paralysis counted (#10601) [design].
 
 `FlamerFireDamage` names the effect shader `Flames01` 0x0005F9B6 with "FX Persist", so the
 burn shows for as long as it lasts (effect-shaders.md §3, §6). `FlamerEffectScript`

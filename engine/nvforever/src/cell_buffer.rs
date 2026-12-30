@@ -19,9 +19,13 @@
 //!   teleport doors within player's loaded cell grid" are at Mid-Low, and "once actor's
 //!   level goes up to Mid-Low, it never seems to go back to Low" (Chet in Goodsprings)
 //!   [documented: same page]. Its rate is "unknown at this time" [documented:
-//!   GetActorProcessingLevel]: here such an interior counts as buffered, every 18 s
-//!   [design: the rate those actors had before the Low level existed]. The interiors are
-//!   the destinations of the load doors placed in the exterior cells drawn this session.
+//!   GetActorProcessingLevel]; the original's own was measured since: such an actor chose
+//!   its package every 36 s at TimeScale 30 [observed: p71d, docs/spec-notes/packages.md
+//!   §9.1]. Here such an interior counts as buffered ([`CellBuffer::holds`]) but is told
+//!   apart ([`CellBuffer::behind_door`]): its actors are at the Mid-Low level, every 36 s
+//!   (#9141; before, 18 s, the rate those actors had before the Low level existed). The
+//!   interiors are the destinations of the load doors placed in the exterior cells drawn
+//!   this session.
 //! - An actor walking out of the loaded area (or, already out, into another cell) takes
 //!   the cell it walks into into the buffer, as if drawn then [hypothesis: an actor being
 //!   processed keeps its surroundings in memory; design: otherwise an actor walking out
@@ -162,6 +166,18 @@ impl CellBuffer {
         match space {
             Space::Interior(c) => self.interior.contains_key(&c) || self.behind_doors.contains(&c),
             Space::World(w) => self.exterior.contains_key(&(w, fnv_world::cell_of(feet[0], feet[1]))) || self.behind_worlds.contains(&w),
+        }
+    }
+
+    /// Whether `space` is an interior [`Self::holds`] has only as a door's destination
+    /// ([`Self::note_doors`]): not drawn among the interiors kept, nor carried there by an
+    /// actor. Its actors are at the Mid-Low level (module notes, #9141).
+    pub fn behind_door(&self, space: Space, feet: [f32; 3]) -> bool {
+        match space {
+            Space::Interior(c) => {
+                self.behind_doors.contains(&c) && !self.interior.contains_key(&c) && !self.carried.lock().is_ok_and(|k| k.contains(&key(space, feet)))
+            }
+            Space::World(_) => false,
         }
     }
 
@@ -390,5 +406,67 @@ mod tests {
             b.remember(w_main.0, None, grid(0, y));
         }
         assert!(!b.holds(Space::World(w_main.0), feet((0, -2))), "evicted root worldspace cell stays unbuffered");
+    }
+
+    /// #9141: an interior behind a door of a drawn exterior cell is held, but as a door's
+    /// destination only (Mid-Low), until it is drawn itself (then it is kept: Mid-High).
+    #[test]
+    fn an_interior_behind_a_drawn_door_is_told_apart_until_it_is_drawn() {
+        use fnv_sim::refs::{PlacedRef, Teleport};
+        let mut refs = RefTable::default();
+        let (w, c, saloon) = (FormId(0x10), FormId(0x100), FormId(0x300));
+        let (out_door, in_door) = (FormId(0x1000), FormId(0x3000));
+        refs.cell_world.insert(c, w);
+        refs.world_grid.entry(w).or_default().insert((0, 0), c);
+        let door = |id, cell, to| PlacedRef {
+            id,
+            sig: *b"REFR",
+            edid: None,
+            base: FormId(0x50),
+            cell: Some(cell),
+            stored_in: Some(cell),
+            plugin: 0,
+            flags: 0,
+            in_persistent_group: true,
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock: None,
+            teleport: Some(Teleport { door: to, pos: [100.0, 100.0, 0.0], rot: [0.0; 3], no_alarm: false }),
+            enable_parent: None,
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: Vec::new(),
+            parent_activate_only: false,
+            ignored_by_sandbox: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        };
+        refs.refs.insert(out_door, door(out_door, c, in_door));
+        refs.refs.insert(in_door, door(in_door, saloon, out_door));
+        refs.by_cell.entry(c).or_default().push(out_door);
+        refs.by_cell.entry(saloon).or_default().push(in_door);
+        let mut b = CellBuffer::default();
+        b.remember(w.0, None, grid(0, 0));
+        b.note_doors(&refs, w.0, None, std::iter::once((0, 0)), &HashMap::new(), false);
+        let inside = Space::Interior(saloon.0);
+        assert!(b.holds(inside, [0.0; 3]) && b.behind_door(inside, [0.0; 3]), "behind a drawn door, not drawn");
+        assert!(!b.behind_door(Space::World(w.0), feet((0, 0))), "an exterior never is");
+        b.remember(w.0, Some(saloon.0), std::iter::empty());
+        assert!(b.holds(inside, [0.0; 3]) && !b.behind_door(inside, [0.0; 3]), "drawn: kept in the buffer");
     }
 }

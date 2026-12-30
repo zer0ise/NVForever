@@ -214,7 +214,7 @@ pub struct PlayerControl {
     pub crosshair: Option<Crosshair>,
     /// The character creator's camera, while it is open.
     pub portrait: Option<Portrait>,
-    /// A kill camera has the view (`crate::kill_cam`): it counts as a third-person view,
+    /// A kill camera has the view (`nvf_play_photo::kill_cam`): it counts as a third-person view,
     /// so the body is drawn and the first-person arms are not.
     pub cinematic: bool,
     /// A minigame's camera has the view (the slot machine's, nvforever `slots_view.rs`):
@@ -1035,10 +1035,7 @@ pub fn read_controls(
     campfire: Option<Res<crate::campfire::SecondAction>>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     vats: Option<Res<crate::vats_mode::VatsMode>>,
-    (phase3f, phase3g): (
-        Option<Res<crate::codemod_p3f::Phase3fBridge>>,
-        Option<Res<crate::codemod_p3g::Phase3gBridge>>,
-    ),
+    modals: Option<Res<crate::codemod_hooks::CodemodModalHooks>>,
     aim: AimContext<'_, '_>,
 ) {
     control.holstered_by_input = false;
@@ -1046,8 +1043,7 @@ pub fn read_controls(
         control.sneak = held.base(control.sneak);
     }
     if *state.get() != PlayState::Playing
-        || phase3f.as_deref().is_some_and(|b| b.has_modal_open())
-        || phase3g.as_deref().is_some_and(|b| b.is_devtools_open())
+        || modals.as_deref().is_some_and(|b| b.any_open())
     {
         if (cfg!(target_os = "android") || held_sneak.is_some()) && std::mem::take(&mut *native_sneak_hold) {
             control.sneak = false;
@@ -1935,7 +1931,7 @@ pub fn place_camera(
     mut eased: Local<(Option<[f32; 3]>, Option<CameraSpot>)>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     vanity: Option<Res<crate::vanity::Vanity>>,
-    cam_layers: Option<Res<crate::codemod_p2b::CameraLayerState>>,
+    cam_layers: Option<Res<crate::codemod_hooks::CameraLayerState>>,
 ) {
     // Say which line the crosshair follows when it changes (smoke tests read it).
     let third = control.crosshair.is_some();
@@ -2816,8 +2812,7 @@ mod tests {
     fn code_mod_modal_and_devtools_drop_aim_and_require_a_new_fire_press() {
         for devtools in [false, true] {
             let mut app = app();
-            app.init_resource::<crate::codemod_p3f::Phase3fBridge>()
-                .init_resource::<crate::codemod_p3g::Phase3gBridge>();
+            app.init_resource::<crate::codemod_hooks::CodemodModalHooks>();
             app.world_mut().resource_mut::<PlayerControl>().weapon_out = true;
             app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
             app.update();
@@ -2829,15 +2824,15 @@ mod tests {
                 c.aim_latched = true;
             }
             if devtools {
-                app.world().resource::<crate::codemod_p3g::Phase3gBridge>().set_devtools_open(true);
+                app.world().resource::<crate::codemod_hooks::CodemodModalHooks>().set_devtools_open(true);
             } else {
-                app.world().resource::<crate::codemod_p3f::Phase3fBridge>().set_modal_open(true);
+                app.world().resource::<crate::codemod_hooks::CodemodModalHooks>().set_modal_open(true);
             }
             app.update();
             let c = control(&app);
             assert!(!c.trigger && !c.aiming && !c.aim_latched, "devtools={devtools}");
-            app.world().resource::<crate::codemod_p3f::Phase3fBridge>().set_modal_open(false);
-            app.world().resource::<crate::codemod_p3g::Phase3gBridge>().set_devtools_open(false);
+            app.world().resource::<crate::codemod_hooks::CodemodModalHooks>().set_modal_open(false);
+            app.world().resource::<crate::codemod_hooks::CodemodModalHooks>().set_devtools_open(false);
             app.update();
             assert!(!control(&app).trigger, "held fire must not resume on close");
             app.world_mut().resource_mut::<ButtonInput<MouseButton>>().reset_all();

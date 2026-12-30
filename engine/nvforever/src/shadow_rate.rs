@@ -37,6 +37,15 @@
 //! three frames. Test aid `NVF_PLAY_TEST_SHADOW_STAGGER=0` draws
 //! every cascade every frame.
 //!
+//! **A large actor's cascades are not held** (#10714), in either mode: while a living actor
+//! [`LARGE_ACTOR`] tall or more is in view, each cascade its body reaches into is drawn every
+//! frame ([`large_actor_cascades`]), and goes back to the schedule after. Such a body shades
+//! itself from the farther cascades (it is taller than the nearest is deep on Quality), and
+//! its limbs move several times as far in a frame as a person's, so a held map, drawn where
+//! the body was one to three frames before, flickered on it as the nearest one did on the
+//! player's clothes (#9191). Test aid `NVF_PLAY_TEST_SHADOW_LARGE_ACTORS=0` leaves those
+//! cascades on the schedule, for measuring against.
+//!
 //! A held cascade is kept as the sun's cascades stand after they are snapped to a grid
 //! anchored near the camera and stretched toward the sun (shadow_anchor.rs
 //! `cascade_edits`, which schedules [`hold_cascades`] after those two), so it is given back
@@ -56,6 +65,7 @@
 
 use crate::fly::FlyCam;
 use crate::sky::{CascadeLayout, SkyState};
+use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::light::{CascadeShadowConfig, Cascades, DirectionalLight, DirectionalLightShadowMap, NotShadowCaster};
@@ -286,6 +296,74 @@ pub fn held_mask(schedule: &[(u32, u32)], frame: u64, cascades: usize) -> u32 {
     })
 }
 
+/// How tall (game units, as drawn) a living actor is whose shadow cascades are drawn every
+/// frame [design: twice a person's 128; Liberty Prime's body is about 730 tall].
+pub const LARGE_ACTOR: f32 = 256.0;
+
+/// The cascades (a bit each, nearest first) that shade view depths `near` to `far`, of
+/// cascades with the far bounds `bounds`: each begins `overlap` of the way back from the
+/// one before's far bound, where the two are blended.
+pub fn cascades_between(bounds: &[f32], overlap: f32, near: f32, far: f32) -> u32 {
+    let mut from = 0.0;
+    bounds.iter().take(32).enumerate().fold(0, |mask, (i, &to)| {
+        let reached = far >= from && near <= to;
+        from = to * (1.0 - overlap);
+        if reached { mask | 1 << i } else { mask }
+    })
+}
+
+/// The sun's cascades a large actor in view reaches into this frame, a bit each
+/// ([`large_actor_cascades`]): [`hold_cascades`] draws them whatever the schedule says.
+#[derive(Resource, Default, Debug, PartialEq, Eq)]
+pub(crate) struct LargeActorCascades(pub u32);
+
+/// Whether a large actor's cascades leave the schedule (module notes; read once).
+fn large_actors_drawn() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NVF_PLAY_TEST_SHADOW_LARGE_ACTORS").map_or(true, |v| v != "0"))
+}
+
+/// The sphere (Bevy space) round a large living actor's body: its hit volume's height and
+/// width about its middle. `None` for a smaller or a dead one, whose body moves little.
+fn large_body(v: &fnv_phys::HitVolume) -> Option<(Vec3, f32)> {
+    let tall = v.height >= LARGE_ACTOR && !v.dead;
+    tall.then(|| (Vec3::new(v.feet[0], v.feet[2] + 0.5 * v.height, -v.feet[1]), (0.5 * v.height).hypot(v.radius)))
+}
+
+/// Fill [`LargeActorCascades`] for the main camera. Runs before [`hold_cascades`]
+/// (shadow_anchor.rs `cascade_edits`).
+pub(crate) fn large_actor_cascades(
+    phys: Option<Res<nvf_play::phys::PhysState>>,
+    cams: Query<(&Camera, &GlobalTransform, &Frustum), With<FlyCam>>,
+    suns: Query<(&DirectionalLight, &CascadeShadowConfig), With<crate::sky::Sun>>,
+    out: Option<ResMut<LargeActorCascades>>,
+    mut said: Local<bool>,
+) {
+    let Some(mut out) = out else { return };
+    let mut mask = 0;
+    if let (Some(phys), true) = (phys, large_actors_drawn()) {
+        for body in phys.world.actor_volumes().filter_map(|id| phys.world.actor_volume(id)) {
+            let Some((centre, radius)) = large_body(&body) else { continue };
+            for (_, eye, frustum) in cams.iter().filter(|(c, _, _)| c.is_active) {
+                if !frustum.intersects_sphere(&Sphere { center: centre.into(), radius }, true) {
+                    continue;
+                }
+                let depth = (centre - eye.translation()).dot(*eye.forward());
+                for (_, config) in suns.iter().filter(|(l, _)| l.shadow_maps_enabled) {
+                    mask |= cascades_between(&config.bounds, config.overlap_proportion, depth - radius, depth + radius);
+                }
+            }
+            if mask != 0 && !*said {
+                info!("sun shadows: a large actor ({:.0} tall) is in view, the cascades it reaches into are drawn every frame (0b{mask:b})", body.height);
+                *said = true;
+            }
+        }
+    }
+    if out.0 != mask {
+        out.0 = mask;
+    }
+}
+
 /// A light's cascades kept from the frame that drew them, with what its
 /// `CascadeShadowConfig` was then (far bounds, overlap, minimum distance; `None` without
 /// one).
@@ -450,6 +528,7 @@ pub(crate) fn hold_cascades(
         ),
         With<Camera3d>,
     >,
+    large: Option<Res<LargeActorCascades>>,
     mut kept: Local<EntityHashMap<Kept>>,
     mut frame: Local<u64>,
     mut said: Local<Option<bool>>,
@@ -535,7 +614,7 @@ pub(crate) fn hold_cascades(
     let count = lights.iter().flat_map(|(_, c, _)| c.cascades.values().map(Vec::len)).max().unwrap_or(0);
     // A new map size makes new maps: nothing to keep.
     let same_maps = !map.is_some_and(|m| m.is_changed());
-    let mut mask = held_mask(schedule, *frame, count);
+    let mut mask = held_mask(schedule, *frame, count) & !large.map_or(0, |l| l.0);
     if mask != 0 && !(same_maps && same_layout(&kept, &lights)) {
         mask = 0;
     }
@@ -649,6 +728,7 @@ impl Plugin for ShadowRatePlugin {
             .init_resource::<HoldDirectionalShadowMaps>()
             .init_resource::<bevy::pbr::NvfReuseDirectionalShadowMaps>()
             .init_resource::<MirrorShadowShare>()
+            .init_resource::<LargeActorCascades>()
             .init_resource::<SharedShadowTargets>()
             .init_resource::<bevy::light::NvfSkipDirLightShadowView>()
             .add_plugins((
@@ -788,6 +868,53 @@ mod tests {
                 assert_eq!(held_mask(&PERFORMANCE_SCHEDULE, frame, count) & 1, 0, "performance, frame {frame}, {count} cascades");
                 assert_eq!(held_mask(&STAGGERED_SCHEDULE, frame, count) & 1, 0, "staggered, frame {frame}, {count} cascades");
             }
+        }
+    }
+
+    #[test]
+    fn a_depth_range_reaches_the_cascades_that_shade_it() {
+        let bounds = [700.0, 2000.0, 5000.0, 8000.0];
+        assert_eq!(cascades_between(&bounds, 0.2, 100.0, 500.0), 0b0001);
+        // Past 80 % of the first cascade the second is blended in.
+        assert_eq!(cascades_between(&bounds, 0.2, 100.0, 600.0), 0b0011);
+        assert_eq!(cascades_between(&bounds, 0.2, 600.0, 1700.0), 0b0111);
+        assert_eq!(cascades_between(&bounds, 0.2, 2500.0, 3300.0), 0b0100);
+        // Round the camera; behind it; past the shadows.
+        assert_eq!(cascades_between(&bounds, 0.2, -400.0, 400.0), 0b0001);
+        assert_eq!(cascades_between(&bounds, 0.2, -900.0, -100.0), 0);
+        assert_eq!(cascades_between(&bounds, 0.2, 9000.0, 9800.0), 0);
+        assert_eq!(cascades_between(&[], 0.2, 0.0, 100.0), 0);
+    }
+
+    #[test]
+    fn only_a_large_living_body_counts() {
+        let body = |height, dead| fnv_phys::HitVolume { feet: [10.0, 20.0, 30.0], radius: 0.0, height, dead };
+        assert_eq!(large_body(&body(128.0, false)), None);
+        assert_eq!(large_body(&body(700.0, true)), None);
+        assert_eq!(large_body(&body(700.0, false)), Some((Vec3::new(10.0, 380.0, -20.0), 350.0)));
+    }
+
+    /// #10714: a cascade a large actor reaches into is drawn on the frames its schedule
+    /// holds it; the others keep to the schedule, and so does it once the actor is gone.
+    #[test]
+    fn a_large_actors_cascades_are_drawn_every_frame() {
+        for (performance, count) in [(false, 4), (true, 3)] {
+            let mut world = World::new();
+            world.insert_resource(PerformanceShadows(performance));
+            world.insert_resource(HoldDirectionalShadowMaps(0));
+            world.insert_resource(LargeActorCascades(0b010));
+            let view = world.spawn((Camera3d::default(), Camera::default())).id();
+            world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, cascades(view, count)));
+            let system = world.register_system(hold_cascades);
+            let run = |world: &mut World| (0..8).map(|_| {
+                world.run_system(system).unwrap();
+                world.resource::<HoldDirectionalShadowMaps>().0
+            }).collect::<Vec<u32>>();
+            let held = run(&mut world);
+            assert!(held.iter().all(|m| m & 0b010 == 0), "{held:?}");
+            assert!(held.iter().any(|m| m & 0b100 != 0), "the third stays on its schedule: {held:?}");
+            world.resource_mut::<LargeActorCascades>().0 = 0;
+            assert!(run(&mut world).iter().any(|m| m & 0b010 != 0));
         }
     }
 

@@ -122,6 +122,7 @@ impl Yard {
             now: self.now,
             stats: &mut stats,
             held: &held,
+            staggered: &HashMap::new(),
             refusals: &mut self.refusals,
             rounds: &mut self.rounds,
             coasting: &mut coasting,
@@ -333,6 +334,8 @@ fn a_stand_only_the_last_detour_ends_is_told_with_what_blocks_it() {
     let nook: [Box3; 3] = [([27.5, 0.0, 60.0], [72.5, 10.0, 60.0]), ([40.0, 70.0, 60.0], [10.0, 60.0, 60.0]), ([-37.5, 17.5, 60.0], [7.5, 8.5, 60.0])];
     let mut y = yard(&nook, None, &way, None);
     y.walker.speed = 350.0;
+    // The stuck rule alone: no walk round is looked for.
+    y.rounds.wait.insert(NPC.0, f32::INFINITY);
     let (mut stalls, mut told, mut jump) = (Stalls::default(), Vec::new(), 0.0f32);
     for _ in 0..480 {
         let was = y.walker.feet;
@@ -350,6 +353,58 @@ fn a_stand_only_the_last_detour_ends_is_told_with_what_blocks_it() {
     assert!(why.starts_with("blocked by 00000901 (name of "), "{why}");
     assert!(on.detours == 4 && on.seconds < 7.0, "{on:?}");
     assert!(jump < 30.0 && y.walker.feet[1] < -50.0, "walked out, not moved: {jump}, {:?}", y.walker.feet);
+}
+
+/// #10285: the arm of a street light too low for the body, over level ground and over a
+/// slope, and a pole alone, straight in a runner's way: it is past them in well under a
+/// second more than its way takes, by a walk and not by the stuck rule. Under an arm with
+/// room it runs on straight.
+#[test]
+fn a_runner_goes_round_a_low_arm_or_a_pole_at_once() {
+    let way = [[0.0, 260.0, 0.0], [0.0, -500.0, 0.0]];
+    let pole: Box3 = ([0.0, 0.0, 100.0], [6.0, 6.0, 100.0]);
+    // The post stands 60 to the side; the arm reaches from it over the way.
+    let light = |under: f32, deep: f32| -> [Box3; 2] { [([60.0, 0.0, 100.0], [6.0, 6.0, 100.0]), ([15.0, 0.0, under + 5.0], [45.0, deep, 5.0])] };
+    // A mound across the way, 30 high at its crest, there: under the arm, or before it so that
+    // the actor comes down its side and jams its head, with no room to either side of it.
+    let cases = [
+        ("pole", vec![pole], None, true),
+        ("arm", light(118.0, 5.0).to_vec(), None, true),
+        ("arm over a crest", light(118.0, 5.0).to_vec(), Some(0.0), true),
+        ("arm down a slope", light(137.0, 5.0).to_vec(), Some(50.0), true),
+        ("wide arm down a slope", light(137.0, 12.0).to_vec(), Some(50.0), true),
+        ("wide arm up a slope", light(141.0, 12.0).to_vec(), Some(-50.0), true),
+        ("high arm", light(150.0, 5.0).to_vec(), None, false),
+    ];
+    let mut wrong = Vec::new();
+    for (what, solid, crest, round) in cases {
+        for speed in [100.0, 350.0] {
+            let mut y = yard(&solid, None, &way, None);
+            if let Some(y0) = crest {
+                let v = [[-300.0, y0, 30.0], [300.0, y0, 30.0], [300.0, y0 + 100.0, 0.0], [-300.0, y0 + 100.0, 0.0], [-300.0, y0 - 100.0, 0.0], [300.0, y0 - 100.0, 0.0]];
+                assert!(y.phys.world.add_static_trimesh(0x980, &v, &[[0, 1, 2], [0, 2, 3], [4, 5, 1], [4, 1, 0]]));
+            }
+            y.walker.speed = speed;
+            let (mut went, mut most) = (false, 0);
+            let (mut at, mut jump, mut t) = (y.walker.feet, 0.0f32, 0.0);
+            while y.walker.feet[1] > -150.0 && t < 20.0 {
+                y.frame();
+                t += DT;
+                went |= y.rounds.walks.values().any(|r| r.door.is_none());
+                most = most.max(y.unstuck.get(&NPC.0).map_or(0, |u| u.detours));
+                jump = jump.max(flat(at, y.walker.feet));
+                at = y.walker.feet;
+            }
+            let more = t - 410.0 / speed;
+            println!("{what} at {speed}: {more:.2} s more, went round {went}, {most} detours, jump {jump:.1}, at {at:?}");
+            // Under an arm it has to step back first.
+            let limit = if what == "pole" { 0.8 } else { 1.0 } * if speed > 200.0 { 1.0 } else { 2.0 };
+            if (went, most) != (round, 0) || jump >= 12.0 || more >= limit {
+                wrong.push(format!("{what} at {speed}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// The same for another actor in its way, a shut door and a free way.

@@ -24,6 +24,8 @@ pub struct Compiled {
     pub program: Program,
     /// Undecodable pieces (none in the shipped masters).
     pub raw: usize,
+    /// Pieces read from the script extender's own byte forms (`fnv_script::decode::xnvse`).
+    pub nvse: usize,
     /// [`ScriptUnit::key`], built once in [`Compiled::new`] (#1389).
     key: Arc<str>,
     /// Whether this unit is enabled for attached quest/object/effect execution and
@@ -44,7 +46,7 @@ impl Compiled {
     /// for #1389]. Such a change would have to build a new `Compiled`.
     pub fn new(unit: ScriptUnit, program: Program, raw: usize) -> Self {
         let key: Arc<str> = Arc::from(unit.key());
-        Compiled { unit, program, raw, key, enabled: true }
+        Compiled { unit, program, raw, nvse: 0, key, enabled: true }
     }
 
     /// `<plugin>|<owner label>` ([`ScriptUnit::key`]).
@@ -1458,6 +1460,8 @@ pub struct GameData {
     pub source_units: Vec<crate::source_compile::SourceUnit>,
     /// [`GameData::scripts_use_nif_blocks`], found the first time it is asked.
     nif_block_scripts: OnceLock<bool>,
+    /// [`GameData::scripts_use_ni_bounds`], found the first time it is asked.
+    ni_bound_scripts: OnceLock<bool>,
     /// [`GameData::story_reads`], found the first time it is asked.
     story_reads: OnceLock<crate::coop::StoryReads>,
     /// [`GameData::quest_tools`], found the first time it is asked.
@@ -1909,6 +1913,11 @@ const UNIT_SIGS: &[&[u8; 4]] = &[b"SCPT", b"QUST", b"INFO", b"PACK", b"TERM", b"
 /// choice: a few tens of MB of reads, enough work per slice for every core].
 const READ_SLICE: usize = 16_384;
 
+/// Whether the record is marked deleted (header flag 0x20).
+fn is_deleted(r: &Record) -> bool {
+    r.header.flags & fnv_esm::raw::record_flags::DELETED != 0
+}
+
 /// Whether [`read_one`] finds script units in the record: a [`UNIT_SIGS`] type, or a
 /// patrol point's result script (REFR with XPPA).
 fn carries_units(r: &Record) -> bool {
@@ -2019,19 +2028,37 @@ pub type Fields = Vec<([u8; 4], Json)>;
 
 pub struct RecordFields {
     schema: Schema,
-    records: HashMap<FormId, (Record, OnceLock<Fields>)>,
+    /// Per-plugin master-index tables from `LoadOrder::master_map`, used to remap
+    /// plugin-local `Prim::FormId` fields to global load-order FormIDs on decode.
+    master_maps: Vec<Vec<u8>>,
+    records: HashMap<FormId, (u8, Record, OnceLock<Fields>)>,
 }
 
 impl RecordFields {
-    fn new(schema: &Schema, records: impl IntoIterator<Item = (FormId, Record)>) -> RecordFields {
-        RecordFields { schema: schema.clone(), records: records.into_iter().map(|(f, r)| (f, (r, OnceLock::new()))).collect() }
+    fn new(schema: &Schema, master_maps: Vec<Vec<u8>>, records: impl IntoIterator<Item = (FormId, u8, Record)>) -> RecordFields {
+        RecordFields {
+            schema: schema.clone(),
+            master_maps,
+            records: records.into_iter().map(|(f, pi, r)| (f, (pi, r, OnceLock::new()))).collect(),
+        }
     }
 
     /// The decoded subrecords of `form`, in record order; `None` when it is not a
     /// winning record of a [`FIELD_SIGS`] type.
     pub fn get(&self, form: &FormId) -> Option<&Fields> {
-        let (r, fields) = self.records.get(form)?;
-        Some(fields.get_or_init(|| numeric_fields(&self.schema, r)))
+        let (pi, r, fields) = self.records.get(form)?;
+        let masters = self.master_maps.get(usize::from(*pi)).map(Vec::as_slice).unwrap_or(&[]);
+        Some(fields.get_or_init(|| numeric_fields(&self.schema, masters, *pi, r)))
+    }
+
+    /// The schema's name of `code` in the enum field `field` of a record's subrecord, as a
+    /// decoded record names it.
+    pub(crate) fn enum_name(&self, sig: &[u8; 4], sub: &[u8; 4], field: &str, code: i64) -> Option<&str> {
+        let TypeDef::Struct(fields) = resolve(&self.schema, &self.schema.lookup(sig, sub)?.ty) else { return None };
+        match resolve(&self.schema, &fields.iter().find(|f| f.name == field)?.ty) {
+            TypeDef::Enum { values, .. } => values.iter().find(|(c, _)| *c == code).map(|(_, name)| name.as_str()),
+            _ => None,
+        }
     }
 
     /// How many records there are (decoded or not).
@@ -2058,8 +2085,9 @@ const ACTOR_SUBS: [[u8; 4]; 25] = [
 ];
 
 /// A record's subrecords decoded by the schema, with each enum as its number (the
-/// decoder names them) so a script getter can return it.
-fn numeric_fields(schema: &Schema, r: &Record) -> Vec<([u8; 4], Json)> {
+/// decoder names them) and each `Prim::FormId` remapped from the winning plugin's
+/// master table to its load-order FormID so script getters see global FormIDs.
+fn numeric_fields(schema: &Schema, masters: &[u8], pi: u8, r: &Record) -> Vec<([u8; 4], Json)> {
     let mut ctx = DecodeCtx { schema, on_formid: None };
     let mut out = Vec::new();
     let actor = matches!(&r.header.sig, b"NPC_" | b"CREA");
@@ -2069,15 +2097,32 @@ fn numeric_fields(schema: &Schema, r: &Record) -> Vec<([u8; 4], Json)> {
         }
         let Some(mut v) = decode_sub(&r.header.sig, &s, &mut ctx).value else { continue };
         if let Some(def) = schema.lookup(&r.header.sig, &s.sig) {
-            enums_to_numbers(schema, &def.ty, &mut v);
+            normalize_fields(schema, masters, pi, &def.ty, Some(s.data.len()), &mut v);
         }
         out.push((s.sig, v));
     }
     out
 }
 
-fn enums_to_numbers(schema: &Schema, t: &TypeDef, v: &mut Json) {
+fn resolve_local_formid(masters: &[u8], pi: u8, local: u32) -> u32 {
+    if local == 0 {
+        return 0;
+    }
+    let idx = (local >> 24) as usize;
+    let target = if idx < masters.len() { masters[idx] } else { pi };
+    ((target as u32) << 24) | (local & 0x00FF_FFFF)
+}
+
+fn normalize_fields(schema: &Schema, masters: &[u8], pi: u8, t: &TypeDef, byte_len: Option<usize>, v: &mut Json) {
     match (schema.resolve(t), v) {
+        (TypeDef::Prim(fnv_esm::schema::Prim::FormId), v @ Json::String(_)) => {
+            if let Some(raw) = v.as_str().and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()) {
+                let global = resolve_local_formid(masters, pi, raw);
+                if global != raw {
+                    *v = Json::String(format!("0x{global:08X}"));
+                }
+            }
+        }
         (TypeDef::Enum { values, .. }, v @ Json::String(_)) => {
             let name = v.as_str().unwrap_or_default().to_string();
             if let Some((n, _)) = values.iter().find(|(_, s)| *s == name) {
@@ -2087,13 +2132,18 @@ fn enums_to_numbers(schema: &Schema, t: &TypeDef, v: &mut Json) {
         (TypeDef::Struct(fields), Json::Object(o)) => {
             for f in fields {
                 if let Some(x) = o.get_mut(&f.name) {
-                    enums_to_numbers(schema, &f.ty, x);
+                    normalize_fields(schema, masters, pi, &f.ty, None, x);
                 }
             }
         }
         (TypeDef::Array { elem, .. }, Json::Array(a)) => {
             for x in a {
-                enums_to_numbers(schema, elem, x);
+                normalize_fields(schema, masters, pi, elem, None, x);
+            }
+        }
+        (TypeDef::Union(variants), v) => {
+            if let Some((_, ty)) = variants.iter().find(|(n, _)| n.is_none_or(|n| byte_len == Some(n))) {
+                normalize_fields(schema, masters, pi, ty, byte_len, v);
             }
         }
         _ => {}
@@ -2284,6 +2334,16 @@ impl GameData {
         // Each form is listed once, so any sort gives this one order.
         winners.par_sort_unstable_by_key(|w| w.0);
         clock.lap(&format!("{} winning records listed and sorted", winners.len()));
+        let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();
+        // A form whose winning record is deleted is no form, whatever the record or an earlier
+        // plugin's still says (docs/spec-notes/esm.md, flag 0x20): only its flags are kept.
+        // Read as a record, an emptied line (INFO) had no condition, so every actor offered
+        // it (#10470). A deleted topic (DIAL) takes its lines with it.
+        let TopicLines { mut lines, order, first_plugin, quest_lists, cover_navms } = topic_lines(lo);
+        clock.lap("dialogue lines listed");
+        let gone_topics = winners.iter().filter(|w| &w.2.header.sig == b"DIAL" && is_deleted(w.2));
+        let gone_lines: HashSet<FormId> = gone_topics.filter_map(|w| lines.remove(&FormId(w.0))).flatten().collect();
+        let (deleted, winners): (Vec<_>, Vec<_>) = winners.into_iter().partition(|w| is_deleted(w.2) || (&w.2.header.sig == b"INFO" && gone_lines.contains(&FormId(w.0))));
         let mut unit_reads: Vec<(u32, Box<Read>)> = winners
             .par_iter()
             .filter(|w| if long_way { carries_units_copying(w.2) } else { carries_units(w.2) })
@@ -2315,8 +2375,12 @@ impl GameData {
             .filter_map(|&(g, _, r)| Some((FormId(g), if long_way { bounds_of_copying(r) } else { bounds_of(r) }?)))
             .collect();
         clock.lap("object bounds");
-        let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();
-        let record_fields = RecordFields::new(schema, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, _, r)| (FormId(g), r.clone())));
+        let master_maps: Vec<Vec<u8>> = (0..lo.plugins.len()).map(|pi| lo.master_map(pi).to_vec()).collect();
+        let record_fields = RecordFields::new(
+            schema,
+            master_maps,
+            winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, pi, r)| (FormId(g), pi as u8, r.clone())),
+        );
         let station_flags: HashMap<FormId, u32> = winners.iter().filter(|w| &w.2.header.sig == b"TACT").map(|w| (FormId(w.0), w.2.header.flags)).collect();
         let talking_voices: HashMap<FormId, FormId> = winners
             .iter()
@@ -2457,6 +2521,7 @@ impl GameData {
             read_issues: ReadIssues::default(),
             source_units: Vec::new(),
             nif_block_scripts: OnceLock::new(),
+            ni_bound_scripts: OnceLock::new(),
             story_reads: OnceLock::new(),
             quest_tools: OnceLock::new(),
             divided_factions: OnceLock::new(),
@@ -2475,7 +2540,9 @@ impl GameData {
             .map(|unit| {
                 let dec = decode_unit(&unit, &d.table);
                 let raw = dec.report.raw_total();
-                Compiled::new(unit, dec.program, raw)
+                let mut c = Compiled::new(unit, dec.program, raw);
+                c.nvse = dec.report.nvse;
+                c
             })
             .collect();
         clock.lap(&format!("{unit_count} units decoded"));
@@ -2831,21 +2898,33 @@ impl GameData {
             }
         }
         d.units = units;
+        crate::source_compile::log_unread(&d.units, &d.table);
         clock.lap("source compile results put in");
         for stages in d.need_stages.values_mut() {
             stages.sort_by_key(|s| (s.threshold, s.stage));
         }
         d.idle_children = idle_children(&d.idles);
         clock.lap("need stages, idle children");
-        let TopicLines { mut lines, order, first_plugin, quest_lists, cover_navms } = topic_lines(lo);
         d.itr_cover_source = crate::itr_cover::CoverMeshSource::new(
             (0..lo.plugins.len()).map(|pi| lo.master_map(pi).to_vec()).collect(),
             cover_navms,
         );
-        clock.lap("dialogue lines listed");
+        // Deleted lines leave their topic only once its lines are in order, so a line put
+        // behind one keeps that place.
+        let deleted_lines = || deleted.iter().filter(|w| &w.2.header.sig == b"INFO");
+        for &(g, _, _) in deleted_lines() {
+            d.infos.insert(FormId(g), InfoDef { previous: previous_before_deletion(lo, g), ..Default::default() });
+        }
         for list in lines.values_mut() {
             d.lines_moved_by_previous += follow_previous(list, &first_plugin, &d.infos);
         }
+        for &(g, _, _) in deleted_lines() {
+            d.infos.remove(&FormId(g));
+        }
+        lines.retain(|_, list| {
+            list.retain(|i| d.infos.contains_key(i));
+            !list.is_empty()
+        });
         d.topics = lines;
         for (topic, lines) in &d.topics {
             for i in lines {
@@ -2902,6 +2981,20 @@ impl GameData {
     pub fn scripts_use_nif_blocks(&self) -> bool {
         *self.nif_block_scripts.get_or_init(|| {
             let finder = crate::nif_blocks::NifCallFinder::new(&self.table);
+            self.units.par_iter().any(|c| finder.program(&c.program))
+        })
+    }
+
+    /// Whether any compiled unit of the load order calls JohnnyGuitar's `GetNiBound`,
+    /// the sole script reader of per-node bounding spheres (`NodeInfo::bound`): when
+    /// false, the engine mirror skips computing per-node bounds every frame
+    /// (`SceneMirror::needs_bounds`) [design, #10864].
+    pub fn scripts_use_ni_bounds(&self) -> bool {
+        *self.ni_bound_scripts.get_or_init(|| {
+            if !self.scripts_use_nif_blocks() {
+                return false;
+            }
+            let finder = crate::nif_blocks::NifCallFinder::for_bounds(&self.table);
             self.units.par_iter().any(|c| finder.program(&c.program))
         })
     }
@@ -3486,7 +3579,9 @@ impl GameData {
     /// [observed: Red Lucy's choice VMS38VMS38RedLucyTopic047 has no line of its own and
     /// shares the answer of the topic with the same prompt (VMS38VMS38RedLucyTopic004); of the 257
     /// player lines whose choices all lack lines of their own, 250 get a choice with
-    /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`].
+    /// lines this way, dialogue.md §1.2], sorted as [`GameData::lines_by_priority`]. That a
+    /// topic with only shared lines says one of them when chosen is [observed: Veronica's
+    /// `…Topic009`, #10550, capture `p212_veronica_asked_later_10550`, 2026-12-29].
     pub fn lines_tried(&self, topic: FormId) -> Vec<FormId> {
         let Some(merged) = self.shared_lines.get(&topic) else { return self.lines_by_priority(topic) };
         self.in_tried_order(topic, merged.clone())
@@ -3709,6 +3804,14 @@ pub fn follow_previous(list: &mut Vec<FormId>, first_plugin: &HashMap<FormId, us
     }
     *list = out;
     moved.len()
+}
+
+/// The Previous INFO (PNAM) a deleted line had in the last plugin that did not delete it.
+fn previous_before_deletion(lo: &LoadOrder, info: u32) -> Option<FormId> {
+    let (pi, r) = lo.index.get(&info)?.iter().rev().map(|d| (d.plugin as usize, lo.records[d.plugin as usize][d.ordinal as usize])).find(|(_, r)| !is_deleted(r))?;
+    let pnam = r.subrecords().ok()?.into_iter().find(|s| &s.sig == b"PNAM")?;
+    let local = u32::from_le_bytes(pnam.data.get(..4)?.try_into().ok()?);
+    lo.to_global(pi, local).filter(|_| local != 0).map(FormId)
 }
 
 fn topic_lines(lo: &LoadOrder) -> TopicLines {

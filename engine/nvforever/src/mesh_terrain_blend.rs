@@ -558,6 +558,7 @@ impl SourceStamp {
         e.refract.hash(&mut h);
         e.decal.hash(&mut h);
         e.hard_edges.hash(&mut h);
+        e.clear_black.hash(&mut h);
         e.shade_light.hash(&mut h);
         e.depth_write.hash(&mut h);
         e.first_person.hash(&mut h);
@@ -1272,7 +1273,11 @@ fn follow_coverage(cache: &SurfaceCache, variants: &mut Variants, blends: &mut A
             if changed >= budget { done = false; break; }
             changed += restrict_clone(cache, blends, *id, publication);
         }
-        if done { *applied = Some(coverage); }
+        // A walk cut short leaves some clones changed and some not: none of them is known to
+        // have a coverage. Keeping the earlier one here skipped the key when the coverage
+        // went back to it before the walk ended (a quick turn back over a cell's edge), and
+        // the clones already changed kept the wrong one (#10554).
+        *applied = done.then_some(coverage);
     }
     if changed > 0 {
         // In-place `get_mut` edits trigger re-prepare/re-bind on the renderer; bump
@@ -2237,6 +2242,7 @@ mod tests {
             extension.refract => !e.refract,
             extension.decal => !e.decal,
             extension.hard_edges => !e.hard_edges,
+            extension.clear_black => !e.clear_black,
             extension.shade_light => !e.shade_light,
             extension.depth_write => !e.depth_write,
             extension.first_person => !e.first_person,

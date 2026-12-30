@@ -120,6 +120,9 @@ pub struct ActorWorld {
     /// `appearance.rs`): a creature drawn from then on is drawn from them (actors.md
     /// §10.7, #9134).
     pub creature_models: Mutex<fnv_actor::CreatureModelChanges>,
+    /// ITR `SetEyeMesh` / `ClearEyeMesh` overrides by `EYES` form, synced from
+    /// `Game::other.itr.eye_meshes` by `appearance.rs` [design].
+    pub eye_meshes: Mutex<fnv_actor::resolve::EyeMeshes>,
     /// `fnv_game::Game::creature_model_stamp` when [`Self::creature_models`] was last
     /// taken from the game; 0 (the stamp of no changes) for the empty list it starts with.
     pub creature_models_stamp: std::sync::atomic::AtomicU64,
@@ -181,6 +184,7 @@ impl ActorWorld {
             drawn_picks: Mutex::new(HashMap::new()),
             picks_epoch: std::sync::atomic::AtomicU64::new(0),
             creature_models: Mutex::new(HashMap::new()),
+            eye_meshes: Mutex::new(HashMap::new()),
             creature_models_stamp: Default::default(),
         }
     }
@@ -271,15 +275,16 @@ impl ActorWorld {
         let resolver = Resolver { actors: &self.actors, forms: &self.forms };
         let (seed, level) = (self.seed(reference), self.level(reference));
         let pinned = self.pinned_for(seed);
+        let eye_meshes = self.eye_meshes.lock().ok().map(|m| m.clone());
         let (mut app, recorded) = resolver
-            .resolve_with_biped_models_pinned(FormId(base), seed, wearing, look, (change, level), biped_models, pinned.as_ref())
+            .resolve_with_biped_models_pinned_eyes(FormId(base), seed, wearing, look, (change, level), biped_models, pinned.as_ref(), eye_meshes.as_ref())
             .map_err(|e| e.to_string())?;
         // BaseCopyFaceGenFrom: the source NPC's look (race, sex, face, skin, hair, eyes,
         // head parts) wearing this actor's own clothes, as this actor [documented:
         // CopyFaceGenFrom; hypothesis: height and outfit stay the actor's own].
         let source = self.face_bases.lock().ok().and_then(|m| m.get(&base).copied());
         if let (Some(src), None) = (source, look) {
-            match resolver.resolve_with_biped_models_pinned(FormId(src), seed, Some(wearing.unwrap_or(&app.worn)), None, (change, level), biped_models, pinned.as_ref()) {
+            match resolver.resolve_with_biped_models_pinned_eyes(FormId(src), seed, Some(wearing.unwrap_or(&app.worn)), None, (change, level), biped_models, pinned.as_ref(), eye_meshes.as_ref()) {
                 Ok((mut copy, _)) => {
                     copy.npc = app.npc;
                     copy.edid = app.edid.take();
@@ -607,6 +612,16 @@ pub fn skin_textures<'a>(part: &nvf_assets::actor::PreparedPart, given: Option<&
     (worn_skin, lookup)
 }
 
+/// The solid cores of a part's blended shapes ([`ActorCtx::worn_cores`]); none with the debug
+/// aid of the placed shapes' cores off (`NVF_PLAY_DEBUG_SOLID_CORES=off`, solid_cores.rs).
+fn worn_cores(ctx: &mut ActorCtx, part: &nvf_assets::actor::PreparedPart, materials: &mut [Handle<nvf_assets::NifMaterial>]) -> Vec<Option<Handle<nvf_assets::NifMaterial>>> {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(crate::solid_cores::aid_off) {
+        return Vec::new();
+    }
+    ctx.worn_cores(part, materials)
+}
+
 /// The parts of a resolved actor ready to assemble, each with its index in `a.parts`:
 /// models loaded, textures, FaceGen, body skin and hair colour applied, the hair's hat
 /// variant chosen. Parts whose model cannot be loaded are left out (counted in `stats`).
@@ -759,6 +774,11 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                     materials[i] = ctx.models.materials.add(m);
                 }
             }
+        } else if !is_internal_head_part(&p.role) && world.actors.armors.get(&p.form).is_none_or(|ar| ar.slots & fnv_actor::resolve::slot::PIPBOY == 0) {
+            // Clothes, hats and glasses that blend are drawn over a solid core too. Not the
+            // Pip-Boy, whose screen layers have an order of their own (player_body.rs), nor the
+            // teeth, which blend on every actor and hide behind the lips.
+            layers = worn_cores(ctx, &part, &mut materials);
         }
         // The hair model holds a `NoHat` and a `Hat` shape (actors.md §2.4).
         let mut hidden_shapes = if p.role == "hair" { vec![if a.hat { "NoHat" } else { "Hat" }.to_string()] } else { Vec::new() };
@@ -987,9 +1007,10 @@ pub fn spawn_creature_body(
             playing.push((p.model.clone(), part));
             continue;
         }
-        let materials = part.shapes.iter().map(|s| s.material.clone()).collect();
+        let mut materials: Vec<_> = part.shapes.iter().map(|s| s.material.clone()).collect();
+        let layers = worn_cores(ctx, &part, &mut materials);
         let meshes = vec![None; part.shapes.len()];
-        uses.push(PartUse { shaped: Vec::new(), meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
+        uses.push(PartUse { shaped: Vec::new(), meshes, part, materials, layers, hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
     }
     // A creature with no body-part models (an empty NIFZ) whose skeleton file holds its
     // skinned body is drawn from that file (#9511: Vault 87's FEVSubject, CREA
@@ -1004,9 +1025,10 @@ pub fn spawn_creature_body(
             if first_creature_report(base, &c.skeleton) {
                 info!("creature parts: {} ({base:08X}): no body-part models; {} shape(s) drawn from its skeleton {}", c.edid.as_deref().unwrap_or(""), part.shapes.len(), c.skeleton);
             }
-            let materials = part.shapes.iter().map(|s| s.material.clone()).collect();
+            let mut materials: Vec<_> = part.shapes.iter().map(|s| s.material.clone()).collect();
+            let layers = worn_cores(ctx, &part, &mut materials);
             let meshes = vec![None; part.shapes.len()];
-            uses.push(PartUse { shaped: Vec::new(), meshes, part, materials, layers: Vec::new(), hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
+            uses.push(PartUse { shaped: Vec::new(), meshes, part, materials, layers, hidden_shapes: Vec::new(), hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: true, no_shadow: false });
         }
     }
     // The creature's base scale (BNAM) on top of the reference's [hypothesis, §10.1].
@@ -1227,10 +1249,11 @@ pub(crate) fn arm_weapon(
     let bones = part.upb.clone();
     let held: Vec<&nvf_assets::anim_play::Clip> = [fnv_actor::weapon::EquipClip::Aim, fnv_actor::weapon::EquipClip::Equip].iter().filter_map(|c| stance.clips.get(c)).map(|c| &*c.clip).collect();
     let shapes = crate::weapons::spawn_model(commands, spawned, skel, stance.weapon_node, &part, &bones, &stance.holstered_off, &held);
+    // `try_`: with the body gone the shapes went with it (`weapons::attach`, #10440).
     for &e in &shapes.all {
-        commands.entity(e).insert(RefVisual(reference));
+        commands.entity(e).try_insert(RefVisual(reference));
         if let Some(weapon) = weapon {
-            commands.entity(e).insert(crate::weapons::HeldWeapon { reference, weapon });
+            commands.entity(e).try_insert(crate::weapons::HeldWeapon { reference, weapon });
         }
     }
     // Where its shots leave (`npc_combat`): the part's `ProjectileNode`.

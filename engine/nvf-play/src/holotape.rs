@@ -91,7 +91,7 @@ impl Holotape {
 }
 
 fn is_codemod_note(form: u32) -> bool {
-    (fnv_codemod::phase2c1::CODEMOD_NOTE_FORM_BASE..fnv_codemod::phase2c1::CODEMOD_NOTE_FORM_END).contains(&form)
+    (crate::codemod_hooks::consts::CODEMOD_NOTE_FORM_BASE..crate::codemod_hooks::consts::CODEMOD_NOTE_FORM_END).contains(&form)
 }
 
 fn wav_duration_secs(bytes: &[u8]) -> Option<f64> {
@@ -133,15 +133,14 @@ fn play(
     mut sounds: Option<ResMut<Assets<AudioSource>>>,
     sinks: Query<&AudioSink, (With<HolotapeSound>, Without<Retiring>)>,
     mut effects: MessageWriter<PlaySound>,
-    p2c1: Option<Res<crate::codemod_p2c1::Phase2c1Bridge>>,
-    p2a: Option<Res<crate::codemod_p2a::Phase2aBridge>>,
+    world_hooks: Option<Res<crate::codemod_hooks::CodemodWorldHooks>>,
 ) {
     let st = &mut *tape_state;
     // If a codemod note was retired or unloaded while playing, stop its sound immediately.
     if st.codemod_playing {
         let still_live = st
             .playing
-            .is_some_and(|n| p2c1.as_deref().and_then(|b| b.note_by_form(n.0)).is_some());
+            .is_some_and(|n| world_hooks.as_deref().and_then(|b| b.0.note_by_form(n.0)).is_some());
         if !still_live {
             info!("holotape: stopping retired codemod audio note");
             st.stop(&mut commands);
@@ -187,22 +186,22 @@ fn play(
             continue;
         }
         if is_codemod_note(note.0) {
-            let Some(cm_note) = p2c1.as_deref().and_then(|b| b.note_by_form(note.0)) else {
+            let Some(cm_note) = world_hooks.as_deref().and_then(|b| b.0.note_by_form(note.0)) else {
                 info!("holotape: codemod note {} is no longer registered", FormId(note.0));
                 continue;
             };
-            let Some(audio_path) = cm_note.spec.audio_asset.as_deref() else {
-                info!("holotape: codemod note {} has no audio asset", cm_note.spec.title);
+            let Some(audio_path) = cm_note.audio_asset.as_deref() else {
+                info!("holotape: codemod note {} has no audio asset", cm_note.title);
                 continue;
             };
-            let raw = match p2a
+            let raw = match world_hooks
                 .as_deref()
-                .ok_or_else(|| "Phase2aBridge unavailable".to_string())
-                .and_then(|b| b.read_mod_asset(&cm_note.owner.mod_id, audio_path, &[".wav", ".ogg"], 16 * 1024 * 1024))
+                .ok_or_else(|| "CodemodWorldHooks unavailable".to_string())
+                .and_then(|b| b.0.read_mod_asset(&cm_note.owner_mod_id, audio_path, &[".wav", ".ogg"], 16 * 1024 * 1024))
             {
                 Ok(b) => b,
                 Err(e) => {
-                    warn!("holotape: failed to load codemod audio {} for {}: {e}", audio_path, cm_note.spec.title);
+                    warn!("holotape: failed to load codemod audio {} for {}: {e}", audio_path, cm_note.title);
                     continue;
                 }
             };
@@ -226,7 +225,7 @@ fn play(
             st.elapsed = 0.0;
             st.ends_at = now + seconds;
             st.started += 1;
-            info!("holotape: codemod note {} plays {} ({seconds:.2} s)", cm_note.spec.title, audio_path);
+            info!("holotape: codemod note {} plays {} ({seconds:.2} s)", cm_note.title, audio_path);
             continue;
         }
         match g.note_tape(*note) {

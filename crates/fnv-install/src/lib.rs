@@ -289,6 +289,49 @@ impl EngineHome {
     pub fn mods(&self) -> PathBuf {
         self.root.join("mods")
     }
+    /// NVForever's overwrite folder: layered above all enabled mods and used as the
+    /// write root for runtime mod-generated files (created lazily on first write;
+    /// maintainer decision on #7235, 2026-12-29).
+    pub fn overwrite(&self) -> PathBuf {
+        self.root.join("overwrite")
+    }
+    /// Resolves `<home>/profiles/<name>` after validating that `name` is a single plain
+    /// folder segment (no path separators, drive prefixes, `.`, or `..`) and that an
+    /// existing target stays inside `<home>/profiles` after symlink resolution.
+    pub fn launcher_profile_dir(&self, name: &str) -> Result<PathBuf, InstallError> {
+        if name.is_empty()
+            || name.trim() != name
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\\', ':', '\0'])
+        {
+            return Err(InstallError::Config(format!("invalid profile name: {name:?}")));
+        }
+        let mut comps = Path::new(name).components();
+        if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) {
+            return Err(InstallError::Config(format!("invalid profile name: {name:?}")));
+        }
+        let profiles = self.root.join("profiles");
+        if std::fs::symlink_metadata(&profiles).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(InstallError::Config(format!(
+                "profiles folder {} must not be a symlink",
+                profiles.display()
+            )));
+        }
+        let dir = profiles.join(name);
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            let base = std::fs::canonicalize(&profiles).map_err(|e| InstallError::Io(profiles.clone(), e))?;
+            let resolved = std::fs::canonicalize(&dir).map_err(|e| InstallError::Io(dir.clone(), e))?;
+            if !is_within(&resolved, &base) || resolved == base {
+                return Err(InstallError::Config(format!(
+                    "profile folder {} leaves {}",
+                    dir.display(),
+                    profiles.display()
+                )));
+            }
+        }
+        Ok(dir)
+    }
 
     pub fn subdirs(&self) -> [PathBuf; 4] {
         [self.saves(), self.logs(), self.cache(), self.mods()]
@@ -384,8 +427,42 @@ pub fn first_unused(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         .expect("a free number")
 }
 
+/// The files a program runs as, for the separation checks: always `exe` itself, and the
+/// AppImage file too when `exe` lies inside the AppImage's tree (the runtime sets `APPDIR` to
+/// that tree and `APPIMAGE` to the file, docs/design/linux-appimage.md). A check is only ever
+/// added, never dropped: a stray `APPDIR` or `APPIMAGE` (inherited from another AppImage, or
+/// set by hand) cannot hide the program itself. `APPIMAGE` counts only when it is absolute and
+/// a regular file, and `APPDIR` is compared in its resolved form, since the runtime builds it
+/// from `TMPDIR` as given while `current_exe()` is resolved [documented: type2-runtime
+/// runtime.c @20251108]. So an AppImage kept inside the game folder is refused as an
+/// unpacked release there is (#6630).
+pub fn running_files(exe: &Path, appdir: Option<&Path>, appimage: Option<&Path>) -> Vec<PathBuf> {
+    let mut files = vec![exe.to_path_buf()];
+    if let (Some(dir), Some(file)) = (appdir, appimage) {
+        let inside = !dir.as_os_str().is_empty() && std::fs::canonicalize(dir).is_ok_and(|d| exe.starts_with(&d));
+        if inside && file.is_absolute() && file.is_file() {
+            files.push(file.to_path_buf());
+            if let Ok(resolved) = std::fs::canonicalize(file) {
+                if resolved != file {
+                    files.push(resolved);
+                }
+            }
+        }
+    }
+    files
+}
+
+/// [`running_files`] for this process: its own program, and the AppImage file it was started
+/// from (the runtime's `APPDIR` and `APPIMAGE`). Empty when the program's path is unknown.
+pub fn running_exes() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+    let (dir, file) = (std::env::var_os("APPDIR").map(PathBuf::from), std::env::var_os("APPIMAGE").map(PathBuf::from));
+    running_files(&exe, dir.as_deref(), file.as_deref())
+}
+
 /// All the ways the two installs could interact. Empty = cleanly separated.
-pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path>) -> Vec<Violation> {
+/// `exes` are the files NVForever runs as ([`running_exes`]): none of them may lie in the game.
+pub fn check_separation(home: &EngineHome, game: &GameInstall, exes: &[PathBuf]) -> Vec<Violation> {
     let mut v = Vec::new();
     if is_within(&home.root, &game.root) {
         v.push(Violation(format!(
@@ -401,7 +478,7 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path
             home.root.display()
         )));
     }
-    if let Some(e) = exe {
+    for e in exes {
         if is_within(e, &game.root) {
             v.push(Violation(format!(
                 "the NVForever executable {} is inside the game install; install it in its own folder",
@@ -786,6 +863,34 @@ pub fn is_within(inner: &Path, outer: &Path) -> bool {
     i == o || i.starts_with(&(o + "/"))
 }
 
+/// Reads `<profile_dir>/archives.txt` in order, skipping blank and comment (`#` / `;`)
+/// lines and deduplicating case-insensitively (first occurrence wins). Returns `None` when
+/// the file is missing, unreadable, or holds no entries.
+pub fn read_launcher_profile_archives(profile_dir: &Path) -> Option<(Vec<String>, PathBuf)> {
+    let path = profile_dir.join("archives.txt");
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        let base = std::fs::canonicalize(profile_dir).ok()?;
+        let resolved = std::fs::canonicalize(&path).ok()?;
+        if !is_within(&resolved, &base) {
+            return None;
+        }
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    (!out.is_empty()).then_some((out, path))
+}
+
 #[cfg(test)]
 mod tests {
     /// The smoke runner starts every game launch without a home of its own from the INI a
@@ -836,6 +941,64 @@ mod tests {
         std::fs::write(dir.join("done"), b"").unwrap();
     }
 
+    /// The AppImage file is checked beside the program, never in its place (#6630).
+    #[test]
+    fn running_files_add_the_appimage_inside_its_tree() {
+        let t = tmp("running");
+        let dir = t.join(".mount_NVForeABC");
+        let exe = dir.join("usr/lib/nvforever/nvforever");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        let file = t.join("NVForever-x86_64.AppImage");
+        std::fs::write(&file, b"").unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let exe = std::fs::canonicalize(&exe).unwrap();
+        let file = std::fs::canonicalize(&file).unwrap();
+        assert_eq!(running_files(&exe, Some(&dir), Some(&file)), vec![exe.clone(), file.clone()]);
+        // Not under the tree (a tarball started from an AppImage's child), no APPDIR, an empty
+        // one, APPDIR elsewhere, APPIMAGE empty, relative or missing: the program only.
+        let other = Path::new("/opt/nvf/nvforever");
+        assert_eq!(running_files(other, Some(&dir), Some(&file)), vec![other.to_path_buf()]);
+        assert_eq!(running_files(&exe, None, Some(&file)), vec![exe.clone()]);
+        assert_eq!(running_files(&exe, Some(Path::new("")), Some(&file)), vec![exe.clone()]);
+        assert_eq!(running_files(&exe, Some(&t.join("elsewhere")), Some(&file)), vec![exe.clone()]);
+        assert_eq!(running_files(&exe, Some(&dir), Some(Path::new(""))), vec![exe.clone()]);
+        assert_eq!(running_files(&exe, Some(&dir), Some(Path::new("NVForever-x86_64.AppImage"))), vec![exe.clone()]);
+        assert_eq!(running_files(&exe, Some(&dir), Some(&t.join("gone.AppImage"))), vec![exe.clone()]);
+        // APPDIR="/" puts every program inside, yet the program itself is still checked.
+        assert!(running_files(&exe, Some(Path::new("/")), Some(&file)).contains(&exe));
+        #[cfg(unix)]
+        {
+            // APPDIR through a symlinked base (the runtime keeps TMPDIR as given), the program
+            // resolved: still inside.
+            let link = t.join("link");
+            std::os::unix::fs::symlink(&t, &link).unwrap();
+            assert_eq!(running_files(&exe, Some(&link.join(".mount_NVForeABC")), Some(&file)), vec![exe.clone(), file.clone()]);
+            // Symlink outside game folder -> AppImage inside game folder (and vice versa):
+            // both the raw path and its resolved target are returned for separation checks.
+            let game_dir = t.join("game");
+            let outside_dir = t.join("outside");
+            std::fs::create_dir_all(&game_dir).unwrap();
+            std::fs::create_dir_all(&outside_dir).unwrap();
+            let inside_img = game_dir.join("NVForever-x86_64.AppImage");
+            let outside_link = outside_dir.join("NVForever-x86_64.AppImage");
+            std::fs::write(&inside_img, b"").unwrap();
+            std::os::unix::fs::symlink(&inside_img, &outside_link).unwrap();
+            assert_eq!(
+                running_files(&exe, Some(&dir), Some(&outside_link)),
+                vec![exe.clone(), outside_link.clone(), std::fs::canonicalize(&inside_img).unwrap()]
+            );
+            let outside_img = outside_dir.join("real.AppImage");
+            let inside_link = game_dir.join("link.AppImage");
+            std::fs::write(&outside_img, b"").unwrap();
+            std::os::unix::fs::symlink(&outside_img, &inside_link).unwrap();
+            assert_eq!(
+                running_files(&exe, Some(&dir), Some(&inside_link)),
+                vec![exe.clone(), inside_link.clone(), std::fs::canonicalize(&outside_img).unwrap()]
+            );
+        }
+        std::fs::remove_dir_all(&t).ok();
+    }
+
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("nvf-install-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -866,8 +1029,8 @@ mod tests {
         assert!(matches!(guard_write(&lo.join("plugins.txt"), None), Err(InstallError::WriteDenied { .. })));
         let root = tmp("loadorder");
         let g = fake_game(&root.join("game"));
-        assert_eq!(check_separation(&EngineHome::new(lo.clone()), &g, None).len(), 1);
-        assert_eq!(check_separation(&EngineHome::new(lo.join("NVForever")), &g, None).len(), 1);
+        assert_eq!(check_separation(&EngineHome::new(lo.clone()), &g, &[]).len(), 1);
+        assert_eq!(check_separation(&EngineHome::new(lo.join("NVForever")), &g, &[]).len(), 1);
         // NVForever's own folder beside it is fine.
         let own = lo.parent().unwrap().join("NVForever-guard-test");
         assert!(guard_write(&own.join("plugins.txt"), None).is_ok());
@@ -951,12 +1114,16 @@ mod tests {
         let t = tmp("sep");
         let g = fake_game(&t.join("FNV"));
         let ok = EngineHome::new(t.join("NVForever"));
-        assert!(check_separation(&ok, &g, Some(&t.join("NVForever-bin/nvforever.exe"))).is_empty());
+        assert!(check_separation(&ok, &g, &[t.join("NVForever-bin/nvforever.exe")]).is_empty());
         let inside = EngineHome::new(t.join("FNV").join("NVForever"));
-        assert_eq!(check_separation(&inside, &g, None).len(), 1);
+        assert_eq!(check_separation(&inside, &g, &[]).len(), 1);
         let around = EngineHome::new(t.clone());
-        assert_eq!(check_separation(&around, &g, None).len(), 1);
-        assert_eq!(check_separation(&ok, &g, Some(&t.join("FNV/nvforever.exe"))).len(), 1);
+        assert_eq!(check_separation(&around, &g, &[]).len(), 1);
+        assert_eq!(check_separation(&ok, &g, &[t.join("FNV/nvforever.exe")]).len(), 1);
+        // The program outside, the AppImage file it came from inside: one violation, and the
+        // home's own checks are not listed twice (#6630).
+        assert_eq!(check_separation(&ok, &g, &[t.join("NVForever-bin/nvforever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 1);
+        assert_eq!(check_separation(&inside, &g, &[t.join("NVForever-bin/nvforever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 2);
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -1179,6 +1346,77 @@ c=2
         assert!(g.addon_masters().is_empty());
         std::fs::write(g.data.join("honesthearts.esm"), b"TES4").unwrap();
         assert_eq!(g.addon_masters(), ["HonestHearts.esm"]);
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn overwrite_path_sits_under_home_without_eager_create() {
+        let t = tmp("overwrite-path");
+        let home = EngineHome::new(t.clone());
+        assert_eq!(home.overwrite(), t.join("overwrite"));
+        home.create().unwrap();
+        assert!(!home.overwrite().exists(), "subdirs() should stay lazy for overwrite/");
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn launcher_profile_dir_rejects_traversal_and_symlink_escapes() {
+        let t = tmp("profile-dir");
+        let home = EngineHome::new(t.join("home"));
+        let profiles = home.root.join("profiles");
+        std::fs::create_dir_all(profiles.join("Default")).unwrap();
+        assert_eq!(home.launcher_profile_dir("Default").unwrap(), profiles.join("Default"));
+        assert_eq!(home.launcher_profile_dir("NotCreatedYet").unwrap(), profiles.join("NotCreatedYet"));
+
+        for bad in ["", " ", " Default", "Default ", ".", "..", "a/b", "a\\b", "C:foo", "a\0b"] {
+            assert!(home.launcher_profile_dir(bad).is_err(), "expected err for {bad:?}");
+        }
+
+        #[cfg(unix)]
+        {
+            let outside = t.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            let escape = profiles.join("Escape");
+            std::os::unix::fs::symlink(&outside, &escape).unwrap();
+            assert!(home.launcher_profile_dir("Escape").is_err());
+
+            let linked_home = EngineHome::new(t.join("linked-home"));
+            std::fs::create_dir_all(&linked_home.root).unwrap();
+            std::os::unix::fs::symlink(&outside, linked_home.root.join("profiles")).unwrap();
+            assert!(linked_home.launcher_profile_dir("Default").is_err());
+        }
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn read_launcher_profile_archives_preserves_order_and_dedups_ci() {
+        let t = tmp("profile-archives");
+        std::fs::create_dir_all(&t).unwrap();
+        assert!(read_launcher_profile_archives(&t).is_none());
+
+        let file = t.join("archives.txt");
+        std::fs::write(&file, "  # comment\n; semicolon\n\n   \n").unwrap();
+        assert!(read_launcher_profile_archives(&t).is_none());
+
+        std::fs::write(
+            &file,
+            "\u{feff}Fallout - Textures.bsa\r\n# header\n; another\nModB.bsa\nmodb.BSA\nModA.bsa\n\n",
+        )
+        .unwrap();
+        let (list, from) = read_launcher_profile_archives(&t).expect("non-empty list");
+        assert_eq!(from, file);
+        assert_eq!(list, ["Fallout - Textures.bsa", "ModB.bsa", "ModA.bsa"]);
+
+        #[cfg(unix)]
+        {
+            let outside_dir = tmp("profile-archives-outside");
+            let outside_file = outside_dir.join("archives.txt");
+            std::fs::write(&outside_file, "Outside.bsa\n").unwrap();
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&outside_file, &file).unwrap();
+            assert!(read_launcher_profile_archives(&t).is_none());
+            std::fs::remove_dir_all(&outside_dir).ok();
+        }
         std::fs::remove_dir_all(&t).ok();
     }
 }

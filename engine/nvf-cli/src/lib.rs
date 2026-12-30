@@ -47,7 +47,8 @@ pub struct Args {
     /// plugins load, with MO2 closed (issue #1526).
     #[arg(long, value_name = "INSTANCE")]
     pub mo2: Option<PathBuf>,
-    /// The profile in that instance (default: the instance's selected_profile).
+    /// With `--mo2`, the profile in that instance (default: the instance's selected_profile).
+    /// Without `--mo2`, the launcher profile under `<home>/profiles/<name>` (maintainer decision on #7235).
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,
     /// An enabled mod folder, lowest priority first. Repeat for each folder. The launcher

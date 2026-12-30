@@ -567,6 +567,15 @@ impl PipelineCache {
         self.nvf_manifest.as_ref()
     }
 
+    /// NVForever compile order: have the compile pool take these pipelines before all others
+    /// waiting for it, those already waiting too, until this is called again (with none: the
+    /// order asked). One already compiling is not stopped. It changes nothing where there is no
+    /// compile pool (macOS, `NVF_PIPELINE_THREADS=0`).
+    pub fn nvf_compile_first(&self, ids: &[CachedRenderPipelineId]) {
+        let ids: Vec<CachedPipelineId> = ids.iter().map(CachedRenderPipelineId::id).collect();
+        nvf_compile_queue().set_first(&ids);
+    }
+
     /// NVForever persistent pipeline cache: create the pipelines asked for from now on with
     /// this driver pipeline cache (the device needs `Features::PIPELINE_CACHE`).
     pub fn set_wgpu_pipeline_cache(&mut self, cache: Option<wgpu::PipelineCache>) {
@@ -858,6 +867,7 @@ impl PipelineCache {
         let mut spans = nvf_timing::Spans::new();
         let manifest = self.nvf_manifest.clone();
         create_pipeline_task(
+            id,
             async move {
                 spans.start();
                 let mut cache = shader_cache.lock().unwrap();
@@ -1002,6 +1012,7 @@ impl PipelineCache {
         let mut spans = nvf_timing::Spans::new();
         let manifest = self.nvf_manifest.clone();
         create_pipeline_task(
+            id,
             async move {
                 spans.start();
                 let mut cache = shader_cache.lock().unwrap();
@@ -1086,6 +1097,7 @@ impl PipelineCache {
 
         let mut spans = nvf_timing::Spans::new();
         create_pipeline_task(
+            id,
             async move {
                 spans.start();
                 let mut cache = shader_cache.lock().unwrap();
@@ -1744,6 +1756,7 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     feature = "multi_threaded"
 ))]
 fn create_pipeline_task(
+    id: CachedPipelineId,
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     sync: bool,
 ) -> CachedPipelineState {
@@ -1760,7 +1773,14 @@ fn create_pipeline_task(
     };
     if !sync {
         if let Some(pool) = nvf_compile_pool() {
-            return CachedPipelineState::Creating(pool.spawn(task));
+            // NVForever compile order: the task waits in our own queue, and one turn on the
+            // pool is asked for with it; the turn runs whichever task is first by then.
+            let (runnable, task) = async_task::spawn(task, move |runnable| {
+                nvf_compile_queue().push(id, runnable);
+                pool.spawn(async { nvf_compile_queue().run_next() }).detach();
+            });
+            runnable.schedule();
+            return CachedPipelineState::Creating(task);
         }
         return CachedPipelineState::Creating(bevy_tasks::AsyncComputeTaskPool::get().spawn(task));
     }
@@ -1769,6 +1789,64 @@ fn create_pipeline_task(
         Ok(pipeline) => CachedPipelineState::Ok(pipeline),
         Err(err) => CachedPipelineState::Err(err),
     }
+}
+
+/// NVForever compile order: the pipelines waiting for a thread of the compile pool, in the
+/// order asked, those of `first` before the rest ([`PipelineCache::nvf_compile_first`]).
+pub struct NvfCompileQueue<T>(Mutex<NvfWaiting<T>>);
+
+struct NvfWaiting<T> {
+    tasks: std::collections::VecDeque<(CachedPipelineId, T)>,
+    first: Vec<CachedPipelineId>,
+}
+
+#[allow(dead_code, reason = "only the compile pool queues tasks; macOS and wasm have none")]
+impl<T> NvfCompileQueue<T> {
+    /// An empty queue.
+    pub const fn new() -> Self {
+        Self(Mutex::new(NvfWaiting { tasks: std::collections::VecDeque::new(), first: Vec::new() }))
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, NvfWaiting<T>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put a pipeline's task at the end.
+    pub fn push(&self, id: CachedPipelineId, task: T) {
+        self.waiting().tasks.push_back((id, task));
+    }
+
+    /// Take these before the others from now on.
+    pub fn set_first(&self, ids: &[CachedPipelineId]) {
+        let mut waiting = self.waiting();
+        if waiting.first != ids {
+            waiting.first = ids.to_vec();
+        }
+    }
+
+    /// The task whose turn it is.
+    pub fn next(&self) -> Option<T> {
+        let mut waiting = self.waiting();
+        let NvfWaiting { tasks, first } = &mut *waiting;
+        let at = if first.is_empty() { 0 } else { tasks.iter().position(|(id, _)| first.contains(id)).unwrap_or(0) };
+        tasks.remove(at).map(|(_, task)| task)
+    }
+}
+
+#[allow(dead_code, reason = "as above")]
+impl NvfCompileQueue<async_task::Runnable> {
+    fn run_next(&self) {
+        // Taken before it runs: the lock is not held while the driver compiles.
+        let next = self.next();
+        if let Some(runnable) = next {
+            runnable.run();
+        }
+    }
+}
+
+fn nvf_compile_queue() -> &'static NvfCompileQueue<async_task::Runnable> {
+    static QUEUE: NvfCompileQueue<async_task::Runnable> = NvfCompileQueue::new();
+    &QUEUE
 }
 
 /// NVForever compile pool: pipelines compile on a pool of their own, not on Bevy's async
@@ -1909,6 +1987,7 @@ fn nvf_list_pool() -> Option<&'static bevy_tasks::TaskPool> {
     not(feature = "multi_threaded")
 ))]
 fn create_pipeline_task(
+    _id: CachedPipelineId,
     task: impl Future<Output = Result<Pipeline, ShaderCacheError>> + Send + 'static,
     _sync: bool,
 ) -> CachedPipelineState {
@@ -1949,6 +2028,25 @@ mod task_output_tests {
         for (cores, expected) in [(2, 2), (4, 2), (8, 2), (12, 3), (20, 5), (32, 8), (64, 8)] {
             assert_eq!(super::nvf_list_threads(cores), expected);
         }
+    }
+
+    // NVForever compile order (which goes first: nvforever `pipeline_gate.rs`, whose tests CI runs).
+    #[test]
+    fn every_task_runs_once_and_a_dropped_one_is_let_go() {
+        let queue: &'static super::NvfCompileQueue<async_task::Runnable> = Box::leak(Box::new(super::NvfCompileQueue::new()));
+        let spawn = |id: usize| {
+            let (runnable, task) = async_task::spawn(async move { id }, move |r| queue.push(id, r));
+            runnable.schedule();
+            task
+        };
+        let (a, b, c) = (spawn(0), spawn(1), spawn(2));
+        drop(b);
+        queue.set_first(&[2]);
+        for _ in 0..3 {
+            queue.run_next();
+        }
+        assert!(queue.next().is_none());
+        assert_eq!((bevy_tasks::block_on(a), bevy_tasks::block_on(c)), (0, 2));
     }
 
     // NVForever compile pool.

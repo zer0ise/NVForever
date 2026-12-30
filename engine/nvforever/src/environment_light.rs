@@ -100,7 +100,8 @@
 //!   at each change of a view's pair (info for the world camera, debug for the others, a lens
 //!   being made at every raise); `environment light summary: ...` at exit.
 
-use bevy::light::EnvironmentMapLight;
+use bevy::camera::visibility::VisibilityClass;
+use bevy::light::{EnvironmentMapLight, LightProbe};
 use bevy::prelude::*;
 use nvf_assets::reflection_cube::{GateState, ReflectionCube};
 use std::collections::HashMap;
@@ -587,6 +588,10 @@ pub(crate) fn write_lights(
         match (want.and_then(|pair| avail.compose(pair)), light) {
             (None, Some(_)) => {
                 commands.entity(entity).remove::<EnvironmentMapLight>();
+                if probe {
+                    // With the class `LightProbe` brought, which its next add would list twice.
+                    commands.entity(entity).remove::<(LightProbe, VisibilityClass)>();
+                }
             }
             (None, None) => {}
             (Some((diffuse_map, specular_map)), None) => {
@@ -597,6 +602,10 @@ pub(crate) fn write_lights(
                     rotation: Quat::IDENTITY,
                     affects_lightmapped_mesh_diffuse: true,
                 });
+                // A room's probe takes part in the clustering only with its light (#10434).
+                if probe {
+                    commands.entity(entity).insert(LightProbe::default());
+                }
             }
             // Read through the shared deref; assigned (which marks the light changed) only
             // where a field differs.

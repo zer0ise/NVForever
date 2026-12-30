@@ -329,9 +329,11 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let entries = items.into_iter().enumerate().map(|(i, v)| (XKey::Num(i as f64), v)).collect();
             XVal::Array(g.ext.new_array(ArrayKind::List, entries))
         }
-        // [documented: GetGridsToLoad] uGridsToLoad: 5 [hypothesis: the game's default,
-        // NVForever has no such setting].
-        "getgridstoload" => XVal::Num(5.0),
+        // [observed: w2-get-grids-to-load.md] Session writes are visible immediately.
+        "getgridstoload" => {
+            let grids = g.ini.values(&g.data.ini_texts).get("ugridstoload:general").and_then(|v| v.parse::<u32>().ok());
+            XVal::Num(f64::from(grids.unwrap_or(5)))
+        }
         // [documented: GetInGrid; GetInGridInCell] the target within `depth` grid squares
         // of the centre cell (the player's) [hypothesis: depth defaults to the loaded
         // grid's half, 2].

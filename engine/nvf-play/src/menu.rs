@@ -83,7 +83,7 @@ use crate::ui_pointer::PointerState;
 use bevy::ui::{RelativeCursorPosition,UiGlobalTransform};
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use fnv_sim::FormId;
-pub(crate) use model::Mode;
+pub use model::Mode;
 use model::{Command, MenuModel, Side};
 use nvf_assets::GameData;
 
@@ -205,9 +205,14 @@ pub struct WheelHoldSet;
 pub struct QuantitySelectShortKeys(pub bool);
 
 /// Keep the active menu's `qtt_select_short_keys` flag aligned with the live Gameplay
-/// setting (so toggling it from the pause menu takes effect immediately).
-pub(crate) fn sync_quantity_select_short_keys(setting: Option<Res<QuantitySelectShortKeys>>, mut active: ResMut<ActiveMenu>) {
-    let want = setting.as_deref().is_some_and(|s| s.0);
+/// setting and any `SetOptionalPatch "bQttSelectShortKeys"` script override.
+pub(crate) fn sync_quantity_select_short_keys(
+    setting: Option<Res<QuantitySelectShortKeys>>,
+    mut script: Option<ResMut<crate::script::ScriptState>>,
+    mut active: ResMut<ActiveMenu>,
+) {
+    let setting_on = setting.as_deref().is_some_and(|s| s.0);
+    let want = crate::script::optional_patch_setting(&mut script, "bQttSelectShortKeys", setting_on);
     if let Some(m) = active.bypass_change_detection().0.as_mut() {
         if m.qtt_select_short_keys != want {
             m.qtt_select_short_keys = want;
@@ -471,7 +476,7 @@ type CombatGate<'w> = (Option<Res<'w, crate::after_combat::AfterCombat>>, Option
 /// container still opens (a script's own `Activate` asks for it). The barter menu also
 /// opens over a conversation, and so does the companion's inventory its line asked for.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_menus(
+pub fn open_menus(
     (mut containers, mut steals): (MessageReader<OpenContainer>, MessageReader<crate::pickpocket::OpenPickpocket>),
     mut inventory: MessageReader<OpenInventory>,
     mut barters: MessageReader<OpenBarter>,
@@ -739,6 +744,7 @@ fn center_released_cursor(
     mut commands: Commands,
     state: Res<State<PlayState>>,
     pad: Option<Res<crate::pad::pointer::PadPointer>>,
+    terminal: crate::terminal::PointerWait,
     mut windows: Query<MenuCursorWindow>,
 ) {
     for (entity, pending, mut window, cursor, primary, scripted) in &mut windows {
@@ -746,7 +752,7 @@ fn center_released_cursor(
         // Last to clear the old Win32 clip before sending a position.
         let size = window.resolution.physical_size();
         let valid = primary && !scripted && *state.get() == PlayState::Menu
-            && window.focused && cursor.visible && cursor.grab_mode == CursorGrabMode::None
+            && window.focused && (cursor.visible || terminal.waits()) && cursor.grab_mode == CursorGrabMode::None
             && !crate::pad::pointer::asleep(pad.as_deref()) && size.min_element() > 0
             && window.physical_cursor_position() == pending.0;
         if valid && pending.is_added() {
@@ -2432,6 +2438,27 @@ mod wheel_hold_tests {
                 app.update();
                 assert_eq!(app.world().get::<Window>(id).unwrap().cursor_position(), Some(moved));
             }
+        }
+    }
+
+    /// Hidden while the view goes up to a terminal's own screen, the pointer is put in the
+    /// middle all the same: there it shows once the view has come.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_pointer_that_waits_for_a_terminals_screen_is_centred_unseen() {
+        use crate::terminal::{Page, Session, TerminalScreen, WorldScreen, WorldScreenState};
+        use fnv_sim::FormId;
+        for (there, moved) in [(false, true), (true, false)] {
+            let (mut app, id) = menu_release_app(1920, 1080, 1.0);
+            let page = Page::LockedOut(Default::default());
+            app.insert_resource(TerminalScreen(Some(Session { reference: FormId(1), base: FormId(2), page })))
+                .insert_resource(WorldScreen { enabled: true, state: WorldScreenState::On, there })
+                .add_systems(Update, |mut c: Single<&mut CursorOptions>| c.visible = false);
+            let before = app.world().get::<Window>(id).unwrap().physical_cursor_position();
+            app.update();
+            app.update();
+            let now = app.world().get::<Window>(id).unwrap().physical_cursor_position();
+            assert_eq!(now, if moved { Some(Vec2::new(960.0, 540.0)) } else { before });
         }
     }
 

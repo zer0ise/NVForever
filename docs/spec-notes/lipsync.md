@@ -650,7 +650,9 @@ files."
 - `fnvtool voice lip-file <files…>`: the same for loose `.lip` files.
 - `fnvtool voice lip-coverage <data> <plugins…> [--lengths]`
   (`fnv.voice.lip_coverage/1`): the counts of §2 and §3; `--lengths` adds the comparison
-  with the sounds (§2.4, check 2).
+  with the sounds (§2.4, check 2). Sounds whose length is refused (zero, or longer than
+  any line; `VoiceBank::seconds`) are counted apart with their paths: two of the 60,702
+  [observed: the same command's `against_sound`, both of length 0; #10601].
 - `fnvtool actor tri <data> --nif-schema <dir> [--path <file>]` (`fnv.actor.tri/1`): the
   `.tri` files against their models (§4); with `--path`, each morph's scale and reach.
 

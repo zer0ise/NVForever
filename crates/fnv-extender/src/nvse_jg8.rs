@@ -141,7 +141,8 @@ impl NvseJg8Own for Game<'_> {
         let path = self.voice.as_ref().and_then(|v| match self.voice_override(base) {
             Some(vt) => v.response_path_in_voice(info, index, vt),
             None => v.response_path(info, index, base),
-        });
+        }
+        .or_else(|| v.response_path_in_voice(info, index, self.record_voice(fnv_game::functions::base_of(self, speaker), base, info)?)));
         let path = path.unwrap_or_default();
         let args = vec![XVal::Str(resp.text.clone()), XVal::Str(path), XVal::Num(f64::from(resp.emotion)), XVal::Num(f64::from(resp.emotion_value)), XVal::Num(f64::from(resp.number))];
         self.jg8_fire(Ev::NpcResponse, &[XVal::Num(f64::from(resp.emotion))], args);
@@ -514,6 +515,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             match space {
                 Some(s) => {
                     g.other.jg8.custom_marker = Some((s, [num(args, 0, 0.0), num(args, 1, 0.0), num(args, 2, 0.0)]));
+                    g.custom_map_marker_ref();
                     XVal::Num(1.0)
                 }
                 None => zero,
@@ -521,6 +523,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
         }
         "clearcustommapmarker" => {
             g.other.jg8.custom_marker = None;
+            g.custom_map_marker_ref();
             XVal::Num(1.0)
         }
         // ---- files [documented: MD5File, SHA1File; observed: upper-case hex (probe set

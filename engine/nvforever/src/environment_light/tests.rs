@@ -684,7 +684,7 @@ fn room_probes_and_own_cubes_hold_their_cube() {
     for (lighting, on) in [(Lighting::Display, true), (Lighting::Display, false), (Lighting::Physical, true)] {
         let mut app = writer_app(lighting, on, false, installed);
         let probe = filled_cube(&mut app);
-        let probe = app.world_mut().spawn((LightProbe::default(), crate::reflection_sky::room_probes::RoomProbe::new(7), probe)).id();
+        let probe = app.world_mut().spawn((crate::reflection_sky::room_probes::RoomProbe::new(7), probe)).id();
         let own = filled_cube(&mut app);
         let own = app.world_mut().spawn((Camera3d::default(), own)).id();
         app.update();
@@ -702,6 +702,37 @@ fn room_probes_and_own_cubes_hold_their_cube() {
             assert!(probe_light.is_none(), "{lighting:?} on={on}");
         }
     }
+}
+
+/// #10434: a room probe is a `LightProbe` exactly while it has its light, so Bevy's clustering
+/// never takes one without it for an irradiance volume (an error a cluster, every frame).
+#[test]
+fn a_room_probe_is_a_light_probe_only_with_its_light() {
+    use bevy::camera::visibility::VisibilityClass;
+    let mut app = writer_app(Lighting::Display, true, false, installed);
+    let cube = filled_cube(&mut app);
+    let probe = app.world_mut().spawn((crate::reflection_sky::room_probes::RoomProbe::new(7), Visibility::default())).id();
+    let state = |app: &App| {
+        let e = app.world().entity(probe);
+        (e.contains::<LightProbe>(), e.contains::<EnvironmentMapLight>())
+    };
+    app.update();
+    assert_eq!(state(&app), (false, false), "no cube yet");
+    app.world_mut().entity_mut(probe).insert(cube);
+    app.update();
+    assert_eq!(state(&app), (false, false), "its fill is not on the GPU");
+    upload(&app, probe);
+    app.update();
+    assert_eq!(state(&app), (true, true), "both together");
+    // A new cube, not on the GPU: both go; then both are back, listed once as visible.
+    let again = filled_cube(&mut app);
+    app.world_mut().entity_mut(probe).insert(again);
+    app.update();
+    assert_eq!(state(&app), (false, false), "both off together");
+    upload(&app, probe);
+    app.update();
+    assert_eq!(state(&app), (true, true));
+    assert_eq!(app.world().get::<VisibilityClass>(probe).map(|c| c.len()), Some(1));
 }
 
 /// A 3D camera the table does not know (a minigame's, a menu's) is left alone, its light too.

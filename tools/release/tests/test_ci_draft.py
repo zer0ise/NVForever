@@ -29,6 +29,32 @@ def changes_script() -> str:
 
 
 class Workflow(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_sdk_host_test_passes_once_across_all_harnesses(self):
+        step = jobs()["core"].split("- name: Rust SDK template component\n", 1)[1].split("\n      - ", 1)[0]
+        # Feed synthetic libtest output through the workflow's actual pipeline and assertions.
+        script = 'set -euo pipefail\nsdk_dir=.\ncomponent=fixture\ncargo() { cat; }\n'
+        script += step.split('test -f "$component"\n', 1)[1]
+        name = "runtime::script_host_tests::compiled_rust_sdk_template_handles_game_events_and_vm_calls"
+        empty = "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out\n"
+        passed = f"test {name} ... ok\n" + empty.replace("0 passed", "1 passed")
+        other = passed.replace(name, "other_test")
+        cases = [
+            (empty + passed + empty, True),
+            (empty, False),
+            (other, False),
+            (passed + empty + passed, False),
+            (passed + other, False),
+            (passed.replace("1 passed", "2 passed"), False),
+            (passed.replace("... ok", "... FAILED"), False),
+            (passed + f"test {name} ... ok\n", False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for log, expected in cases:
+                with self.subTest(log=log):
+                    result = subprocess.run(["bash", "-c", script], cwd=tmp, input=log.encode(), capture_output=True)
+                    self.assertEqual(result.returncode == 0, expected, result.stdout + result.stderr)
+
     def test_marking_a_draft_ready_starts_a_run(self):
         m = re.search(r"(?m)^  pull_request:\n(?:    #.*\n)*    types: \[(.*)\]$", CI)
         self.assertIsNotNone(m, "pull_request has no types list")
@@ -50,6 +76,11 @@ class Workflow(unittest.TestCase):
         self.assertRegex(jobs()["ci"], r"needs: \[.*\bwindows-play-tests\b.*\]")
         self.assertRegex(CI, r"(?m)^  merge_group:$")
 
+    def test_the_appimage_job_waits_on_its_own_decision(self):
+        # That decision is `false` for a draft too (Decision, below).
+        self.assertIn("    if: needs.changes.outputs.appimage == 'true'\n", jobs()["appimage"])
+        self.assertRegex(jobs()["ci"], r"needs: \[.*\bappimage\b.*\]")
+
     def test_the_required_check_and_the_quick_job_always_run(self):
         for name in ("tools", "ci"):
             self.assertNotIn("outputs.build", jobs()[name].split("    steps:\n", 1)[0], name)
@@ -57,7 +88,7 @@ class Workflow(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "needs bash and git")
 class Decision(unittest.TestCase):
-    def run_step(self, changed: str, event: str, draft: str) -> dict[str, str]:
+    def run_step(self, changed: str, event: str, draft: str, before: str = "") -> dict[str, str]:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
 
@@ -77,27 +108,90 @@ class Decision(unittest.TestCase):
             git("add", "-A")
             git("commit", "-q", "-m", "change")
             out = repo / "out.txt"
-            env = {**os.environ, "EVENT_NAME": event, "DRAFT": draft, "BEFORE": "", "GITHUB_OUTPUT": str(out)}
+            env = {**os.environ, "EVENT_NAME": event, "DRAFT": draft, "BEFORE": before, "GITHUB_OUTPUT": str(out)}
             done = subprocess.run(["bash", "-c", changes_script()], cwd=repo, env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             return dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").split())
 
     def test_a_draft_builds_nothing(self):
         got = self.run_step("crates/fnv-codemod/assets/x.wasm", "pull_request", "true")
-        self.assertEqual(got, {"wasm": "false", "code": "true", "build": "false"})
+        self.assertEqual(got, {"wasm": "false", "appimage": "false", "code": "true", "build": "false"})
 
     def test_a_ready_pull_request_builds(self):
         got = self.run_step("crates/fnv-codemod/assets/x.wasm", "pull_request", "false")
-        self.assertEqual(got, {"wasm": "true", "code": "true", "build": "true"})
+        self.assertEqual(got, {"wasm": "true", "appimage": "false", "code": "true", "build": "true"})
 
     def test_a_ready_docs_only_pull_request_builds_nothing(self):
         got = self.run_step("docs/x.md", "pull_request", "false")
-        self.assertEqual(got, {"wasm": "false", "code": "false", "build": "false"})
+        self.assertEqual(got, {"wasm": "false", "appimage": "false", "code": "false", "build": "false"})
 
     def test_a_push_to_main_a_run_by_hand_and_a_merge_queue_build(self):
         for event in ("push", "workflow_dispatch", "merge_group"):
             got = self.run_step("docs/x.md", event, "")
-            self.assertEqual(got, {"wasm": "true", "code": "true", "build": "true"}, event)
+            self.assertEqual(got, {"wasm": "true", "appimage": "true", "code": "true", "build": "true"}, event)
+
+    def test_the_appimage_job_runs_for_its_own_files_on_a_ready_pull_request(self):
+        for changed in ("tools/release/appimage.sh", "tools/release/appimage/AppRun", "tools/release/licenses/appimage-runtime/libfuse-LGPL2.txt", "tools/release/tests/test_appimage.py",
+                        "tools/release/nvforever.sh", "tools/release/nvf-viewer.sh", "crates/nvf-launcher/assets/logo-256.png",
+                        ".github/workflows/build.yml", ".github/workflows/release.yml"):
+            got = [self.run_step(changed, "pull_request", draft)["appimage"] for draft in ("false", "true")]
+            self.assertEqual(got, ["true", "false"], changed)
+        self.assertEqual(self.run_step("tools/release/main_red.py", "pull_request", "false")["appimage"], "false")
+
+    def test_a_push_to_main_builds_the_appimage_for_its_own_files_only(self):
+        # Its tools are downloaded: an outage there must not turn every push to main red.
+        for changed, wanted in (("crates/fnv-install/src/lib.rs", "false"), ("tools/release/appimage.sh", "true")):
+            got = self.run_step(changed, "push", "", before="HEAD^")
+            self.assertEqual((got["appimage"], got["build"]), (wanted, "true"), changed)
+
+    def test_a_shallow_push_fetches_before_on_demand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            origin = root / "origin"
+            origin.mkdir()
+
+            def git(cwd: Path, *args: str) -> str:
+                res = subprocess.run(
+                    ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+                    cwd=cwd, check=True, capture_output=True, text=True,
+                )
+                return res.stdout.strip()
+
+            git(origin, "init", "-q")
+            git(origin, "config", "uploadpack.allowFilter", "true")
+            git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+            wasm = origin / "tools" / "codemod_wasm"
+            wasm.mkdir(parents=True)
+            shutil.copy(ROOT / "tools" / "codemod_wasm" / "changes.py", wasm / "changes.py")
+            git(origin, "add", "-A")
+            git(origin, "commit", "-q", "-m", "base")
+            before_sha = git(origin, "rev-parse", "HEAD")
+
+            # Two more non-wasm commits so a depth=2 clone lacks `before_sha`.
+            (origin / "docs").mkdir()
+            (origin / "docs" / "a.md").write_text("a\n", encoding="utf-8")
+            git(origin, "add", "-A")
+            git(origin, "commit", "-q", "-m", "mid")
+            (origin / "docs" / "b.md").write_text("b\n", encoding="utf-8")
+            git(origin, "add", "-A")
+            git(origin, "commit", "-q", "-m", "head")
+
+            shallow = root / "shallow"
+            git(root, "clone", "-q", "--depth=2", origin.as_uri(), str(shallow))
+            out = root / "out.txt"
+            env = {**os.environ, "EVENT_NAME": "push", "DRAFT": "", "BEFORE": before_sha, "GITHUB_OUTPUT": str(out)}
+            done = subprocess.run(["bash", "-c", changes_script()], cwd=shallow, env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            got = dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").split())
+            self.assertEqual(got, {"wasm": "false", "appimage": "false", "code": "true", "build": "true"})
+
+            # Unreachable BEFORE falls back conservatively to wasm=true.
+            out2 = root / "out2.txt"
+            env2 = {**os.environ, "EVENT_NAME": "push", "DRAFT": "", "BEFORE": "1" * 40, "GITHUB_OUTPUT": str(out2)}
+            done2 = subprocess.run(["bash", "-c", changes_script()], cwd=shallow, env=env2, capture_output=True, text=True)
+            self.assertEqual(done2.returncode, 0, done2.stderr)
+            got2 = dict(line.split("=", 1) for line in out2.read_text(encoding="utf-8").split())
+            self.assertEqual(got2, {"wasm": "true", "appimage": "true", "code": "true", "build": "true"})
 
 
 if __name__ == "__main__":

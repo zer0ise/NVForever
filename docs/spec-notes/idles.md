@@ -634,8 +634,9 @@ record order; `GetRandomPercent` in percent):
   the weapon out below the roots (`NPCWeaponIdles`, `PlayerOrNPCIdles`), judging its own
   conditions and those below, so the player gets the people's rifle fidgets. Only in
   third person (a fidget would sway the first-person view, which follows the body), with
-  the feet still, the weapon ready and not aiming, firing or reloading, and no script
-  package.
+  the feet still, not sneaking (`GeneralIdles` wants `IsSneaking` 0, §11.1, but the walk
+  starts below it, so the player's stance is asked before it), the weapon ready and not
+  aiming, firing or reloading, and no script package.
 - **When** [design]: an NPC standing still (no walking velocity) with its weapon in the
   hand, not in an idle collection and not playing another idle, is checked every 2 s;
   with the rifle branch's three 5% leaves that is a fidget about every 14 s, an automatic
@@ -1180,9 +1181,20 @@ searching: it breaks out at once); `StopIdle` / `ForceStopIdle`; another idle as
 (it replaces it); a stagger (the hit reaction plays over it and holds the actor anyway).
 A conversation that does not move holds the actor anyway, and its dialogue idles play.
 
-[design] The script catalogue accepts `ref.StopIdle [idleForm:form]` for the call shape
-reported in #3580. With or without the optional form, NVForever queues an actor-wide
-stop using the existing idle stop path.
+The script catalogue accepts `ref.StopIdle [idleForm:form]` for the call shape reported in
+#3580, and NVForever queues an actor-wide stop (clearing active and pending idles for the
+actor) with or without a trailing argument. A live clean-room probe confirmed that original
+Fallout: New Vegas behaves the same way [observed 2026-12-29, Fallout: New Vegas 1.4.0.525
+(`040020D0`) + `xNVSE 6.4.9` + `JIP LN NVSE 57.30 (5730)` + `JohnnyGuitarNVSE 5.28 (528)` +
+`ShowOffNVSE 1.84 (184)`, 10 official base masters, `GSDocMitchellHouse` (`0x00103DF9`),
+isolated clean-room staging, catalog
+`tools/capture/nvse/catalogs/w4_stopidle_specific_form_20261229.json`; no DLL, PDB, or
+third-party source consulted]: `StopIdle` compiled with 0, 1, or 2 trailing arguments
+(`cBare=1|cArg=1|cTwo=1`), and while actor `0x00104C0F` was playing `IDLE` `0x00171DBB`
+(`p1=1|ex1=1`), calling `StopIdle` with an unrelated `IDLE` form (`0x00003AF0`,
+`pOth=0|exOth=0`) or a non-`IDLE` form (`0x00015169`, `pNon=0|exNon=0`) stopped the active
+idle unconditionally, matching bare `StopIdle` (`p2=1|pBare=0`).
+`PROBE|w4_stopidle_specific_form|cBare=1|cArg=1|cTwo=1|p1=1|ex1=1|pOth=0|exOth=0|pNon=0|exNon=0|p2=1|pBare=0`
 
 **Log**: `idle: <name> plays <idle> (...) (<source>), its legs held`, then `idle hold:
 <name> (<ref>) stands while its idle shows`, `idle hold: <name> (<ref>) breaks out of its

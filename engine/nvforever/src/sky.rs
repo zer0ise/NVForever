@@ -955,7 +955,7 @@ pub fn sync_smooth_sun(
     sky: Option<Res<SkyState>>,
     smooth: Option<Res<SmoothSkySun>>,
     buffers: Option<ResMut<Assets<ShaderBuffer>>>,
-    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    photo: Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
     mut last: Local<Option<[f32; 4]>>,
 ) {
     if photo.as_deref().is_some_and(|p| p.holds_view()) {
@@ -1213,6 +1213,14 @@ pub struct SkyState {
     /// The climate's weathers with their gates, when the weather follows the climate
     /// (no --weather).
     choices: Vec<Choice>,
+    /// Last `RefreshCurrentClimate` generation applied to this `SkyState` (`None` on any
+    /// freshly constructed authored sky so worldspace travel/return reapplies session
+    /// climate overrides).
+    pub applied_climate_refresh_gen: Option<u64>,
+    /// Last `(climate_id, refresh_gen)` whose rebuild failed on this `SkyState`, so a
+    /// failed rebuild is not retried every frame until a new refresh request or a fresh
+    /// `SkyState` (e.g. worldspace travel).
+    pub failed_climate_refresh: Option<(u32, u64)>,
     /// The worldspace's base image space (WRLD INAM); without one there is no grade.
     pub image_space: Option<Cinematic>,
     /// The FormID of the worldspace's base image space (WRLD INAM or parent's), so live
@@ -1287,6 +1295,10 @@ pub struct SkyState {
     /// clock's source ([`Self::clock_source`]): hours of two sources are not compared
     /// [design, #7924].
     hour_index: Option<(Option<u64>, i64)>,
+    /// One-shot flag armed on the first indoor New Game frame (`begin_new_game_clock`) and
+    /// consumed by the opening quest's first indoor clock jump, or cleared on leaving the
+    /// interior [design, #9389].
+    new_game_clock_jump: bool,
     /// `--play`: GameDaysPassed as it stood when [`Self::follow_game_clock`] last moved the
     /// sky's hour, for the whole-day wait. It runs on with the hours, so the turn of its whole
     /// part (`days_passed`, at the hour the game began) is no day passing [design, #7924].
@@ -1402,8 +1414,8 @@ impl Choice {
 pub fn indoors(streamer: Option<&crate::world::Streamer>, sky: Option<&SkyState>) -> bool {
     let streamer_vanilla_interior = streamer.is_some_and(|s| {
         s.interior.is_some_and(|id| {
-            !(nvf_play::codemods::host_api::phase3b::CODEMOD_INTERIOR_CELL_FORM_BASE
-                ..nvf_play::codemods::host_api::phase3b::CODEMOD_INTERIOR_CELL_FORM_END)
+            !(nvf_codemods::codemods::host_api::phase3b::CODEMOD_INTERIOR_CELL_FORM_BASE
+                ..nvf_codemods::codemods::host_api::phase3b::CODEMOD_INTERIOR_CELL_FORM_END)
                 .contains(&id)
         })
     });
@@ -1476,6 +1488,12 @@ impl SkyState {
     /// [`SkyState::new`] with climate `clim_id`.
     pub fn with_climate(world: &WorldData, clim_id: u32, pinned: Option<&str>, start: Option<&str>, hour: f32, seed: u64) -> Result<SkyState, String> {
         let clim = climate(world.lo, world.schema, clim_id).ok_or("climate unreadable")?;
+        Self::with_climate_data(world, clim, pinned, start, hour, seed)
+    }
+
+    /// [`SkyState::new`] with an already-resolved [`Climate`] (allowing runtime session
+    /// overrides from `SetClimateTraitNumeric`, `SetClimateSunTexture`, etc.).
+    pub fn with_climate_data(world: &WorldData, clim: Climate, pinned: Option<&str>, start: Option<&str>, hour: f32, seed: u64) -> Result<SkyState, String> {
         let most_likely = || default_weather(&clim, |g| global_value(world.lo, world.schema, g)).ok_or("climate lists no weather");
         let wid = match (pinned, start) {
             (Some(n), _) => find_weather(world, n).ok_or_else(|| format!("no weather {n}"))?,
@@ -1546,6 +1564,8 @@ impl SkyState {
             fade: 1.0,
             look: Look::default(),
             choices,
+            applied_climate_refresh_gen: None,
+            failed_climate_refresh: None,
             image_space,
             world_image_space_id,
             weather_fog_overrides: HashMap::new(),
@@ -1571,6 +1591,7 @@ impl SkyState {
             rolls: 0,
             rng: seed,
             hour_index: None,
+            new_game_clock_jump: false,
             days_at_step: None,
             live_globals: HashMap::new(),
             resume: start.map(|_| wid),
@@ -1772,6 +1793,25 @@ impl SkyState {
         }
     }
 
+    /// A gating global's value as last read from the simulation.
+    pub fn live_global(&self, id: u32) -> Option<f32> {
+        self.live_globals.get(&id).copied()
+    }
+
+    /// Several gating globals as one frame of the simulation has them; the lists are
+    /// looked at once after all of them. Desert Natural Weathers zeroes some fifty
+    /// globals and sets its own back in one handler, and one roll per global showed
+    /// forty weathers in a frame [hypothesis].
+    pub fn set_live_globals(&mut self, values: impl IntoIterator<Item = (u32, f32)>) {
+        let mut changed = false;
+        for (id, v) in values {
+            changed |= self.live_globals.insert(id, v) != Some(v);
+        }
+        if changed {
+            self.follow_climate(!self.clock_seen);
+        }
+    }
+
     /// The list followed now: the region's or the climate's, and its name.
     fn list(&self) -> (&[Choice], String) {
         match self.followed_source() {
@@ -1849,12 +1889,20 @@ impl SkyState {
             }
         }
         let (source, idx) = self.hour_index_now();
+        if self.interior.is_none() {
+            self.new_game_clock_jump = false;
+        }
         if why.is_none() && self.climate.volatility > 0 {
             if let Some((_, prev)) = self.hour_index.filter(|&(s, p)| s == source && idx > p) {
-                for _ in prev..idx.min(prev + 24) {
-                    if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
-                        why = Some("by the climate's volatility");
-                        break;
+                if idx - prev > 1 && self.interior.is_some() && std::mem::take(&mut self.new_game_clock_jump) {
+                    // The opening quest's first indoor clock jump sets the starting hour
+                    // without rolling climate volatility [design, #9389].
+                } else {
+                    for _ in prev..idx.min(prev + 24) {
+                        if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
+                            why = Some("by the climate's volatility");
+                            break;
+                        }
                     }
                 }
             }
@@ -2194,6 +2242,18 @@ impl SkyState {
     /// on through noon and midnight) and the clock's source [design, #7924].
     fn hour_index_now(&self) -> (Option<u64>, i64) {
         (self.clock_source(), self.clock_hours().floor() as i64)
+    }
+
+    /// [design, #9389] Arm a one-shot skip for the opening quest's first indoor New Game
+    /// clock jump. Anchors `hour_index` to the initial calendar hour and sets
+    /// `new_game_clock_jump` so the opening quest's jump consumes it without rolling
+    /// climate volatility (or leaving the interior clears it), while later indoor waits and
+    /// sleeps, including ones on day zero, roll normally.
+    pub(crate) fn begin_new_game_clock(&mut self) {
+        if self.interior.is_some() {
+            self.hour_index = Some(self.hour_index_now());
+            self.new_game_clock_jump = true;
+        }
     }
 
     /// Temporarily preview `hour` outdoors without rolling weather, advancing `days_passed`,
@@ -2739,6 +2799,8 @@ impl SkyState {
     pub fn set_interior(&mut self, lighting: Option<fnv_world::lighting::CellLighting>) {
         if lighting.is_some() {
             self.clear_preview_hour();
+        } else {
+            self.new_game_clock_jump = false;
         }
         self.interior = lighting;
         // Every Travel calls this, including same-cell exterior moves [design, #2531;
@@ -4220,7 +4282,7 @@ pub fn update_clouds(
     cam: Query<&Transform, (With<FlyCam>, Without<CloudLayer>)>,
     mut clouds: Query<(&mut CloudLayer, &MeshMaterial3d<SkyMaterial>, &mut Transform, &mut Visibility), Without<FlyCam>>,
     mut logged: Local<Option<u32>>,
-    photo: Option<Res<nvf_play::photo_mode::PhotoMode>>,
+    photo: Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
 ) {
     let Ok(cam_t) = cam.single() else { return };
     // Photo mode holding the view (co-op): the clouds follow the camera and stand still.
@@ -4322,7 +4384,7 @@ pub fn update_night_sky(
     mut moon: Query<(&mut Transform, &MeshMaterial3d<SkyMaterial>, &mut MoonDisc), (Without<FlyCam>, Without<Stars>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
     mut last: Local<Option<(f32, f32)>>,
-    (photo, mut last_cam): (Option<Res<nvf_play::photo_mode::PhotoMode>>, Local<Option<Vec3>>),
+    (photo, mut last_cam): (Option<Res<nvf_play_photo::photo_mode::PhotoMode>>, Local<Option<Vec3>>),
 ) {
     let Ok(cam_t) = cam.single() else { return };
     let cam_pos = cam_t.translation;
@@ -4667,7 +4729,7 @@ pub fn update_sky(
         Option<Res<crate::cloud_shadows::CloudCoverPublished>>,
         Option<Res<crate::tone_presets::TonePresets>>,
         Option<Res<nvf_play::creator::CreatorMenu>>,
-        Option<Res<nvf_play::photo_mode::PhotoMode>>,
+        Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
     ),
     mut last_fair_sun: Local<([f32; 2], Option<[f32; 6]>)>,
 ) {
@@ -5259,6 +5321,8 @@ mod tests {
             fade: 1.0,
             look: Look::default(),
             choices: vec![choice(SAVED), choice(2)],
+            applied_climate_refresh_gen: None,
+            failed_climate_refresh: None,
             image_space: None,
             world_image_space_id: None,
             weather_fog_overrides: HashMap::new(),
@@ -5284,6 +5348,7 @@ mod tests {
             rolls: 0,
             rng: DEFAULT_WEATHER_SEED,
             hour_index: None,
+            new_game_clock_jump: false,
             days_at_step: None,
             live_globals: HashMap::new(),
             resume: Some(SAVED),
@@ -5344,6 +5409,8 @@ mod tests {
             fade: 1.0,
             look: Look::default(),
             choices: vec![Choice { weather: weather(LISTED), chance: 100, global: None }, Choice { weather: weather(GATED), chance: 100, global: Some(gate) }],
+            applied_climate_refresh_gen: None,
+            failed_climate_refresh: None,
             image_space: None,
             world_image_space_id: None,
             weather_fog_overrides: HashMap::new(),
@@ -5369,6 +5436,7 @@ mod tests {
             rolls: 0,
             rng: DEFAULT_WEATHER_SEED,
             hour_index: None,
+            new_game_clock_jump: false,
             days_at_step: None,
             live_globals: HashMap::new(),
             resume: Some(HELD),
@@ -5382,6 +5450,60 @@ mod tests {
             codemod_override: None,
             preview_clock: None,
         }
+    }
+
+    #[test]
+    fn only_new_game_indoor_clock_jump_skips_weather_rolls() {
+        let (mut sky, regions) = region_test_sky();
+        sky.place_outdoors(&regions, 11, 150.0, 150.0);
+        sky.climate.volatility = 255;
+        sky.set_interior(Some(Default::default()));
+        sky.days_passed = 0.0;
+        let world = 42;
+        let cal = |hour: f32, days_passed: f32| fnv_sim::clock::Calendar {
+            year: 2281.0,
+            month: 10.0,
+            day: 19.0,
+            hour,
+            days_passed,
+        };
+
+        // Frame 1 (sky_follows_game order): note_calendar -> begin_new_game_clock -> follow_game_clock_with.
+        // Source changes from None to Some(world), so frame 1 sets hour_index without rolling
+        // and leaves the one-shot flag armed for the opening quest's jump on a later frame.
+        let c0 = cal(0.0, 0.0);
+        sky.note_calendar(&c0, world);
+        sky.begin_new_game_clock();
+        sky.follow_game_clock_with(c0.hour, c0.days_passed, None);
+        let before_tick = sky.rng;
+        let tick = cal(1.0, 0.0);
+        sky.note_calendar(&tick, world);
+        sky.follow_game_clock_with(tick.hour, tick.days_passed, None);
+        assert_ne!(sky.rng, before_tick, "a normal hour still rolls");
+        assert!(sky.new_game_clock_jump);
+        let rng_after_start = sky.rng;
+
+        // Opening quest jumps the clock indoors from 01:00 to 09:00.
+        let c1 = cal(9.0, 0.0);
+        sky.note_calendar(&c1, world);
+        sky.follow_game_clock_with(c1.hour, c1.days_passed, None);
+        assert_eq!(sky.rng, rng_after_start, "opening quest indoor clock jump skips volatility roll");
+
+        // A later indoor wait/sleep on day zero rolls normally.
+        let c2 = cal(15.0, 0.25);
+        sky.note_calendar(&c2, world);
+        sky.follow_game_clock_with(c2.hour, c2.days_passed, None);
+        assert_ne!(sky.rng, rng_after_start, "later day-0 indoor wait/sleep still rolls");
+
+        // Stepping outdoors clears an unspent flag so returning indoors still rolls.
+        sky.begin_new_game_clock();
+        sky.set_interior(None);
+        sky.set_interior(Some(Default::default()));
+        let rng = sky.rng;
+        let c3 = cal(21.0, 0.5);
+        sky.note_calendar(&c3, world);
+        sky.follow_game_clock_with(c3.hour, c3.days_passed, None);
+        assert_ne!(sky.rng, rng, "leaving interior clears any unspent new-game jump flag");
     }
 
     // Synthetic region and weather fixtures [design, #2531; no game data].
@@ -7735,7 +7857,7 @@ mod tests {
         ));
         app.insert_resource(sky)
             .insert_resource(SmoothSkySun(handle.clone()))
-            .insert_resource(nvf_play::photo_mode::PhotoMode::default())
+            .insert_resource(nvf_play_photo::photo_mode::PhotoMode::default())
             .add_systems(Update, sync_smooth_sun);
 
         app.update();
@@ -7756,7 +7878,7 @@ mod tests {
 
         // Holding the view in photo mode freezes the smooth sun buffer until released.
         {
-            let mut photo = app.world_mut().resource_mut::<nvf_play::photo_mode::PhotoMode>();
+            let mut photo = app.world_mut().resource_mut::<nvf_play_photo::photo_mode::PhotoMode>();
             photo.on = true;
             photo.coop = true;
         }
@@ -7767,7 +7889,7 @@ mod tests {
         assert_eq!(while_held, expected);
 
         // Releasing photo mode catches up to the live clock immediately.
-        app.world_mut().resource_mut::<nvf_play::photo_mode::PhotoMode>().on = false;
+        app.world_mut().resource_mut::<nvf_play_photo::photo_mode::PhotoMode>().on = false;
         let expected_released = smooth_sun_value(app.world().resource::<SkyState>().sun_light_dir());
         assert_ne!(expected_released, expected);
         app.update();
@@ -7788,7 +7910,7 @@ mod tests {
         assert!(dir0.y > MOON_HIDDEN_Y);
         let moon_mat = app.world_mut().resource_mut::<Assets<SkyMaterial>>().add(moon_material());
         app.insert_resource(sky)
-            .insert_resource(nvf_play::photo_mode::PhotoMode::default())
+            .insert_resource(nvf_play_photo::photo_mode::PhotoMode::default())
             .add_systems(Update, update_night_sky);
         app.world_mut().spawn((FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, Transform::IDENTITY));
         let moon = app
@@ -8645,5 +8767,38 @@ mod tests {
         assert_eq!(lit.real_sun_dir_game(), day_sun_dir, "real_sun_dir_game stays at real hour");
         assert_ne!(lit.sun_dir_game(), day_sun_dir, "visual sun_dir_game moves to preview hour");
         assert_eq!(lit.color_bytes(ColorType::Fog), day_fog, "color_bytes stays at real hour");
+    }
+
+    #[test]
+    fn set_live_globals_applies_batch_before_rolling_weather() {
+        const G1: u32 = 101;
+        const G2: u32 = 102;
+        const G3: u32 = 103;
+        let mut sky = SkyState {
+            climate: Climate { volatility: 0, ..Default::default() },
+            weather: Weather { form_id: 1, ..Default::default() },
+            hour: 12.0,
+            days_passed: 1.0,
+            choices: vec![
+                Choice { weather: Weather { form_id: 1, ..Default::default() }, chance: 50, global: Some(Gate { id: G1, edid: None, stored: Some(1.0) }) },
+                Choice { weather: Weather { form_id: 2, ..Default::default() }, chance: 50, global: Some(Gate { id: G2, edid: None, stored: Some(0.0) }) },
+                Choice { weather: Weather { form_id: 3, ..Default::default() }, chance: 50, global: Some(Gate { id: G3, edid: None, stored: Some(0.0) }) },
+            ],
+            pick: 1,
+            rng: DEFAULT_WEATHER_SEED,
+            ..Default::default()
+        };
+        sky.place(Some(None), true);
+        let rolls_before = sky.rolls;
+        // Updating G1/G2/G3 together triggers at most one roll, even though intermediate
+        // single-global states would each differ from the previous eligible set.
+        sky.set_live_globals([(G1, 0.0), (G2, 1.0), (G3, 1.0)]);
+        assert_eq!(sky.live_global(G1), Some(0.0));
+        assert_eq!(sky.live_global(G2), Some(1.0));
+        assert_eq!(sky.live_global(G3), Some(1.0));
+        assert_eq!(sky.rolls, rolls_before + 1);
+        // Repeating the same values does not roll again.
+        sky.set_live_globals([(G1, 0.0), (G2, 1.0), (G3, 1.0)]);
+        assert_eq!(sky.rolls, rolls_before + 1);
     }
 }

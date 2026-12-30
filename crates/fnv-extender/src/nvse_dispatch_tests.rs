@@ -43,7 +43,8 @@ fn registry_reviews_are_independent_of_dispatch() {
         ("GetLocalGravity", Partial, OWNER_SCRIPT),
         ("GetMDT", SourceText, "nvse_lutana"),
         ("GetMessageDisplayTime", SourceText, "nvse_lutana"),
-        ("GetSUPVersion", Review, "nvse_sup1"),
+        ("GetSUPVersion", Implemented, "nvse_sup1"),
+        ("GetLightingTemplateCell", Review, "nvse_jg6"),
         ("GetNexusModVersion", Intentional, "nvse_sup5"),
     ] {
         let entry = extender_entry(name).unwrap();

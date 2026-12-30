@@ -260,7 +260,7 @@ impl App {
     /// The width that shows a column's heading and its longest entry whole.
     fn fit_mod_col(&mut self, ui: &egui::Ui, col: ModCol) {
         let font = egui::TextStyle::Small.resolve(ui.style());
-        let wide = |text: String| ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE).size().x + 4.0;
+        let wide = |text: String| ui.painter().layout_no_wrap(text, font.clone(), theme::p().text).size().x + 4.0;
         let longest = (0..self.mod_rows.len()).filter(|&i| !self.mod_rows[i].separator).map(|i| wide(self.mod_col_text(col, i))).fold(wide(col.title().into()), f32::max);
         self.columns.fit(col, longest);
         self.save_columns = true;

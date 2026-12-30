@@ -852,7 +852,7 @@ code does today. Nothing here changes a picture, and nothing is [observed] yet.
 [design] With the setting Reflections on authored materials on Scene (`authored-reflections`,
 a list Off / Sky and room / Scene; Sky and room in both looks, Scene chosen by none;
 `--graphics-only authored-reflections-scene`; read once at the start: `engine/nvforever/src/main.rs`,
-`engine/nvforever/src/settings.rs` `reflections_after_ini`, where an INI written while the
+`engine/nvf-platform/src/settings.rs` `reflections_after_ini`, where an INI written while the
 row was a switch reads 1 as Sky and room, and 1 beside the branch's former row Reflect the
 scene on (`scene-reflections=1`) as Scene: `with_older_scene_row`, which changes only the
 text read; no row writes `scene-reflections` again; the launcher reads the pair the same way,

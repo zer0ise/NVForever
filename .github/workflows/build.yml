@@ -91,7 +91,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
+          toolchain: "1.101.0"
       # The same libraries as the engine job: the launcher's window (eframe) links some.
       - name: Linux system libraries
         if: runner.os == 'Linux'
@@ -132,7 +132,7 @@ jobs:
           ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: stable
+          toolchain: "1.101.0"
       - name: Linux system libraries for Bevy
         if: runner.os == 'Linux'
         run: bash .github/scripts/linux-libs.sh
@@ -192,6 +192,17 @@ jobs:
             engine/target/release/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
           retention-days: 1
+      # The Windows program's symbols (#10782), to name the addresses in a player's crash
+      # report. Only the PDB of this very build fits its program, so it is kept with the run
+      # and never packed: neither package nor a publish job downloads it. The Linux program
+      # carries its own. docs/releasing.md says how to keep a release's for longer.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: symbols-${{ matrix.target }}
+          path: engine/target/release/nvforever.pdb
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@v7
         if: inputs.bundle_tracy
         with:

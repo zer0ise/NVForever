@@ -12,6 +12,8 @@ pub struct Unlisted2State {
     pub reset_clouds: bool,
     /// The game was started from the New Game menu and no save has been loaded since.
     pub new_game: bool,
+    /// Session overrides per actor and optional key (ext-unlisted-rest.md).
+    pub accuracy: std::collections::BTreeMap<FormId, std::collections::BTreeMap<String, f64>>,
     /// SetRaceVoice / SetRaceAgeRace for the session: (race, voice, second) -> form.
     pub race_sets: std::collections::BTreeMap<(FormId, bool, bool), FormId>,
     /// SetCasinoDeckTexture for the session: (casino, index) -> texture path.
@@ -26,4 +28,16 @@ pub struct Unlisted2State {
     /// [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
     /// design, #6766: no third-party DLL or source consulted].
     pub improved_recipe_menu: bool,
+}
+
+impl Unlisted2State {
+    /// Only the unnamed override scales the NPC actor term, before weapon spread.
+    pub fn npc_spread(&self, actor: FormId, spread: f32) -> f32 {
+        if actor == FormId::PLAYER_REF {
+            return spread;
+        }
+        let Some(&mult) = self.accuracy.get(&actor).and_then(|keys| keys.get("")) else { return spread };
+        let scaled = (f64::from(spread) * mult.max(0.0)) as f32;
+        if scaled.is_finite() { scaled } else { spread }
+    }
 }

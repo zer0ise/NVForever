@@ -66,6 +66,7 @@ use crate::ui_sounds::{UiEvent, UiMenu, UiSound};
 use crate::{PlaySet, PlayState};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
+use bevy::ecs::system::SystemParam;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
@@ -248,6 +249,76 @@ impl ProjectedGlassScale {
 #[derive(Resource)]
 pub struct MonitorView {
     pub image: Handle<Image>,
+}
+
+/// The key of the row that uses terminals on their own screens ([`WorldScreen::enabled`],
+/// `crate::settings`).
+pub const REAL_TERMINALS_KEY: &str = "real-terminals";
+
+/// [design] Whether the open terminal is used on its own screen in the world (nvforever
+/// `terminal_view/world.rs`) and not on the close-up monitor.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct WorldScreen {
+    /// The setting: Use real terminal screens (experimental). Off by default.
+    pub enabled: bool,
+    pub state: WorldScreenState,
+    /// The view has come all the way to the screen ([`PointerWait`]).
+    pub there: bool,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldScreenState {
+    /// No terminal is open, or the engine has not looked at the one that just opened.
+    #[default]
+    Undecided,
+    On,
+    /// The open terminal has no screen the engine knows: the monitor is drawn.
+    Off,
+}
+
+/// Register [`WorldScreen`] and its settings row.
+fn register_world_screen(app: &mut App) {
+    app.init_resource::<WorldScreen>();
+    crate::settings::add_setting(
+        app,
+        crate::settings::Setting {
+            key: REAL_TERMINALS_KEY,
+            group: crate::pause::GROUP_MENUS,
+            label: "Use real terminal screens (experimental)",
+            note: "On: using a terminal moves the view up to its own screen in the world. Off: a close-up monitor is shown, as in the original.",
+            switches: "",
+            get: |w| w.resource::<WorldScreen>().enabled,
+            set: |w, on| w.resource_mut::<WorldScreen>().enabled = on,
+            slider: None,
+        },
+    );
+}
+
+impl WorldScreen {
+    pub fn on(&self) -> bool {
+        self.enabled && self.state == WorldScreenState::On
+    }
+
+    /// Neither the monitor nor the flat picture is drawn: the terminal is on its own
+    /// screen, or may be in a moment.
+    pub fn holds_back(&self) -> bool {
+        self.enabled && self.state != WorldScreenState::Off
+    }
+}
+
+/// Whether the mouse pointer waits for the view to come to the open terminal's own screen
+/// ([`WorldScreen`]). Until then it is not shown and lights nothing: the rows and characters
+/// move under it with the view, and each one it came over would sound [design].
+#[derive(SystemParam)]
+pub struct PointerWait<'w> {
+    screen: Option<Res<'w, TerminalScreen>>,
+    world: Option<Res<'w, WorldScreen>>,
+}
+
+impl PointerWait<'_> {
+    pub fn waits(&self) -> bool {
+        self.screen.as_ref().is_some_and(|s| s.0.is_some()) && self.world.as_ref().is_some_and(|w| w.holds_back() && !w.there)
+    }
 }
 
 /// Where the window's pointer lies on the screen's canvas (interface units from its top
@@ -580,7 +651,7 @@ fn parse_aid(v: &str) -> Result<Vec<(f32, AidStep)>, String> {
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct TerminalDrawSet;
+pub struct TerminalDrawSet;
 
 pub struct TerminalPlugin;
 
@@ -595,6 +666,7 @@ impl Plugin for TerminalPlugin {
             Err(_) => Vec::new(),
         };
         crate::save::add_save_hook(app, READ_ENTRIES_SAVE_HOOK);
+        register_world_screen(app);
         app.init_resource::<TerminalScreen>()
             .init_resource::<TerminalStats>()
             .init_resource::<Words>()
@@ -743,6 +815,7 @@ fn backdrop(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cams: Query<&mut Camera>,
     mut pointer: ResMut<TerminalPointer>,
+    world: Option<Res<WorldScreen>>,
 ) {
     let Some(image) = image else { return };
     let open = screen.0.is_some();
@@ -750,6 +823,12 @@ fn backdrop(
         if c.is_active != open {
             c.is_active = open;
         }
+    }
+    if open && world.is_some_and(|w| w.holds_back()) {
+        for (e, _) in &roots {
+            commands.entity(e).despawn();
+        }
+        return;
     }
     // The flat picture until the monitor is drawn (the engine draws it a frame or more
     // after the terminal opens), then the monitor; `None` once closed.
@@ -1153,7 +1232,7 @@ type TerminalApplyOut<'w> = (
     MessageWriter<'w, crate::lockpick::LockOpened>,
     ResMut<'w, ReadEntries>,
     Res<'w, MenuRows>,
-    Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
+    Option<ResMut<'w, crate::codemod_hooks::Phase2bEventQueue>>,
     // Optional: a test app without the plugin's messages still runs `apply`.
     Option<ResMut<'w, Messages<TerminalLockedOut>>>,
 );
@@ -1254,8 +1333,8 @@ fn apply(
                         // karma, and the owner's side that sees it turns hostile
                         // (`crate::crime`; the owner, 2026-10-22).
                         opened.write(crate::lockpick::LockOpened { reference: reference.0, owner: None, how: crate::lockpick::OpenedBy::Hacked });
-                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Hack)) {
-                            q.push(crate::codemod_p2b::Phase2bEvent::Hack { reference, granted: true, locked_out: false, guesses: stats.guesses });
+                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_hooks::Phase2bHook::Hack)) {
+                            q.push(crate::codemod_hooks::Phase2bEvent::Hack { reference, granted: true, locked_out: false, guesses: stats.guesses });
                         }
                         h.ended = Some(now);
                     }
@@ -1270,8 +1349,8 @@ fn apply(
                                 m.write(TerminalLockedOut { reference: reference.0 });
                             }
                         }
-                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Hack)) {
-                            q.push(crate::codemod_p2b::Phase2bEvent::Hack { reference, granted: false, locked_out: true, guesses: stats.guesses });
+                        if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_hooks::Phase2bHook::Hack)) {
+                            q.push(crate::codemod_hooks::Phase2bEvent::Hack { reference, granted: false, locked_out: true, guesses: stats.guesses });
                         }
                         h.ended = Some(now);
                     }

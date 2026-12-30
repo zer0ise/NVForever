@@ -146,6 +146,19 @@ scripts also call `SetIgnoreFriendlyHits 1`, and an actor that ignores friendly 
 every hit by an ally or friend pass (already built). Log: `provocation: CraigBooneREF …
 ignores a hit by the player: it ignores friendly hits`.
 
+Between a teammate and anyone who is not after the player, stray hits count as the player's
+friendly fire in both directions, by how that actor stands to the player: the teammate's on
+the actor (#6310) and the actor's on the teammate (#10679) [design; observer check
+6310-companion-stray-hits]. An ally or friend of the player's counts as one of the
+teammate's too (`Game::reaction_to`), unless the teammate's own factions name it an enemy or it
+has turned on the player (a grudge, a crime, StartCombat):
+neither joins a fight against the other, and neither fires through the other [documented: GECK wiki
+SetPlayerTeammate, others treat it "as if he were in the player faction"; hypothesis: that
+this holds for assistance]. It makes nobody help the teammate who did not before
+(`Game::help_reaction`) [design]. Before, one stray shot of the Brotherhood's squad on
+Liberty Prime's march could turn Dogmeat on the shooter, and the squad, then Prime, on
+Dogmeat (#10679) [hypothesis: the report's log lacks the beginning].
+
 ## 5. OpenTeammateContainer; what is not built
 
 - **OpenTeammateContainer** (26 calls, companions' "let's trade equipment" lines): the

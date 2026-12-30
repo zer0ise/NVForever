@@ -84,6 +84,11 @@ pub struct PreparedShape {
     /// ([`ShapeSkin::posed`], issue #8961); `None` for unskinned shapes and skins whose
     /// bones are not all nodes of the model.
     pub skin: Option<Arc<ShapeSkin>>,
+    /// The shape is, or is below, a `##` part whose own controller leaves it hidden
+    /// ([`parts_hidden_at_rest`], #10622: the plasma rifle's bolts). A model nobody holds
+    /// is drawn without it ([`PreparedModel::shapes_at_rest`]); in a hand the holder's
+    /// clips show and hide it (animation.md §9.7).
+    pub hidden_at_rest: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -181,6 +186,16 @@ pub struct ModelLight {
     /// Its stored diffuse colour and dimmer (nif.xml NiLight) [documented].
     pub diffuse: [f32; 3],
     pub dimmer: f32,
+}
+
+impl PreparedModel {
+    /// The shapes, with their places in [`Self::shapes`], that show on a model nobody
+    /// holds: all but the parts that lie hidden ([`PreparedShape::hidden_at_rest`]). For a
+    /// model lying in the world, in a display or hung somewhere; a hand's weapon takes
+    /// them all, for its clips to show.
+    pub fn shapes_at_rest(&self) -> impl Iterator<Item = (usize, &PreparedShape)> {
+        self.shapes.iter().enumerate().filter(|(_, s)| !s.hidden_at_rest)
+    }
 }
 
 /// A node of a model below its root.
@@ -902,12 +917,12 @@ enum NodeTrack {
 }
 
 /// The `NiTransformController`s and `NiVisController`s on the nodes of a file that no
-/// sequence drives (not manager controlled [documented: nif.xml]): node name, track, own
-/// timing; `inactive` also takes those without the Active flag. The one reader of such
+/// sequence drives (not manager controlled [documented: nif.xml]): the node's block and
+/// name, track, own timing; `inactive` also takes those without the Active flag. The one reader of such
 /// controllers, for placed objects ([`free_transform_tracks`]) and effects
 /// ([`effect_clip`]).
-fn node_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<(String, NodeTrack, OwnCycle)> {
-    let name_of = |b: i32| dec.get(b).and_then(|n| n.text("name")).filter(|n| !n.is_empty()).map(str::to_string);
+fn node_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<(usize, String, NodeTrack, OwnCycle)> {
+    let target_of = |b: i32| Some((usize::try_from(b).ok()?, dec.get(b)?.text("name").filter(|n| !n.is_empty())?.to_string()));
     let mut out = Vec::new();
     for (i, b) in file.blocks.iter().enumerate() {
         if !matches!(b.type_name.as_str(), "NiTransformController" | "NiVisController") {
@@ -918,7 +933,7 @@ fn node_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<(Str
         if (!inactive && flags & 0x8 == 0) || flags & 0x20 != 0 {
             continue;
         }
-        let (Some(node), Some(interp)) = (c.block_ref("target").and_then(name_of), c.block_ref("interpolator").filter(|&r| r >= 0)) else { continue };
+        let (Some((block, node)), Some(interp)) = (c.block_ref("target").and_then(target_of), c.block_ref("interpolator").filter(|&r| r >= 0)) else { continue };
         let Some(kind) = file.blocks.get(interp as usize).map(|b| b.type_name.as_str()) else { continue };
         let track = if b.type_name == "NiVisController" {
             let Some(t) = fnv_nif::anim::bool_track(dec, interp) else { continue };
@@ -927,7 +942,7 @@ fn node_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<(Str
             let Some(t) = transform_track(dec, interp, kind) else { continue };
             NodeTrack::Transform(Arc::new(t))
         };
-        out.push((node, track, own_cycle(c, flags)));
+        out.push((block, node, track, own_cycle(c, flags)));
     }
     out
 }
@@ -944,7 +959,7 @@ fn node_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<(Str
 pub fn free_transform_tracks(file: &NifFile, dec: &Decoded) -> Vec<(String, Arc<TransformTrack>, OwnCycle)> {
     node_tracks_of_own(file, dec, false)
         .into_iter()
-        .filter_map(|(node, t, cycle)| match t {
+        .filter_map(|(_, node, t, cycle)| match t {
             NodeTrack::Transform(t) if cycle.stop > cycle.start && moves(&t, cycle.start, cycle.stop) => Some((node, t, cycle)),
             _ => None,
         })
@@ -968,12 +983,40 @@ pub fn free_transform_tracks(file: &NifFile, dec: &Decoded) -> Vec<(String, Arc<
 pub fn free_visibility_tracks(file: &NifFile, dec: &Decoded) -> Vec<(String, BoolTrack, OwnCycle)> {
     node_tracks_of_own(file, dec, false)
         .into_iter()
-        .filter_map(|(node, t, cycle)| match t {
+        .filter_map(|(_, node, t, cycle)| match t {
             NodeTrack::Visibility(t) if !node.starts_with("##") && (!t.keys.is_empty() || t.value.is_some()) => Some((node, t, cycle)),
             _ => None,
         })
         .collect()
 }
+
+/// The `##` parts of a file that lie hidden while nobody holds the model (#10622): those
+/// whose own `NiVisController`, taken as [`free_visibility_tracks`] takes its controllers
+/// (Active, not manager controlled), is clamped and says hidden at its stop time. The
+/// plasma rifle's bolts (`##PLRInvis`) are built so, and the original draws none on a
+/// rifle on the ground; a mine's `##FMine` ends shown [observed: docs/spec-notes/nif.md
+/// "Visibility controllers"].
+///
+/// Read once, for what the model is built with, never played: a part's controller must
+/// not make a mine or a gun an animated rig. The keys' way to the end is left out [design:
+/// it is over before the player sees the model]. By block, with the names: a weapon can
+/// have two parts of one name (`##nmClip`, animation.md §9.8).
+pub fn parts_hidden_at_rest(file: &NifFile, dec: &Decoded) -> HashMap<usize, String> {
+    // Most files have no such controller: nothing decoded for them.
+    if !file.blocks.iter().any(|b| b.type_name == "NiVisController") {
+        return HashMap::new();
+    }
+    node_tracks_of_own(file, dec, false)
+        .into_iter()
+        .filter_map(|(block, node, t, cycle)| match t {
+            NodeTrack::Visibility(t) if node.starts_with("##") && cycle.cycle_type == CLAMP && t.at(cycle.stop) == Some(false) => Some((block, node)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A controller's cycle type that stops at its stop time [documented: nif.xml CycleType].
+const CLAMP: i64 = 2;
 
 /// Whether a transform track's pose changes between `start` and `stop` (sampled).
 fn moves(t: &TransformTrack, start: f32, stop: f32) -> bool {
@@ -1026,7 +1069,7 @@ pub fn effect_clip(file: &NifFile, dec: &Decoded, base: Option<Clip>) -> Option<
     let mut tracks = Vec::new();
     let mut visibility = Vec::new();
     let mut stop = 0.0f32;
-    for (node, track, cycle) in node_tracks_of_own(file, dec, true) {
+    for (_, node, track, cycle) in node_tracks_of_own(file, dec, true) {
         match track {
             NodeTrack::Visibility(t) => visibility.push((node, 0, t)),
             NodeTrack::Transform(t) => tracks.push((node, t)),
@@ -2522,6 +2565,22 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         .chain(effect.iter())
         .flat_map(|c| c.visibility.iter().map(|(n, ..)| n.clone()).chain(c.free_visibility.iter().map(|(n, ..)| n.clone())))
         .collect();
+    // The `##` parts no clip shows that lie hidden (#10622); a script's attachment keeps
+    // the file's own flags (nif-attachments.md).
+    let at_rest = if attachments { HashMap::new() } else { parts_hidden_at_rest(&file, &dec) };
+    if !at_rest.is_empty() {
+        let mut names: Vec<&str> = at_rest.values().map(String::as_str).collect();
+        names.sort_unstable();
+        info!("model: {path}: part(s) hidden while nobody holds it: {}", names.join(", "));
+    }
+    // In a rig, unless one of its sequences shows and hides the part itself.
+    let sequence_shows = |name: &str| {
+        idle.iter()
+            .chain(door.iter().flat_map(|d| [&d.open, &d.close]))
+            .chain(groups.iter())
+            .any(|c| c.visibility.iter().any(|(n, ..)| n == name))
+    };
+    let rig_hides: HashSet<usize> = at_rest.iter().filter(|(_, n)| !sequence_shows(n)).map(|(b, _)| *b).collect();
     // Nodes a clip of the rig scales (#8385), by name in lower case: a scale channel that
     // moves (keys, a spline, a path), and the pose scales of the others (`Static`)
     // ([`clip_scales_node`]). A soft shape at or below such a node keeps its model-size
@@ -2573,7 +2632,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                     name: o.name.clone(),
                     parent: o.parent.and_then(|p| index.get(&p).copied()),
                     local: if k == 0 { Transform::IDENTITY } else { to_bevy(&o.transform) },
-                    hidden: k > 0 && hidden_self(*b),
+                    hidden: k > 0 && (hidden_self(*b) || rig_hides.contains(b)),
                     billboard: node_index.get(b).and_then(|&i| out.nodes[i].billboard),
                 }
             })
@@ -2637,6 +2696,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         let shown_by_track = |b: usize| rig.is_some() && by_block.get(&b).and_then(|x| x.name.as_deref()).is_some_and(|n| vis_nodes.contains(n));
         let skip = |b| if attachments { helper(b) } else { hidden_self(b) };
         let mut hidden = skip(o.block);
+        let mut hidden_at_rest = at_rest.contains_key(&o.block);
         let mut for_good = hidden && (attachments || !shown_by_track(o.block));
         let mut ancestors = Vec::new();
         // Under a billboard node (`ModelNode::billboard`, below the root as `billboard_above`
@@ -2657,6 +2717,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             scaled |= scale_animated(po);
             let skip_parent = skip(p);
             hidden |= skip_parent;
+            hidden_at_rest |= at_rest.contains_key(&p);
             for_good |= skip_parent && (attachments || !shown_by_track(p));
             cur = po.parent;
             depth += 1;
@@ -2718,6 +2779,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         });
         // The normal map's tangents: those the file stores (crate::tangents).
         let (mut material, missing_diffuse) = shape_material_with(&props, &mut mesh, sink, crate::tangents::Tangents::Stored(&stored, crate::tangents::Shapes::Models));
+        // An actor's part asks for this when it is put on (`ActorCtx::worn_cores`): the file is
+        // read here, where the model is built, and the answer remembered.
+        if let (true, Some(core)) = (rig.is_some(), &material.extension.solid_core) {
+            sink.solid_texels(&core.texture);
+        }
         // A billboard glow card's scale in its model (from below the root, which a placed
         // reference replaces): its fade then follows the reference's scale (#8385,
         // `nif_material::placed_soft_distance`). Only where a side is stored, so every other
@@ -2818,6 +2884,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         }
         if attachments { shape_objects.insert(o.block, out.shapes.len()); }
         out.shapes.push(PreparedShape {
+            hidden_at_rest,
             cpu,
             segments,
             mesh,
@@ -3284,6 +3351,7 @@ mod tests {
             missing_diffuse: None,
             block: 0,
             skin: None,
+            hidden_at_rest: false,
         };
         let mut cache = ModelCache::default();
         cache.map.insert("a.nif".into(), Some(Arc::new(PreparedModel { shapes: vec![shape.clone()], ..default() })));
@@ -3322,6 +3390,7 @@ mod tests {
             missing_diffuse: None,
             block,
             skin: None,
+            hidden_at_rest: false,
         }
     }
 

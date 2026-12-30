@@ -344,7 +344,7 @@ pub(crate) fn place(
     mut transforms: Query<&mut Transform>,
     mut stats: ResMut<FootIkStats>,
     (mut land, mut todo): (Local<LandCache>, Local<Vec<Todo>>),
-    bridge: Option<Res<nvf_play::codemod_p4a::Phase4aBridge>>,
+    bridge: Option<Res<nvf_codemods::codemod_p4a::Phase4aBridge>>,
 ) {
     let t0 = std::time::Instant::now();
     let ease = 1.0 - (-EASE_RATE * time.delta_secs()).exp();

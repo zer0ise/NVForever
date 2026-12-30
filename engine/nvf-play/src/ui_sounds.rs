@@ -111,7 +111,7 @@ pub enum UiMenu {
     Recipe,
     /// The character creator (the race menu, `crate::creator`).
     Creator,
-    /// The blackjack table (`crate::blackjack`).
+    /// The blackjack table (`nvf_minigames::blackjack`).
     Blackjack,
     /// A vendor's repair services (`crate::repair`).
     Repair,

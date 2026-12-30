@@ -45,6 +45,21 @@ fn state() -> ScriptState {
     ScriptState::over_plugins(&[fnv_esm::Plugin::parse(&bytes, "LoadObj.esm".into()).unwrap()])
 }
 
+/// A game with named quests of one objective, 10, none of them shown yet.
+pub(super) fn named_quests(quests: &[u32]) -> ScriptState {
+    let hedr = [1.34f32.to_le_bytes(), 0i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+    let records: Vec<u8> = quests
+        .iter()
+        .flat_map(|&q| {
+            let name = format!("MadeUpQuest{q:X}");
+            let subs = [sub(b"EDID", z(&name)), sub(b"FULL", z(&name)), sub(b"DATA", vec![0u8; 8]), sub(b"QOBJ", 10i32.to_le_bytes().to_vec()), sub(b"NNAM", z("Made up"))];
+            record(b"QUST", q, &subs)
+        })
+        .collect();
+    let bytes = [record(b"TES4", 0, &[sub(b"HEDR", hedr)]), top(b"QUST", &records)].concat();
+    ScriptState::over_plugins(&[fnv_esm::Plugin::parse(&bytes, "MadeUpQuests.esm".into()).unwrap()])
+}
+
 /// A save is loaded: its objectives are back, the current objective (not in the save) is not,
 /// and the active quest is restored last. After it the function must not answer 0 while an
 /// objective of the active quest is open (as on `main`: its lowest open one).

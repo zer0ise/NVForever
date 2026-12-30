@@ -183,10 +183,73 @@ pub struct ScriptDrawn {
     posed_told: HashSet<u32>,
 }
 
+/// One frame of explicit rebuilds. Each renderer considers only roots it already owns.
+/// A successful swap retires the old subtree and tells the PostUpdate NIF mirror.
+#[derive(Resource, Default)]
+pub struct ModelRefresh {
+    requests: BTreeMap<u32, Option<String>>,
+    pub replaced: HashSet<u32>,
+}
+
+impl ModelRefresh {
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.requests.keys().copied()
+    }
+
+    pub fn requested(&self, id: u32) -> bool {
+        self.requests.contains_key(&id)
+    }
+
+    pub fn path(&self, id: u32) -> Option<&str> {
+        self.requests.get(&id)?.as_deref()
+    }
+
+    pub(crate) fn replace(&mut self, commands: &mut Commands, id: u32, old: Entity) {
+        commands.entity(old).try_despawn();
+        self.replaced.insert(id);
+    }
+}
+
+/// A script edit of the base model, without substituting the authored MODL
+/// for a specialised ground or modded model when nothing was edited.
+pub fn edited_model<'a>(game: &'a fnv_game::Game<'_>, r: FormId) -> Option<&'a str> {
+    let base = fnv_game::functions::base_of(game, r)?;
+    match game.field_overrides.get(&(base, "MODL/".into())) {
+        Some(fnv_script::vm::XVal::Str(path)) => Some(path.as_str()),
+        _ => None,
+    }
+}
+
+pub fn collect_refreshes(mut batch: ResMut<ModelRefresh>, mut script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>) {
+    use fnv_extender::traits::*;
+    batch.requests.clear();
+    batch.replaced.clear();
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
+    let Some(mut sim) = sim else { return };
+    let queued = rt.game.take_rebuild_3d();
+    if queued.is_empty() {
+        return;
+    }
+    // Between script turns the game's stand-in world lacks created references and live enable states.
+    crate::script::with_world(rt, &mut sim, |rt| {
+        let game = &rt.game;
+        for r in queued {
+            if r == FormId::PLAYER_REF || !game.present(r) || game.culled(r) {
+                continue;
+            }
+            // Leave ordinary model selection (ground models, weapon mods) to its owner.
+            let path = game.ref_model(r).flatten().or_else(|| game.destruction_model(r)).or_else(|| edited_model(game, r));
+            batch.requests.insert(r.0, path.and_then(fnv_world::placed::archive_path));
+        }
+    });
+}
+
 pub struct ScriptDrawPlugin;
 
 impl Plugin for ScriptDrawPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<ModelRefresh>()
+            .add_systems(PreUpdate, collect_refreshes.before(crate::script_input::ScriptInputSet));
         app.init_resource::<ScriptDrawn>().add_systems(Update, (sync, follow).chain().in_set(PlaySet::Sync));
     }
 }
@@ -293,6 +356,7 @@ pub(crate) fn sync(
     cells: Cells,
     roots: Query<(), With<ScriptDrawnRoot>>,
     mut state: ResMut<ScriptDrawn>,
+    mut refresh: Option<ResMut<ModelRefresh>>,
     mut models: ModelCtx,
     fades: Option<Res<crate::fade::Fades>>,
 ) {
@@ -316,8 +380,16 @@ pub(crate) fn sync(
                     st.drawn.remove(&id);
                     info!("reference 0x{id:08X} no longer drawn by scripts (disabled or moved cell)");
                 }
-                Some(_) => {}
-                None if want => {
+                Some(_) if !refresh.as_ref().is_some_and(|b| b.requested(id)) => {}
+                _ if want => {
+                    let mut replacement;
+                    let d = if let Some(path) = refresh.as_ref().and_then(|b| b.path(id)) {
+                        replacement = d.clone();
+                        replacement.path = path.to_owned();
+                        &replacement
+                    } else {
+                        d
+                    };
                     let Some(model) = models.model(&d.path) else {
                         warn_once!("reference 0x{id:08X}: model {} could not be loaded", d.path);
                         continue;
@@ -368,7 +440,9 @@ pub(crate) fn sync(
                             // turns to the camera, as render streaming draws them (#2549).
                             let mut boards = nvf_assets::model::BakedBillboards::default();
                             let mut skins_posed = 0;
-                            for s in &model.shapes {
+                            let mut shapes = 0;
+                            for (_, s) in model.shapes_at_rest() {
+                                shapes += 1;
                                 let (mesh, shape) = clutter_pose::shape_mesh(posed.as_ref(), s, &mut models.meshes);
                                 skins_posed += usize::from(mesh != s.mesh);
                                 let (parent, shape) = posed.is_none().then(|| boards.place(&mut commands, root, &model, Affine3A::IDENTITY, s, ())).flatten().unwrap_or((root, shape));
@@ -386,30 +460,39 @@ pub(crate) fn sync(
                             if skins_posed > 0 {
                                 info!("clutter pose: 0x{id:08X} {}: {skins_posed} skinned shape(s) drawn from the posed bones", d.path);
                             }
-                            model.shapes.len()
+                            shapes
                         }
                     };
                     info!("reference 0x{id:08X} drawn (enabled at run time): {}, {shapes} shapes, in {cell:?}", d.path);
+                    if let Some(&(old, _)) = st.drawn.get(&id) {
+                        if shapes == 0 {
+                            commands.entity(root).try_despawn();
+                            continue;
+                        }
+                        if let Some(batch) = refresh.as_deref_mut() {
+                            batch.replace(&mut commands, id, old);
+                        }
+                    }
                     st.drawn.insert(id, (root, cell_e));
                 }
-                None => {}
+                _ => {}
             }
         }
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
     use super::*;
     use fnv_esm::raw::{write_subrecords, Subrecord};
     use fnv_esm::{LoadOrder, Plugin, Schema};
     use fnv_world::WorldIndex;
 
-    pub(crate) fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
+    pub fn sub(sig: &[u8; 4], data: Vec<u8>) -> Subrecord {
         Subrecord { sig: *sig, data, extended: false }
     }
 
-    pub(crate) fn record(sig: &[u8; 4], flags: u32, fid: u32, subs: &[Subrecord]) -> Vec<u8> {
+    pub fn record(sig: &[u8; 4], flags: u32, fid: u32, subs: &[Subrecord]) -> Vec<u8> {
         let payload = write_subrecords(subs);
         [&sig[..], &(payload.len() as u32).to_le_bytes(), &flags.to_le_bytes(), &fid.to_le_bytes(), &[0; 4], &15u16.to_le_bytes(), &[0; 2], &payload].concat()
     }
@@ -418,13 +501,13 @@ pub(crate) mod tests {
         [&b"GRUP"[..], &((24 + body.len()) as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 8], body].concat()
     }
 
-    pub(crate) fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    pub fn top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
         group(*sig, 0, body)
     }
 
     /// The plugins' side of a game over one synthetic plugin, decoded through the
     /// repository schemas (no game data; the builders follow menu/model/tests.rs).
-    pub(crate) fn play_over(groups: &[Vec<u8>]) -> PlayWorld {
+    pub fn play_over(groups: &[Vec<u8>]) -> PlayWorld {
         let hedr = [&1.34f32.to_le_bytes()[..], &0i32.to_le_bytes(), &0x800u32.to_le_bytes()].concat();
         let mut bytes = record(b"TES4", 1, 0, &[sub(b"HEDR", hedr)]);
         bytes.extend(groups.concat());
@@ -433,6 +516,72 @@ pub(crate) mod tests {
         let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
         let index: &'static WorldIndex = Box::leak(Box::default());
         PlayWorld(crate::PlayData { lo, schema, index, world: 0x3C, interior: None, eye: [0.0; 3], heading_deg: 0.0, pitch_deg: 0.0, auto_walk: 0.0, start_at_cell_spot: false, packages: false })
+    }
+
+    #[test]
+    fn update3d_drains_once_revalidates_and_prefers_the_reference_override() {
+        let mut sim = SimState::over_placed([crate::sim::placed_ref(701), crate::sim::placed_ref(702), crate::sim::placed_ref(703)]);
+        let mut script = ScriptState::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        game.field_overrides.insert((FormId(0x100), "MODL/".into()), fnv_script::vm::XVal::Str("new.nif".into()));
+        game.other.jip14.ref_models.insert(FormId(701), Some("own.nif".into()));
+        game.vheyes.rebuild.extend([FormId(701), FormId(702), FormId(703), FormId(998), FormId::PLAYER_REF]);
+        sim.world.set_enabled(FormId(703), false).unwrap();
+        let mut app = App::new();
+        app.insert_resource(sim).insert_resource(script).init_resource::<ModelRefresh>().add_systems(PreUpdate, collect_refreshes);
+        app.update();
+        let batch = app.world().resource::<ModelRefresh>();
+        assert_eq!(batch.ids().collect::<Vec<_>>(), [701, 702]);
+        assert_eq!(batch.path(701), Some(r"meshes\own.nif"));
+        assert_eq!(batch.path(702), Some(r"meshes\new.nif"));
+        app.update();
+        assert!(app.world().resource::<ModelRefresh>().ids().next().is_none());
+    }
+
+    #[test]
+    fn update3d_revalidates_created_references_in_the_played_world() {
+        let base = FormId(0x812);
+        let play = play_over(&[top(b"MISC", &record(b"MISC", 0, base.0, &[sub(b"EDID", b"TestPart\0".to_vec())]))]);
+        let mut script = ScriptState::over_plugins(play.lo.plugins);
+        let rt = script.rt.as_mut().unwrap();
+        let (forms, refs) = (rt.game.world.forms, rt.game.world.placed);
+        let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+        let id = sim.world.place(base, None, [0.0; 3], [0.0; 3], 1).unwrap();
+        crate::script::with_world(rt, &mut sim, |rt| {
+            rt.game.run_query("Begin Function {}\nUpdate3D\nEnd", fnv_game::game::RunCtx { self_ref: Some(id), ..Default::default() }).unwrap();
+        });
+        assert_eq!(rt.game.vheyes.rebuild, [id]);
+        assert!(!rt.game.present(id));
+        rt.game.field_overrides.insert((base, "MODL/".into()), fnv_script::vm::XVal::Str("part.nif".into()));
+
+        let mut app = App::new();
+        app.insert_resource(sim).insert_resource(script).init_resource::<ModelRefresh>().add_systems(PreUpdate, collect_refreshes);
+        app.update();
+        assert_eq!(app.world().resource::<ModelRefresh>().path(id.0), Some(r"meshes\part.nif"));
+        app.update();
+        assert!(!app.world().resource::<ModelRefresh>().requested(id.0));
+    }
+
+    #[test]
+    fn update3d_retires_only_the_replaced_tree_even_on_repeat() {
+        let mut world = World::new();
+        let other = world.spawn(RefVisual(72)).id();
+        let mut root = world.spawn(RefVisual(71)).id();
+        let mut batch = ModelRefresh::default();
+        for _ in 0..3 {
+            let child = world.spawn(ChildOf(root)).id();
+            let leaf = world.spawn(ChildOf(child)).id();
+            let next = world.spawn(RefVisual(71)).id();
+            batch.replace(&mut world.commands(), 71, root);
+            world.flush();
+            for old in [root, child, leaf] {
+                assert!(world.get_entity(old).is_err());
+            }
+            assert!(world.get_entity(other).is_ok());
+            assert_eq!(world.query::<&RefVisual>().iter(&world).count(), 2);
+            root = next;
+        }
+        assert_eq!(batch.replaced, HashSet::from([71]));
     }
 
     /// Issue #1618: what the console moved reaches a root drawn here through `RefRepose`
@@ -598,6 +747,7 @@ pub(crate) mod tests {
             missing_diffuse: None,
             block: 0,
             skin: None,
+            hidden_at_rest: false,
         };
         let model = PreparedModel {
             nodes: vec![node("Torso", None, Vec3::new(0.0, 0.0, 69.0)), node("Head", Some(0), Vec3::new(45.0, 0.0, 0.0))],

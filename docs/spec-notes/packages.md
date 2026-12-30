@@ -249,6 +249,41 @@ every PACK and IDLM subrecord of the six masters decodes with nothing left over
 - Packages "seem to be re-evaluated every 10 seconds", when a package completes, after the
   player waits (actors may then be moved to their package's location by unknown rules),
   and on `EvaluatePackage` / `ResetAI`.
+- **How often** [observed, #10408 and #10481]: in the loaded area about every 20 s. A changed
+  condition showed after 1.4 to 18.9 s over ten changes, and all the changed actors took it
+  up within about 1 s of each other (job `p152a_fixed_condition_beside_10408`; they had been
+  created together and evaluated at the same moments); a random
+  condition was drawn again about every 20 s and when a conversation ended (jobs
+  `p150a_random_package_beside_10408`, `p151_must_reach_random_package_10408`). Out of the
+  loaded area it took 20 to 125 s over eight changes (job
+  `p152b_fixed_condition_away_10408`). EvaluatePackage worked at once near the player, and
+  in three of four changes away from it (6.7 s in the fourth), and seems to start the 20 s
+  again: in 5 of 9 cases the next change came 40 or 60 s after the last call. When the player
+  came back, the actors chose again at once, and then about 19 and 38 s later; while the
+  player was away they changed at most once or twice in 90 to 140 s (job
+  `p157_coming_back_random_package_10408`). The wiki's 10 seconds are not what was seen.
+- **Must Reach Location** holds against a fixed condition that fails too: kept in all ten
+  waits (six in the loaded area of 23 to 43 s, four out of it), until EvaluatePackage
+  dropped it at once [observed: jobs `p152a_fixed_condition_beside_10408`,
+  `p152b_fixed_condition_away_10408`]. `Game::package_held` does the same until the location
+  is reached.
+- **How often, built** (`fnv_game::ai`):
+  - `PACKAGE_INTERVAL` (20 s) for the loaded area, the game's and `fnvtool`'s: each
+    actor's next choice counts from its last one, its choice at loading and
+    EvaluatePackage (`Game::package_chosen`). Actors loaded together so stay in step
+    [hypothesis: that this is why the original's were]. At most 8 take their turn in one tick,
+    the rest in the next ones [design].
+  - The actors of a cell that loads choose at once (`Game::cells_loaded_choose`). One enabled
+    or created there gets its first package within 1 s (`NEWCOMER_SCAN`) [design]; one that
+    walks in goes on at the loaded pace [design].
+  - Out of the loaded area the actor's own process update makes the choice, every 18 s in the
+    cell buffer, every 36 s in an interior behind a door of the loaded cells and every 120 s
+    elsewhere (§9.1, `fnv_ai::process`), and nothing in between;
+    an actor without such updates chooses every 120 s (`UNLOADED_PACKAGE_INTERVAL`) [design:
+    what the spread of 20 to 125 s follows is not known]. One on its way into the
+    loaded area chooses at the pace of those inside [design, #10408].
+  - At the end of a conversation between two actors both choose at once
+    (`Game::choose_package_next`), as an actor does after its talk with the player.
 - Schedules are in whole hours; either day and month, or day of the week.
 - Patrol (and Ambush with a linked-reference location) packages whose actor has no
   linked reference are invalid and are skipped. This holds for patrols located "near
@@ -407,6 +442,11 @@ location, in cell (radius ignored), near reference; the radius is editable.
     is a chain of one-point patrols to `XMarkerHeading` references 0x0A03A557-0x0A03A55A
     [observed: `fnvtool world refs`]; she gave each stop's talk with her back to the
     visitor. At a point it walks on from without waiting it does not stop to turn.
+    Whoever says a line to someone meanwhile, or is turned by a script's Look, turns to
+    that one first; the marker's heading (an idle marker's too) waits, and after a line it
+    is taken again while the actor still stands there (`Ai::face_listeners`, #10468)
+    [design]. After StopLook a heading already reached is not taken again: nothing turned
+    the body back in the original [observed: RingoRef, campaign `knockdown_look`].
     [design, #2526: `fnv_ai::goal::location_reference`, `carry::marker_heading`]
     Near reference, near linked reference, near object ID and near object type share
     the destination-reference resolver. `Goal::Near` retains the selected reference
@@ -525,6 +565,9 @@ location, in cell (radius ignored), near reference; the radius is editable.
   dealer, VWranglerRouletteDealerDealPackage 0x0017B41C from NVRouletteDealerMarker01
   reference 0x00161507 linked to the Roulette Table 0x00119E7E, stays at his marker's
   point and never sits; packages and references: FalloutNV.esm, `fnvtool esm decode`].
+  His script's Travel packages end at that marker too and do not put him on it: in
+  the first his clip's condition fails, and in the second he stands there already
+  [hypothesis] (furniture.md §7, Work spots).
   It gets on the furniture only when that is the chain's last point, and stands at the
   point otherwise [hypothesis: it is what tells the two dealers apart; the census of
   2026-12-11 finds the furniture last in 24 of the 27 such chains in FalloutNV.esm and
@@ -627,13 +670,27 @@ location, in cell (radius ignored), near reference; the radius is editable.
     `HarlandTalked` to 0 [observed: `fnvtool script decompile --form 0x0008F6FE`]. The
     package taken up afresh found the leaving player within 1200 units and outside the
     doorway box, walked them back into it (the walk of #2465, since removed), greeted,
-    and so on for every try: the player could not leave. Scripts count on it: Paladin Ramos's "Follow me" (INFO
+    and so on for every try: the player could not leave. Scripts count on it: Paladin Ramos's line (INFO
     000A3CE0, HVRamosEntryDialogPackage, activate distance 300) disables the controls
     and leaves the escort to the OnTrigger block of HVRamosTargetDialogTrigger, which
     moves Ramos and the player to HiddenValley02 and gives the controls back only
     while the player is inside the box; the box ends 218 units from Ramos's wait
     marker, so a player greeted at 296 units stood outside it for good (issue #2453)
-    [observed: the scripts, `fnvtool script decompile --form 15E57A`]. **No
+    [observed: the scripts, `fnvtool script decompile --form 15E57A`]. The same holds
+    for an actor already on its way: a player who steps into the trigger location and
+    out of it again (through a room's opening, not a load door) before the actor gets
+    there is not talked to outside it; the actor goes back to its wait location and
+    waits for the trigger location again (`AiEvent::TalkTargetOutOfTrigger`), the rule
+    above applying whenever the talk is due (cases 1 and 2 with the flag off). A player
+    who sneaked past Ramos into his office was talked to there, and agreeing to follow
+    him left the controls off for good (issue #10422; in our game, player report
+    R-7F4XTH23). The original does the same: with the player out of the box (his
+    office twice, the north hall once) Ramos came within 40 units, turned round, walked
+    back to his place and said nothing, with no second try in 80 s; when the player
+    walked back towards him the talk opened with him 216 units away [observed: captures
+    p153b, p153c, p153d; observer check 10422-dialogue-target-leaves-the-trigger].
+    Whether the controls come back after that talk is still to be seen (the run
+    crashed; it is being repeated). **No
     HeadTracking**: speaker and target "will not be forced to look at each other by the
     package". FOV: the dialogue menu's zoom when the target is the player. Topic: the
     first topic of a conversation between two NPCs, or the Say To line.
@@ -942,11 +999,27 @@ use?"; Combat Package Flags "travel behavior on the way to the fire location, th
   target's base form or object type in the area around location 1 (nearest to the
   location, not to the actor; with an "in cell" location, nearest to the actor: #6936,
   The King took a floor mattress a floor below the suite chair his package names) that
-  no other actor uses or is going to (with Sit Down, only furniture to sit on); a base form that is an
-  ingestible (the Stealth Boys of Lonesome Road) it uses from its inventory where it
-  stands, if it carries one. It goes there and uses it: furniture it sits or lies on (the
-  engine's furniture code); anything else (a marker) it stands at, facing the way the
+  no other actor uses or is going to (with Sit Down, only furniture to sit on). It goes
+  there and uses it: furniture it sits or lies on (the engine's furniture code); an
+  activator it activates (#7376); anything else (a marker) it stands at, facing the way the
   object faces, and its goal is met [hypothesis for all of this].
+- **Items that are used up** (an ingestible: the Stealth Boys of Lonesome Road) it uses
+  at location 1, one it carries, else one it finds and takes there first
+  (`Ai::take_to_use`, #7376) [hypothesis; the Combat Package Flags page has it travel
+  before the package's normal behavior, and the issue's author cites the wiki's Use Item At
+  Package, a page not in the export and not read here]. Before #7376 it used a carried one
+  where it stood, and with none it was done at once. Without a way to location 1 it uses
+  none now: the package is set aside like any other.
+- **Where it looks and what it may do** (#7376): location 2 is the search area when the
+  package has one that is not "at package location", else the area around location 1; Allow
+  Stealing, Buying and Killing mean what they mean for a Find: an owned item is taken only
+  with the first (before, always), a vendor's stock is bought with the second, and someone
+  who carries one is attacked with the third and robbed once dead [hypothesis: all of it].
+  No Use Item At of the masters has a location 2 or one of these flags (§2), so only
+  mods' packages change by it.
+- **Not built** (#7376): with Sit Down and something other than furniture to use, finding
+  a chair near it to use it from; one package of the masters has Sit Down and names a
+  marker, and what its actor does in the original is not captured.
 - **On furniture the package is under way, not done** (#9793): the actors on theirs read
   procedure 28 (or 2), never 17 (§4) [observed], and an end script does not run on arrival:
   Montgomery under DLC02MontgomeryInitiallyLeaves was on its furniture for 61 s, and
@@ -1387,10 +1460,14 @@ packages, packages in no list, placed actors whose base lists packages).
   conditions (two packages point to yes, §3). Captures to make: a Find package for an item in plain sight, watched for
   longer; an Ambush package given to a creature the player is an enemy of; a Flee
   package whose target is hostile.
-- The re-evaluation interval (the wiki's "seem to be every 10 seconds"; switches were
-  seen 0.4 to 25.6 real seconds after a boundary, §4), whether it runs on real or game
+- The re-evaluation interval is **answered** (20 s in the loaded area, §3; switches were
+  seen 0.4 to 25.6 real seconds after a boundary, §4). Open: whether it runs on real or game
   time (every capture used timescale 30), and how the game treats actors in unloaded
   cells (three switched in one sample).
+- How long a random condition's answer holds (function 77, GetRandomPercent): ours draws it
+  again at every choice, also for the package that is running, as the original does about
+  every 20 s in the loaded area [observed: #10408, §3]. Far from the player too, more
+  rarely, and at once when the player comes back [observed: §3].
 - Schedules: a starting hour with duration 0 is no longer open: that whole hour (§1,
   #9863; `fnvtool ai packages` lists the packages and their actors under
   `starting_hour_duration_0`). Open: a duration without a starting hour (358 packages: since
@@ -1413,7 +1490,7 @@ packages, packages in no list, placed actors whose base lists packages).
   above did after 0.12 game hours [observed]. The runtime drops it at the first choice
   once it has read DONE for 14.4 s, 0.12 game hours at TimeScale 30 (`ai::FINISHED_SCRIPT_PACKAGE_HOLD`,
   `Game::select_package`; issue #5175) [observed: both packages have no schedule
-  duration; Ringo's 600 loops are about 10 s, which a drop at the next choice, 0 to 10 s
+  duration; Ringo's 600 loops are about 10 s, which a drop at the next choice, then 0 to 10 s
   after the goal, could undercut; the Use Item At package's 0.12 h is the one length
   seen]. Before, it went at the very next choice. Whether one that is not done ever goes without
   ResetAI or RemoveScriptPackage is open: EvaluatePackage kept a sandbox one (od_08).
@@ -1896,6 +1973,70 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   load door from indoors out; and the first package without an hour jump (expected within the Low level's 120 s,
   §9.1 [hypothesis]), and the player walking up to the town.
 
+### 8.2 Walks not skipped on arrival (issue #9505)
+
+Three TTW player reports (R-4VJ3KLF2, R-ME75EUE2 on 0.10.2, and R-GV8EPM2N). In our game, from
+their logs: the arrival put two kinds of actor where the original most likely does not.
+
+- **Colonel Autumn** (MQ05, Project Purity): he was enabled by stage 75 just before the player
+  came in. His `MQ05.AutumnTrigger` was still 2, so his scene packages did not apply yet and
+  his fallback `ColonelAutumnBaseWander` was current. The arrival put him at a wander spot 214
+  units from his placed spot. His script then chose the interrogation of Dad, and he held it
+  from 365 units, across the room.
+  - **What is built** [design]: a sandbox's or wander's walk to a spot of its own area
+    (`Doing::Wandering`) is not skipped. The actor is in its area already, and where in it is
+    a random choice of ours, not a place the original was seen to show.
+  - Unchanged: a walk into the area, and one to furniture or an idle marker (Cass at the bar,
+    the settler on his stool, §8). So Autumn stays where the data has him.
+  - Not built: a rule for "enabled just now, its script not run yet". The wander rule covers
+    the cases seen. A fallback package that sends an actor to furniture in that frame would
+    still be taken up [hypothesis: whether the original runs such an actor's script before
+    its first package choice is not known].
+- **MS01's super mutants** (Big Town, after a fast travel from Little Lamplight): on
+  `MS01SuperMutantTravelToBigTown`, they were put in the town, 6,167 to 8,201 units from
+  where they stood.
+  - Until #9505 the arrival did nothing with time. A fast travel's hours walk nobody; the
+    arrival put whoever was near the player at the end of their walk.
+  - **The original** [observed: TTW, 2026-12-29, `docs/spec-notes/fast-travel.md` §4 (draft
+    pull request #10672), captures p193c, p193b, p194a, p195a, p185d, p185e]: far actors do
+    not walk for the hours of a fast travel.
+    - Three super mutants 6,900 to 8,900 units from the arrival point, on their travel
+      package, stood 261, 82 and 144 units from their old places at the first reading after
+      the loading screen. They were in the same places after 0.17, 0.76, 2.00 and 12.01 hours,
+      and from then on walked, about 95 units a second.
+    - With the player 98,839 units away and no trip, they did not move at all: not when
+      GameHour was set ten hours on, nor over ten hours at a high TimeScale.
+    - Not known: what moves them that short way at arrival. Measured for these three only.
+  - **What is built**: on the player's own trip behind a loading screen (`Ai::arrive_after`),
+    a walk is skipped only when the actor could have walked it in play since its package
+    began. That is the game hours since then less the trip's own, as seconds of play at the
+    TimeScale, at its walking speed [design: the original walks an actor out of sight at
+    about a walk's pace, Malcolm Holmes, `fnv_ai::process`]. A trip's hours carry nobody
+    along its path [observed: above]. Otherwise it walks from where it is, in sight, and the
+    log says `walks it on arrival (…)`.
+    - The short shift at arrival (82 to 261 units) is not explained and not built.
+  - When the package began (`Game::package_age_hours`):
+    - a change of package: the time of the change;
+    - an actor enabled in play: its first package began no earlier than the enabling;
+    - the limit holds only for a package already running before the trip, which is what
+      p193-p195 and p185 measured;
+    - a package that changes in the arrival itself (the hour moved on in the trip) is not
+      limited, and the actor is put at its place as before. Boone is at his post on a fast
+      travel to Novac in the evening [observed: the owner, #1208; smoke
+      `arrive-fast-travel-boone`]. The original also puts far actors at a new package's place
+      at once after a jump of the clock (p71a, §9). A first version of #10625 allowed such a
+      package no walk [design], and Boone and Manny Vargas walked 3,829 and 964 units in
+      sight [observed: in our game, the coordinator's run of that scene];
+    - an actor there all along on its first package: not known, and it is put at the place
+      as before (§8).
+  - Not timed: a script's jump of the clock (§9, the original puts the far ones at the new
+    place at once), the first update of an actor never seen (§8.1), and the far side of a
+    seamless door.
+  - Our first rule counted the trip's hours as time to walk. It did not keep the raid out of
+    the town [observed: in our game, the coordinator's run of smoke
+    `ttw-big-town-raid-marches` on #10625: `MS01.trained` 1, a fast travel to Big Town's
+    marker 0x0A0032F3 of 10.33 game hours, the mutants put in the town as in the report].
+
 ## 9. A script moving the clock (issue #2353)
 
 - **The case** [documented: `fnvtool script decompile`, FalloutNV.esm]: Doc Mitchell's last
@@ -1909,7 +2050,7 @@ PLAYERLAYMINE 56; the other PLAYER… topics have none.
   00:00-08:00, in GSHouseInterior03 [documented: `fnvtool ai day`, `ai show`]), and then
   the clock jumps to 08:00. A write to GameHour only stores the value
   (`fnv_sim::World::set_global`); before #2353 nobody chose again until its periodic turn
-  (§3, up to 10 s on) and then walked from its night place [hypothesis from the code:
+  (§3, up to 10 s on, then) and then walked from its night place [hypothesis from the code:
   the issue's chain, not seen in a run; players reported Easy Pete out of place].
 - **What the original does** [observed: job `p71a_low_process_interval_9141`]: everyone far
   away chooses at once. After `set GameHour` twelve indoor actors out of the loaded area
@@ -1991,7 +2132,22 @@ Five people of the Mojave read every 0.5 s with the player indoors far away [obs
 - At a fast clock neither period holds: at TimeScale 600 the new package came 0.02 to 0.14
   game hours after its hour at level 3 and up to 0.30 at level 2, and at 150 within 0.05
   [observed: the same jobs, p71a]. What shortens it is open.
-- Ours has no Mid-Low level: such an actor goes by the Low level's 120 s [design].
+- **What is built** (#9141) [design, after the measurement]: an actor in an interior behind a
+  door of the loaded cells that the cell buffer does not hold is at a Mid-Low level of its own
+  (`fnv_ai::ProcessLevel::MidLow`), updated every 36 s: it chooses its package and walks the
+  time owed then. Before, it went by the Low level's 120 s (with its first update within 18 s
+  of the handover, #3052, which stays).
+  - The cell buffer (ours Mid-High: exteriors the player left for an interior, an interior
+    the player has been in) keeps the wiki's 18 s for both. The measured level 2 was the
+    unvisited interiors behind the loaded doors (observer-jip-audit-2026-10-25.md §3.1), not
+    the buffer, and level 1's choice was not measured. So it is left as it was.
+  - That the walk keeps the update's pace at Mid-Low is [hypothesis]: only the choice was
+    measured. A far actor still walks the whole time owed in steps of 0.5 s, so its path is
+    the same, and only how often it moves changes.
+  - For schedules: a person indoors next to where the player is takes the new hour's package
+    up to 36 s late, not up to 120 s. A `set GameHour` or an EvaluatePackage still makes them
+    choose at once (§9).
+  - Not modelled: the shorter delays at a fast clock (above). No rule is made for them.
 
 ## 10. A Find package for the player: Cachino in Gomorrah (issue #2473)
 

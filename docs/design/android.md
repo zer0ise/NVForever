@@ -104,7 +104,7 @@ updater (`crates/nvf-launcher/src/update.rs`):
 
 ## Loading and process lifetime
 
-[documented: `engine/nvforever/src/handoff.rs`] The desktop engine starts a new process to
+[documented: `engine/nvf-platform/src/handoff.rs`] The desktop engine starts a new process to
 load a save or return to the main menu, waiting for pending save writes first.
 
 [design] Android has no game executable to spawn. The engine asks a non-exported restart

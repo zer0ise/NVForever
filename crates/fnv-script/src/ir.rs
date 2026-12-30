@@ -464,7 +464,15 @@ pub enum XExpr {
     Binary { op: XOp, l: Box<XExpr>, r: Box<XExpr> },
     /// `l -> key`: a string map's element.
     Member { l: Box<XExpr>, key: String },
-    Assign { op: XAssign, target: Box<XExpr>, value: Box<XExpr> },
+    Assign {
+        op: XAssign,
+        target: Box<XExpr>,
+        value: Box<XExpr>,
+        /// A `set` line read with the extender's grammar, not a `let`: a call on an empty
+        /// reference in it gives 0 (docs/spec-notes/scripts.md §4.2).
+        #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+        classic: bool,
+    },
     /// A lambda [documented: Lambda]: `(begin function {params} … end)` (its statements in
     /// `body`) or `{params} => expr` (`value`, returned as SetFunctionValue would). Its
     /// parameters and every variable it names are the enclosing script's.

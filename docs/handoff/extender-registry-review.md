@@ -457,7 +457,7 @@ The 294 remaining commands account for 626 references.
 | ForceStopIdle, IsAttacking | [Idle handling](../../crates/fnv-extender/src/nvse_plugins.rs) leaves pending loads on a view-specific stop. [Attack checks](../../crates/fnv-extender/src/nvse_gaps.rs) cover only three animation actions. |
 | GetAddedItemRefShowOff, GetFormRefs | [OnAdd](../../crates/fnv-game/tests/showoff_on_add.rs) can return a temporary reference shared by stacks. The [form query](../../crates/fnv-extender/src/nvse_gaps.rs) ignores IncludeExteriors. |
 | ShowQuantityMenu | The [original probe](../spec-notes/jip-world-12.md) returned 1 on open. The [handler](../../crates/fnv-extender/src/nvse_jip12.rs) returns 0 even when the menu opens. |
-| GetAnimationAttributes, SetAnimTextKeys | [Sequence metadata](../../crates/fnv-extender/src/nvse_knvse.rs) reports group -1. [Playback](../../engine/nvforever/src/anim_sounds.rs) reads clip keys independently of script changes. |
+| GetAnimationAttributes, SetAnimTextKeys | [Sequence metadata](../../crates/fnv-extender/src/nvse_knvse.rs) reports group -1. [Playback](../../engine/nvforever/src/anim_sounds.rs) uses the script's keys in the engine's own movement and weapon clips, not in special idles, furniture and jump clips. |
 | GetProjectileTraitNumeric, SetWeaponProjectile | The [VM](../../crates/fnv-script/src/vm/jip.rs) and [generic setter](../../crates/fnv-extender/src/nvse.rs) skip record type checks. [Launch selection](../../crates/fnv-game/tests/jip7.rs) sees a valid override. |
 | GetIsLAA | The [64-bit engine](../../crates/fnv-extender/src/nvse_gaps.rs) deliberately reports large-address support. |
 
@@ -569,16 +569,51 @@ After #8563, `ysigettagtrait` joins the reviewed spellings. The test
 `ysi_get_tag_trait_resolves_quick_loot_forms_and_receivers` in
 `ysi_filename_source.rs` covers the empty-string fallback for missing icons.
 
-All **3,629** spellings in `crates/fnv-game/data/extender_registry.tsv` are now
-classified with zero `unreviewed` rows remaining:
+### Follow-up review of the 383 uncertain spellings
 
-| Status | Registry spellings |
-| --- | ---: |
-| `implemented` | 1,933 |
-| `partial` | 1,023 |
-| `review` | 383 |
-| `stub` | 190 |
-| `intentional` | 98 |
-| `source-text` | 2 |
-| `unreviewed` | 0 |
-| **Total** | **3,629** |
+Of the 383 spellings, 26 moved to `implemented`, 13 to `partial`, nine to
+`stub` and two to `intentional`. The other 333 needed more evidence at that point.
+These changes describe existing handlers and leave dispatch unchanged.
+
+The first seven were the commands used by the Talon and VNV scan.
+`Update3D`, `RefreshCurrentClimate` and `StopSoundAlt` return zero without
+performing the requested action. The original sound probe checked playback
+only on the same tick. `SetAngleEx` omits player camera pitch,
+`SetMaterialPropertyValue` misses separately spawned body meshes, and
+`RunScript` bypasses session script overrides. For `ListRemoveNthForm`,
+the original probes confirmed that negative indices remove an item but
+did not establish which position they select.
+
+### Nuclear Sunset follow-up
+
+Nuclear Sunset 1.0.2.2 profile A contained 252 plugins. The plugin scan
+flagged 40 entries from the 333 still under review. A separate search of
+783 loose NVSE scripts added 22 candidates. Counts describe source references,
+not execution. Three compiled units using extender opcodes lacked source.
+The scanner groups aliases under canonical names. For example, Sweet Scarcity
+used `SetSeenDataEventHandler` and the scanner counted it under
+`SetJohnnySeenDataEventHandler`. The 62 entries include both names.
+
+Four entries moved to `implemented`, six to `partial` and 52 remain in
+review. The new tests cover marker names, furniture use, arcsine clamping,
+inherited UI coordinates, light offsets and list iteration after edits.
+They exercise NVForever. Original-game comparisons rely on existing probes.
+
+After review, six spellings returned to `review`: the four unprobed NX aliases,
+`IsAmmoEquipped` and `GetAngularVelocityAlt`. This leaves 54 reclassified and
+329 awaiting evidence. The table below records the earlier scan before those
+corrections and subsequent changes on main.
+
+The table counts registry spellings separately from the October Talon and
+VNV scan. Nuclear Sunset is excluded from those two scan columns.
+
+| Status | Registry spellings | Scanned commands | Source references |
+| --- | ---: | ---: | ---: |
+| `implemented` | 1,965 | 615 | 49,572 |
+| `partial` | 1,040 | 187 | 10,228 |
+| `review` | 323 | 1 | 9 |
+| `stub` | 199 | 12 | 167 |
+| `intentional` | 100 | 1 | 3 |
+| `source-text` | 2 | 0 | 0 |
+| `unreviewed` | 0 | 0 | 0 |
+| **Total** | **3,629** | **816** | **59,979** |

@@ -197,9 +197,9 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 - Limits: a guest's blasts are rate-limited by the host's guard to a burst of 24 and
   12 a second (a volley or a thrown handful, each with a water splash beside it).
 - A placed mine goes off in the host's world alone, so its blast is sent like any other. For a guest's stand-in, the host trusts the guest's own clamped Explosives skill and Light Step flag (`Trap::Skills`, `CoopSkills::clamped`) rather than verifying them as a cheat check, since a guest's character is its own [design].
-- Known limits: destructibles' stage blasts and gas clouds' blasts stay in their own
-  game, as they do outside co-op: each game runs the destructible stages its own shots and
-  fires cause (nothing replays them), so sharing a stage blast would show it twice. The missile and Meltdown legs are covered by unit tests only.
+- A destructible's stage blast goes from the host to the guests, whose games follow the
+  host's destruction stages and set off none themselves (required feature 5574,
+  docs/spec-notes/destruction-stages.md §5). The missile and Meltdown legs are covered by unit tests only.
 - A guest's Meltdown: the guest's stand-in holds no perks, so the guest's state carries
   `more_flag::MELTDOWN` (0x10, net `VERSION` 162) while its player has the perk. For an
   Energy Weapons kill by that guest the host gives off one Meltdown explosion at the killer's
@@ -214,7 +214,8 @@ A refused action is dropped and counted (`Session::guard_stats`). A guest's stat
 
 - [design] A guest's game decides its player's hits and sends each to the host, which applies
   it to the one world's actor. A hit carries what it was beyond its damage (required
-  feature 7765 revision 1): a flag byte (a sneak attack), the ammunition of a shot, the
+  feature 7765 revision 1): a flag byte (a sneak attack; with
+  required feature 5574, a gas cloud and whether it is set alight), the ammunition of a shot, the
   explosion a blast's hit is, the weapon poison the hit gave, and where it struck with the way
   it was going. Nothing is carried that the host can read from its own records.
 - What the host does with it, as its own hit would: the weapon's object effect (or, for a blow
@@ -402,3 +403,44 @@ ends. Issue #7762 (superseding #6567).
   that rate limit.
 - **Wire.** One new reliable item, kind 0x17 (`nvf_coop::loot::Loot`); the setting itself needs no
   wire change. Negotiated games require feature 7762 revision 2 (see coop-net-core.md).
+
+## How a staked darts or pool match ends (#5457) [design]
+
+Each game moves only its own player's caps, so every seat has to settle alike.
+
+- **One word for all.** The board's or table's owner keeps the match, decides how its stake ended
+  and says it in its view (`coop_tables::StakeView::end`); every seat pays itself by that
+  (`stake::End::pays`):
+  - *won*: the winners share the pot;
+  - *left*: a player who left loses its stake to the others, in equal parts, rounded down;
+  - *back*: a player is gone without a word, and every player takes its own stake back.
+
+  Only the seats the stake was agreed with count, each once; an end that names no seat
+  gives every stake back, so no word of the owner's pays out more than the pot.
+- **Gone without a word** is a player out of the session after the 120 s wait, or one whose game
+  started again inside it: the new run comes from a save and never paid. The host sees a guest's
+  game start again (`Event::Restarted`: a new token, or its states count from the start) and tells
+  the other guests with a table view from that player for everyone, of one byte, the number of
+  that restart. It says them all again to a guest whose stream started again; a number heard
+  before does nothing. A guest's own message of that kind is refused.
+- **A new host run.** A host that crashed and hosts again numbers its streams from a new random
+  start, while a running one counts up by one for each Hello; so a guest finds it by itself
+  (`Event::HostNewRun`). Every staked match still open is then off, the ones between guests too:
+  what the old run was passing on is lost, and the new one may number the players anew. A
+  number within 1024 of the old one, either way, is taken for the same run (a late frame, or
+  Hellos the host heard meanwhile), so about one new run in 32 is not noticed.
+- **The owner gone.** The seats then go by what the host passed on: the owner said it left (its
+  stake is shared), its game started again or it is out of the session (every stake goes back).
+- **Close Lobby at a guest's table.** While the host has caps at stake or a
+  positive offer still open, leave the lobby running. The owner may already
+  have paid a win whose view is on the way. Finish or leave the match, then
+  ask to close again. There is no queued close to cut off the table's Leave.
+  Ending split screen still closes its private lobby immediately.
+- **The session over.** Every game takes its own stake back at once, and a guest's autosave
+  waits for it (`leave::holds_for_stake`), so the save has the caps.
+- **A lost link.** While a seated player's link is lost, a staked match takes no throw and no
+  shot, so no pot is won with a stake that may never have been paid. Leaving still works.
+- **The wire.** The table games' feature, 7767, is at revision 2: the stake in a table's view is
+  part of its contract and has a new layout, and a build that settles by itself may not share a
+  table.
+- Fillet races keep their own rules.

@@ -21,23 +21,6 @@ labels = [
 why = "the lane's per-batch GPU stamps read 0.000 ms on the bench's card. The bounce light issues (#3009, #6471) are about the feature, not about this measurement; rtgi-live-torch-ring measures the same budget and passes"
 
 [[mark]]
-scenario = "ai-packages"
-labels = [
-  "fnv.ai.reach/1 actor_package_pairs = 15603",
-  "fnv.ai.reach/1 verdicts.stays where it is = 1571",
-  "fnv.ai.reach/1 verdicts.never chosen: needs a linked reference the actor lacks = 2810",
-  "fnv.ai.reach/1 verdicts.nowhere to go: the location is the player, who is nowhere yet = 177",
-  "staying as on main 2026-10-11: 1,602",
-  "staying as on main 2026-10-11: 1,602",
-]
-why = "counts of 2026-10-10 and 2026-10-11 that later package work moved. Someone with the data has to explain each change from the commits and then write today's figures. #8851 (closed) explained one other count of this scenario, never chosen, and none of these"
-
-[[mark]]
-scenario = "detection-game"
-labels = ['detection: GSSettlerAM 00104F0A → the player: \w+ → detected']
-why = "sight rays stopped passing through walls on purpose; whether the original's settler detects the player here is not captured. No open detection issue asks about this scene"
-
-[[mark]]
 scenario = "combat-violet"
 labels = ['attack anims summary.*2hrattack3\.kf', "a dozen 'Violet hits the player for 44.7'"]
 why = "the first names the hip-fire clip, and she aims down the sights at that range by design (combat-ai.md §10.6), so the check needs a rewrite; the cause of the second (8 hits) was never looked at. No issue names the scenario's figures"

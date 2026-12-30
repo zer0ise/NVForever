@@ -48,13 +48,23 @@
 //! as the sets are ordered only where they share data, and one may be open because it waits
 //! for a system of another: the frame is held by one of those named, not surely by the first.
 //! The names are fixed texts: no path, no name and nothing typed is in it.
-//! While frames come it costs a dozen atomic stores a frame; the processor times and the
-//! memory are read only in a stall, by this thread.
+//! `systems running` names the systems themselves, each with its thread (system_marks.rs,
+//! #9544), those found most often first: one found in every look is the one that hangs. They
+//! are marked only in the run after one that stalled, as marking costs time in every frame
+//! ([`said_stall`]); in any other the line says that they are not.
+//! While frames come it costs a dozen atomic stores a frame, and a few for each system run;
+//! the processor times and the memory are read only in a stall, by this thread.
+//!
+//! **Under a loading screen** (#9544) [design]: the stall is said after a minute, as a slow
+//! machine can take long over a frame there, but a player who sees it hang closes the game
+//! sooner (one after 14 s, and the log said nothing). So after [`LOAD_LOOK_SECS`] the log
+//! gets the looks so far, once, as an information and not as a stall, with no dump asked.
 //!
 //! Test aid `NVF_PLAY_TEST_STALL=<seconds>:<length>`: the main thread sleeps `length`
 //! seconds once, `seconds` after the first frame, as a frozen main loop would. With
 //! `:render` after the length the render thread sleeps, in its `Prepare` set, and the main
-//! thread waits for it.
+//! thread waits for it. With `:redraw` the third part changes the second's meaning: that many
+//! redraw requests of the window are lost (`bevy::winit::lost_redraw`, #10813).
 
 use crate::profile::{threads_cpu, threads_secs, ThreadCpu};
 use bevy::app::MainScheduleOrder;
@@ -63,6 +73,7 @@ use bevy::prelude::*;
 use bevy::render::nvf_waits::{self, main_stage, Spot, MAIN, RENDER};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use nvf_play::mem_status::MemNow;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -72,6 +83,13 @@ pub const STALL_SECS: f32 = 10.0;
 
 /// [design] Allow a minute after frames one and two or during an active load.
 const LOAD_STALL_SECS: f32 = 60.0;
+
+/// [design] Seconds without a frame during a load after which the log says what the threads
+/// are in, before it is called a stall (module notes).
+const LOAD_LOOK_SECS: f32 = 8.0;
+
+/// [design] The systems named in a line, the ones found most often.
+const NAMED_SYSTEMS: usize = 8;
 
 /// [design] Seconds without a frame from which the watch looks at what the threads are in.
 const QUIET_SECS: f32 = 1.0;
@@ -102,13 +120,16 @@ struct Watch {
     seen: u64,
     since: Option<Instant>,
     stalled: bool,
+    /// The load's early look was told ([`Turn::Loading`]).
+    looked: bool,
     asked: bool,
 }
 
-/// What happened this look: a stall began (seconds since the last frame), or ended
-/// (seconds it lasted).
+/// What happened this look: a load has drawn no frame for a while, a stall began (both:
+/// seconds since the last frame), or it ended (seconds it lasted).
 #[derive(Debug, PartialEq)]
 enum Turn {
+    Loading(f32),
     Stalled(f32),
     Over(f32),
 }
@@ -117,6 +138,7 @@ impl Watch {
     fn look(&mut self, frames: u64, loading: bool, now: Instant) -> Option<Turn> {
         if frames != self.seen {
             self.seen = frames;
+            self.looked = false;
             let lasted = self.since.replace(now).map(|t| now.duration_since(t).as_secs_f32());
             return std::mem::take(&mut self.stalled).then(|| Turn::Over(lasted.unwrap_or(0.0)));
         }
@@ -124,9 +146,14 @@ impl Watch {
         let since = self.since?;
         let limit = if frames <= 2 || loading { LOAD_STALL_SECS } else { STALL_SECS };
         let gap = now.duration_since(since).as_secs_f32();
-        (!self.stalled && gap >= limit).then(|| {
+        if !self.stalled && gap >= limit {
             self.stalled = true;
-            Turn::Stalled(gap)
+            return Some(Turn::Stalled(gap));
+        }
+        let look = loading && frames > 2 && !self.stalled && !self.looked && gap >= LOAD_LOOK_SECS;
+        look.then(|| {
+            self.looked = true;
+            Turn::Loading(gap)
         })
     }
 
@@ -142,12 +169,13 @@ struct Look {
     render: Vec<&'static str>,
     /// The spots somebody is in, with how many are.
     under_way: Vec<(&'static str, u32)>,
+    systems: Vec<String>,
 }
 
 impl Look {
     fn now() -> Look {
         let spots = nvf_waits::SPOTS.iter().chain(&nvf_play::waits::SPOTS);
-        Look { main: MAIN.name(), render: RENDER.open(), under_way: under_way(spots) }
+        Look { main: MAIN.name(), render: RENDER.open(), under_way: under_way(spots), systems: crate::system_marks::running() }
     }
 }
 
@@ -157,10 +185,11 @@ fn under_way<'a>(spots: impl Iterator<Item = &'a &'static Spot>) -> Vec<(&'stati
 
 /// How many looks found a name, and the most found inside at once.
 #[derive(Default)]
-struct Tally(Vec<(&'static str, u32, u32)>);
+struct Tally(Vec<(Cow<'static, str>, u32, u32)>);
 
 impl Tally {
-    fn add(&mut self, name: &'static str, inside: u32) {
+    fn add(&mut self, name: impl Into<Cow<'static, str>>, inside: u32) {
+        let name = name.into();
         match self.0.iter_mut().find(|(n, ..)| *n == name) {
             Some((_, looks, most)) => {
                 *looks += 1;
@@ -168,6 +197,15 @@ impl Tally {
             }
             None => self.0.push((name, 1, inside)),
         }
+    }
+
+    /// The `n` names found most often, and how many more there are.
+    fn most(&self, n: usize) -> String {
+        let mut found: Vec<_> = self.0.iter().collect();
+        found.sort_by_key(|(_, looks, _)| std::cmp::Reverse(*looks));
+        let more = found.len().saturating_sub(n);
+        let shown = Tally(found.into_iter().take(n).cloned().collect());
+        if more > 0 { format!("{shown} and {more} more") } else { shown.to_string() }
     }
 }
 
@@ -194,13 +232,14 @@ struct Looks {
     main: Tally,
     render: Tally,
     under_way: Tally,
+    systems: Tally,
     threads: Option<Vec<ThreadCpu>>,
     files: fnv_vfs::ReadStats,
 }
 
 impl Looks {
     fn start(now: Instant) -> Looks {
-        Looks { since: now, looks: 0, main: Tally::default(), render: Tally::default(), under_way: Tally::default(), threads: threads_cpu(), files: fnv_vfs::read_stats() }
+        Looks { since: now, looks: 0, main: Tally::default(), render: Tally::default(), under_way: Tally::default(), systems: Tally::default(), threads: threads_cpu(), files: fnv_vfs::read_stats() }
     }
 
     fn add(&mut self, look: Look) {
@@ -212,24 +251,54 @@ impl Looks {
         for (name, inside) in look.under_way {
             self.under_way.add(name, inside);
         }
+        for system in look.systems {
+            self.systems.add(system, 1);
+        }
+    }
+
+    /// The systems found, or why there can be none (`system_marks::unmarked`).
+    fn systems(&self, unmarked: Option<&str>) -> String {
+        unmarked.map_or_else(|| self.systems.most(NAMED_SYSTEMS), str::to_string)
     }
 
     fn line(&self, now: Instant) -> String {
+        self.line_with(now, crate::system_marks::unmarked())
+    }
+
+    fn line_with(&self, now: Instant, systems_unmarked: Option<&str>) -> String {
         let cpu = self.threads.as_ref().zip(threads_cpu()).map_or_else(|| "unknown".to_string(), |(before, after)| threads_secs(before, &after));
         let files = fnv_vfs::read_stats().since(&self.files);
         format!(
-            "stall: in {} looks over {:.1} s: main thread: {}; render thread, sets open: {}; under way: {}; processor s: {cpu}; files read {} ({} MB), {} under way; {}",
+            "stall: in {} looks over {:.1} s: main thread: {}; render thread, sets open: {}; under way: {}; systems running: {}; processor s: {cpu}; files read {} ({} MB), {} under way; {}",
             self.looks,
             now.duration_since(self.since).as_secs_f32(),
             self.main,
             self.render,
             self.under_way,
+            self.systems(systems_unmarked),
             files.files,
             files.bytes / (1024 * 1024),
             fnv_vfs::reads_under_way(),
             MemNow::read()
         )
     }
+}
+
+/// How the lines begin that say that no frame came for a while.
+const STALLED: &str = "stall: the main loop has drawn no frame for ";
+const LOADING: &str = "loading: no frame for ";
+
+fn stalled_line(gap: f32, frames: u64) -> String {
+    format!("{STALLED}{gap:.0} s (after frame {frames})")
+}
+
+fn loading_line(gap: f32, frames: u64) -> String {
+    format!("{LOADING}{gap:.0} s under the loading screen so far (after frame {frames})")
+}
+
+/// Whether a run's log says so: the next run marks its systems (system_marks.rs).
+pub fn said_stall(log: &str) -> bool {
+    log.contains(STALLED) || log.contains(LOADING)
 }
 
 fn watch(request: &Path, dump: &Path) {
@@ -245,11 +314,18 @@ fn watch(request: &Path, dump: &Path) {
             looks.get_or_insert_with(|| Looks::start(now)).add(Look::now());
         }
         match turn {
+            Some(Turn::Loading(gap)) => {
+                info!("{}", loading_line(gap, frames));
+                if let Some(l) = &looks {
+                    info!("{}", l.line(now));
+                }
+            }
             Some(Turn::Stalled(gap)) => {
                 let ask = cfg!(windows) && !std::mem::replace(&mut w.asked, true);
                 let asked = ask && std::fs::write(request, dump.as_os_str().to_string_lossy().as_bytes()).is_ok();
                 warn!(
-                    "stall: the main loop has drawn no frame for {gap:.0} s (after frame {frames}){}",
+                    "{}{}",
+                    stalled_line(gap, frames),
                     if asked { format!("; the exit watcher is asked for a dump of the game ({})", dump.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()) } else { String::new() }
                 );
                 if let Some(l) = &looks {
@@ -314,7 +390,7 @@ pub fn plugin(app: &mut App) {
         );
         render.add_systems(Render, (move || RENDER.end(i)).after_ignore_deferred(set));
     }
-    if let Some((after, length, true)) = test_stall() {
+    if let Some((after, length, Stalled::Render)) = test_stall() {
         let mut first: Option<Instant> = None;
         let mut slept = false;
         render.add_systems(
@@ -331,38 +407,52 @@ pub fn plugin(app: &mut App) {
     }
 }
 
-/// The test aid's (seconds, length, whether the render thread sleeps).
-pub(crate) fn test_stall() -> Option<(f32, f32, bool)> {
+/// What the test aid holds up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stalled {
+    Main,
+    Render,
+    Redraw,
+}
+
+/// The test aid's (seconds, length, what is held up).
+pub(crate) fn test_stall() -> Option<(f32, f32, Stalled)> {
     parse_stall(&std::env::var("NVF_PLAY_TEST_STALL").ok()?)
 }
 
-fn parse_stall(text: &str) -> Option<(f32, f32, bool)> {
+fn parse_stall(text: &str) -> Option<(f32, f32, Stalled)> {
     let mut parts = text.split(':').map(str::trim);
     let (after, length) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
-    let render = match parts.next() {
-        None => false,
-        Some("render") => true,
+    let what = match parts.next() {
+        None => Stalled::Main,
+        Some("render") => Stalled::Render,
+        Some("redraw") => Stalled::Redraw,
         Some(_) => return None,
     };
-    parts.next().is_none().then_some((after, length, render))
+    parts.next().is_none().then_some((after, length, what))
 }
 
 /// One frame drawn in Last, and the test aid's sleep.
 pub fn frame(
     screen: Option<Res<nvf_play::loading::Loading>>,
     state: Option<Res<State<nvf_play::PlayState>>>,
-    mut aid: Local<Option<Option<(f32, f32)>>>,
+    mut aid: Local<Option<Option<(f32, f32, Stalled)>>>,
     mut first: Local<Option<Instant>>,
 ) {
     let loading = screen.is_some_and(|s| s.active()) || state.is_some_and(|s| *s.get() == nvf_play::PlayState::Loading);
     let frames = (HEARTBEAT.load(Ordering::Relaxed) >> 1) + 1;
     HEARTBEAT.store((frames << 1) | u64::from(loading), Ordering::Relaxed);
     let start = *first.get_or_insert_with(Instant::now);
-    let at = aid.get_or_insert_with(|| test_stall().filter(|(.., render)| !render).map(|(after, length, _)| (after, length)));
-    if let Some((after, length)) = *at {
+    let at = aid.get_or_insert_with(|| test_stall().filter(|(.., what)| *what != Stalled::Render));
+    if let Some((after, length, what)) = *at {
         if start.elapsed().as_secs_f32() >= after {
-            warn!("test aid NVF_PLAY_TEST_STALL: the main thread sleeps {length} s");
             *aid = Some(None);
+            if what == Stalled::Redraw {
+                warn!("test aid NVF_PLAY_TEST_STALL: the window's next {length} redraw requests are lost");
+                bevy::winit::lost_redraw::lose_redraws(length.max(0.0) as u32);
+                return;
+            }
+            warn!("test aid NVF_PLAY_TEST_STALL: the main thread sleeps {length} s");
             std::thread::sleep(Duration::from_secs_f32(length.max(0.0)));
         }
     }
@@ -384,10 +474,11 @@ mod tests {
     #[test]
     fn startup_and_loading_allow_slow_frames_but_report_hard_hangs() {
         let start = Instant::now();
-        for (frames, loading) in [(1, false), (2, false), (80, true)] {
+        for (frames, loading) in [(1, false), (2, false), (2, true), (80, true)] {
             let mut w = Watch::default();
             assert_eq!(w.look(frames, loading, start), None);
-            assert_eq!(w.look(frames, loading, start + Duration::from_secs(11)), None);
+            let early = (frames > 2).then_some(Turn::Loading(11.0));
+            assert_eq!(w.look(frames, loading, start + Duration::from_secs(11)), early, "said, but no stall yet");
             assert_eq!(w.look(frames, loading, start + Duration::from_secs(59)), None);
             assert_eq!(w.look(frames, loading, start + Duration::from_secs(61)), Some(Turn::Stalled(61.0)));
         }
@@ -398,9 +489,37 @@ mod tests {
         let start = Instant::now();
         let mut w = Watch::default();
         assert_eq!(w.look(20, true, start), None);
-        assert_eq!(w.look(20, true, start + Duration::from_secs(11)), None);
+        assert_eq!(w.look(20, true, start + Duration::from_secs(7)), None);
         assert_eq!(w.look(21, false, start + Duration::from_secs(12)), None);
         assert_eq!(w.look(21, false, start + Duration::from_secs(23)), Some(Turn::Stalled(11.0)));
+    }
+
+    /// The second player run of #9544 was closed 14 s into the hang, and a hang at the next
+    /// door is looked at anew.
+    #[test]
+    fn a_load_without_frames_is_looked_at_once_before_it_counts_as_a_stall() {
+        let start = Instant::now();
+        let at = |s: f32| start + Duration::from_secs_f32(s);
+        let mut w = Watch::default();
+        w.look(80, true, at(0.0));
+        assert_eq!(w.look(80, true, at(LOAD_LOOK_SECS - 0.5)), None);
+        assert_eq!(w.look(80, true, at(LOAD_LOOK_SECS)), Some(Turn::Loading(LOAD_LOOK_SECS)));
+        assert_eq!(w.look(80, true, at(14.0)), None, "once");
+        assert_eq!(w.look(81, true, at(15.0)), None, "a slow load is no stall that ended");
+        assert_eq!(w.look(81, true, at(25.0)), Some(Turn::Loading(10.0)));
+        assert_eq!(w.look(81, true, at(80.0)), Some(Turn::Stalled(65.0)));
+        assert_eq!(w.look(81, true, at(90.0)), None);
+    }
+
+    #[test]
+    fn the_systems_found_most_often_are_named_first() {
+        let mut t = Tally::default();
+        for name in ["a", "b", "c", "b", "c", "c"] {
+            t.add(name, 1);
+        }
+        assert_eq!(t.most(2), "c 3, b 2 and 1 more");
+        assert_eq!(t.most(3), "c 3, b 2, a 1");
+        assert_eq!(Tally::default().most(3), "nothing");
     }
 
     #[test]
@@ -426,13 +545,32 @@ mod tests {
         assert_eq!(under_way([&COMPILING, &NOBODY].iter()), []);
         for (i, main) in ["Update", "waiting", "waiting"].into_iter().enumerate() {
             let _inside: Vec<_> = (0..i).map(|_| COMPILING.enter()).collect();
-            l.add(Look { main, render: vec!["PrepareAssets", "Prepare"], under_way: under_way([&COMPILING, &NOBODY].iter()) });
+            l.add(Look { main, render: vec!["PrepareAssets", "Prepare"], under_way: under_way([&COMPILING, &NOBODY].iter()), systems: vec![format!("main thread in Update: s{}", i.min(1))] });
         }
-        let line = l.line(start + Duration::from_secs(9));
-        let head = "stall: in 3 looks over 9.0 s: main thread: Update 1, waiting 2; render thread, sets open: PrepareAssets 3, Prepare 3; under way: compiling 2 (up to 2); processor s: ";
+        let line = l.line_with(start + Duration::from_secs(9), None);
+        let head = "stall: in 3 looks over 9.0 s: main thread: Update 1, waiting 2; render thread, sets open: PrepareAssets 3, Prepare 3; under way: compiling 2 (up to 2); systems running: main thread in Update: s1 2, main thread in Update: s0 1; processor s: ";
         assert!(line.starts_with(head), "{line}");
         assert!(line.contains("; files read ") && line.contains("process private"), "{line}");
         assert_eq!(Tally::default().to_string(), "nothing");
+    }
+
+    #[test]
+    fn a_line_without_marks_says_so() {
+        let mut l = Looks::start(Instant::now());
+        assert_eq!(l.systems(None), "nothing", "marked, and none runs");
+        assert_eq!(l.systems(Some("not marked")), "not marked");
+        l.systems.add("a", 1);
+        assert_eq!(l.systems(None), "a 1");
+    }
+
+    /// What the next start looks for in this run's log are the lines the watch writes.
+    #[test]
+    fn a_log_with_a_stall_is_known() {
+        assert!(!said_stall("INFO stall watch: a thread watches\nINFO loading screen up\n"));
+        assert!(said_stall(&format!("INFO x\nWARN {}\n", stalled_line(10.2, 80))));
+        assert!(said_stall(&format!("INFO {}\n", loading_line(8.4, 80))));
+        assert_eq!(stalled_line(10.2, 80), "stall: the main loop has drawn no frame for 10 s (after frame 80)");
+        assert_eq!(loading_line(8.4, 80), "loading: no frame for 8 s under the loading screen so far (after frame 80)");
     }
 
     #[test]
@@ -463,8 +601,9 @@ mod tests {
 
     #[test]
     fn the_test_aid_names_the_thread() {
-        assert_eq!(parse_stall("6:13"), Some((6.0, 13.0, false)));
-        assert_eq!(parse_stall(" 6 : 13 : render"), Some((6.0, 13.0, true)));
+        assert_eq!(parse_stall("6:13"), Some((6.0, 13.0, Stalled::Main)));
+        assert_eq!(parse_stall(" 6 : 13 : render"), Some((6.0, 13.0, Stalled::Render)));
+        assert_eq!(parse_stall("6:3:redraw"), Some((6.0, 3.0, Stalled::Redraw)));
         for bad in ["6", "6:x", "6:13:main", "6:13:render:1"] {
             assert_eq!(parse_stall(bad), None, "{bad}");
         }

@@ -420,7 +420,7 @@ keep the positions. Changed in `nvf-play` (`player.rs` `keys`, `read_keys`):
   - A switch is an `nvf_play::settings::Setting`: a key, a label, a note, and a `get` and
     `set` over the state its module already uses (so there is no second copy to keep in
     step). The owning module registers it (`add_setting`): nvf-play its own in its
-    plugins, nvforever the renderer's in `nvforever/src/settings.rs`.
+    plugins, nvforever the renderer's in `nvf-platform/src/settings.rs`.
   - The switches: `menu-pause` (the picture stands still in dialogue and menus,
     `--menu-pause`), `voice` (`--no-voice`), `dialogue-look` (`--no-dialogue-look`),
     `dialogue-recentre` (`--dialogue-recentre`), `dialogue-zoom` (`--no-dialogue-zoom`), `lip-sync` (`--no-lip`),

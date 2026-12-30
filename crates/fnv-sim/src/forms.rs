@@ -266,6 +266,9 @@ pub struct WeaponTraits {
     pub projectile_range: f32,
     pub blast: f32,
     pub flame: bool,
+    /// Derived projectile explosion damage added by [`weapon_choice_damage`] when the
+    /// weapon is not thrown and not an Explosives-skill weapon (0 otherwise).
+    pub choice_explosion_damage: f32,
     /// WMI1-WMI3: the item mod (IMOD) of each mod slot (global FormID; set by the caller).
     pub mods: [Option<FormId>; 3],
 }
@@ -1085,9 +1088,10 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                     let anim = first(&d, b"DNAM").and_then(|v| v.get("animation_type")).and_then(text);
                     let skill = first(&d, b"DNAM").and_then(|v| v.get("skill")).and_then(text);
                     let proj = i.projectile.map(|p| projectile_facts(lo, schema, p)).unwrap_or_default();
-                    i.weapon_damage = i.weapon_damage.map(|base| weapon_choice_damage(base, proj.explosion_damage, anim.as_deref(), skill.as_deref()));
+                    let choice_expl = weapon_choice_damage(0.0, proj.explosion_damage, anim.as_deref(), skill.as_deref());
+                    i.weapon_damage = i.weapon_damage.map(|base| base + choice_expl);
                     if let Some(t) = i.weapon_traits.as_mut() {
-                        (t.projectile_range, t.blast, t.flame) = (proj.range, proj.blast, proj.flame);
+                        (t.projectile_range, t.blast, t.flame, t.choice_explosion_damage) = (proj.range, proj.blast, proj.flame, choice_expl);
                     }
                 }
                 if let Some(t) = i.weapon_traits.as_mut() {

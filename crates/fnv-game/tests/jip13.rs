@@ -167,7 +167,7 @@ fn bodies_through_the_view() {
     assert_eq!(n(&mut g, "ar_Size (BoxRef.GetContactRefs)"), 1.0);
     assert_eq!(n(&mut g, "BoxRef.IsGrabbable"), 1.0);
     assert_eq!(n(&mut g, "BoxRef.GetHasPhantom"), 0.0);
-    assert_eq!(n(&mut g, "NpcRef.GetHasPhantom"), 0.0, "an actor's is 0 [observed: Doc Mitchell]");
+    assert_eq!(n(&mut g, "NpcRef.GetHasPhantom"), 1.0, "an actor returns 1 [documented: GECK wiki GetHasPhantom]");
 
     // The setters go to the engine.
     let _ = g.take_phys_requests();
@@ -510,4 +510,29 @@ fn airborne_velocity_echo_callback_emits_actor_velocity_requests_only_in_air() {
     );
     assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_air""#), 2.0);
     assert!((n(&mut g, r#"player.AuxVarGetFlt "*_nvf_mom_peak""#) - 250.0).abs() < 1e-3);
+}
+
+#[test]
+fn get_has_phantom_actors_non_actors_and_unloaded_controls() {
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Standing/stationary actors (no physics view or character controller attached) return 1.
+    assert_eq!(n(&mut g, "Player.GetHasPhantom"), 1.0);
+    assert_eq!(n(&mut g, "NpcRef.GetHasPhantom"), 1.0);
+
+    // Unloaded actor (cleared cell, no physics view) still returns 1 via is_actor [hypothesis].
+    g.world.get(FormId(NPC_REF)).unwrap().cell = None;
+    assert_eq!(n(&mut g, "NpcRef.GetHasPhantom"), 1.0);
+
+    // Non-actor without a physics view or with phantom = false returns 0.
+    assert_eq!(n(&mut g, "OtherRef.GetHasPhantom"), 0.0);
+    g.set_phys_view(FormId(BOX_REF), Some(box_view()));
+    assert_eq!(n(&mut g, "BoxRef.GetHasPhantom"), 0.0);
+
+    // Non-actor whose physics view reports a phantom shape returns 1.
+    let mut phantom_view = box_view();
+    phantom_view.phantom = true;
+    g.set_phys_view(FormId(BOX_REF), Some(phantom_view));
+    assert_eq!(n(&mut g, "BoxRef.GetHasPhantom"), 1.0);
 }

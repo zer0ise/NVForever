@@ -23,7 +23,8 @@
 //! - A corpse that is hidden (a script disabled or deleted its reference) leaves the
 //!   physics world.
 //! - A corpse that gets under the terrain is lifted back above it (a guard, as for the
-//!   player).
+//!   player), each body measured at its own x, y; a part dismemberment cut off is put back
+//!   alone (#9270).
 //! - A corpse whose ragdoll will not be built (bad data that breaks or empties the build)
 //!   or that fell through the terrain once too often is shown dead as an actor without a
 //!   ragdoll is ([`unbuilt`], #2347): its death pose, or laid on its back.
@@ -45,11 +46,13 @@ use fnv_collide::Iso;
 use fnv_combat::data::Limb;
 use fnv_nif::scene::Decoded;
 use fnv_nif::NifFile;
+use fnv_phys::ragdoll::cut_parts;
 use fnv_phys::{BodyState, RagdollStart};
 use fnv_sim::FormId;
 use nvf_assets::data::GameData;
 use nvf_assets::guard::guarded;
 use nvf_play::combat::ActorPush;
+use nvf_play::phys::sinking::{fallen_parts, under_terrain, Fallen, Ground};
 use nvf_play::phys::PhysState;
 use nvf_play::space;
 use std::collections::{HashMap, HashSet};
@@ -57,8 +60,9 @@ use std::sync::Arc;
 
 mod saved;
 
-/// A corpse this far under the terrain has fallen through it, game units; it is put back
-/// this far above it, at most [`MAX_LIFTS`] times.
+/// A corpse with a body of its trunk this far under the terrain at that body's own x, y has
+/// fallen through it, game units; it is put back this far above it, at most [`MAX_LIFTS`]
+/// times.
 /// A ragdoll whose bones are all calm (`fnv_phys::ragdoll::calm`: slower than
 /// [`CALM_SPEED`] and [`CALM_SPIN`], net over windows of [`CALM_WINDOW`] seconds; a short
 /// bone may turn faster) for [`CALM_TIME`] seconds, or going nowhere for as long,
@@ -136,9 +140,9 @@ pub const MAX_LIFTS: u8 = 3;
 pub const TORN_GAP: f32 = 100.0;
 
 /// A corpse whose ragdoll was taken out of the world still falling (its ground unloaded)
-/// is set down when it starts again with its lowest bone more than this over what stands
-/// under it, game units: its lowest bone [`LIFT_ABOVE`] over it (#6140: one flung into the
-/// sky was laid at rest there when its ground loaded again).
+/// is set down when it starts again with every bone more than this over what stands at its
+/// own x, y, game units: the one nearest its ground [`LIFT_ABOVE`] over it (#6140: one flung
+/// into the sky was laid at rest there when its ground loaded again).
 pub const DROP_GAP: f32 = 100.0;
 
 /// For this long after a ragdoll starts again lifted out of the terrain or set down,
@@ -159,6 +163,9 @@ pub struct Ragdolls {
     templates: HashMap<String, Option<Arc<RagdollTemplate>>>,
     /// Bone poses (game space, in the ragdoll's body order) of corpses by reference.
     pub rest: HashMap<u32, Vec<Option<Iso>>>,
+    /// A guest's placements, until the body moves again. The host already
+    /// chose the ground under these poses [design].
+    pub(crate) from_host: HashSet<u32>,
     /// The [`Self::rest`] poses taken from a ragdoll still falling (its body taken away,
     /// or the ground under it gone, before it came to rest): it goes on falling from
     /// there when it is drawn again, not laid at rest in that pose (bodies drawn again
@@ -389,7 +396,7 @@ impl Ragdolls {
         for (b, &n) in bones.iter().enumerate() {
             body_of[n] = Some(b);
         }
-        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, past: calm::Past::default(), awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, fell_here: false, capped: 0.0, place: None, put_back: false, laid_at: None })
+        Some(Corpse { data: rag, bones, body_of, live: false, velocity: [0.0; 3], settled: false, measured: false, lifts: 0, part_lifts: 0, laid_out: false, ragdolled: false, calm: 0.0, since: Vec::new(), window: 0.0, past: calm::Past::default(), awake: 0.0, woken: Woken::Fresh, settle: None, hits: 0, settle_contacts: None, fell_here: false, capped: 0.0, place: None, put_back: false, laid_at: None })
     }
 }
 
@@ -428,15 +435,20 @@ pub struct Corpse {
     pub(crate) body_of: Vec<Option<usize>>,
     /// The ragdoll is in the physics world.
     pub live: bool,
-    /// It died in sight here and its ragdoll took the pose as it was (`deaths.rs`): a co-op
-    /// guest keeps its own fall, not the host's resting pose (`coop::replication`).
+    /// It died in sight here (`deaths.rs`): a co-op guest moves it to where the host's lies
+    /// only while nobody here sees it (`coop::replication::corpses_in`).
     pub fell_here: bool,
     /// The velocity its bodies start with (game units a second, game space): a knockdown's
     /// shove (`knockouts.rs`); used once.
     pub velocity: [f32; 3],
     /// The bones hold the pose the ragdoll went to sleep in.
     settled: bool,
+    /// Lying asleep, each of its bones was measured against the ground, their cells all loaded.
+    measured: bool,
     lifts: u8,
+    /// How often severed parts of it that fell through the ground were put back over it
+    /// ([`raise_severed`]), at most [`MAX_LIFTS`] times.
+    part_lifts: u8,
     /// Seconds left of the speed cap after it started again lifted or set down
     /// ([`LIFTED_TIME`]).
     capped: f32,
@@ -538,6 +550,12 @@ impl Corpse {
         &self.bones
     }
 
+    /// One of `n` ragdoll bodies, not in the physics world.
+    #[cfg(test)]
+    pub(crate) fn with_bones(n: usize) -> Corpse {
+        Corpse { bones: vec![0; n], ..Default::default() }
+    }
+
     /// Its ragdoll is not built again, and it is shown dead without it: it fell through the
     /// ground too often, its pose was torn apart, or it could not be built. Not one waiting
     /// for the ground under it, or set aside while the player is in another place.
@@ -550,6 +568,14 @@ impl Corpse {
     pub(crate) fn lies_as_it_lay(&mut self) {
         self.ragdolled = true;
         self.laid_out = false;
+    }
+
+    /// A new pose can arrive without the actor's root moving. Write the bones
+    /// again even then, and discard the launch of the fall that just ended.
+    pub(crate) fn placed_by_host(&mut self) {
+        self.live = false;
+        self.laid_at = None;
+        self.velocity = [0.0; 3];
     }
 
     /// One whose ragdoll (of no bodies) is in the world.
@@ -713,6 +739,7 @@ fn start(
     let global = |entity| visual_base.as_deref().and_then(|poses| poses.get(entity))
         .or_else(|| globals.get(entity).ok());
     let just_moved = std::mem::take(&mut ragdolls.just_moved);
+    let mut placed = HashSet::new();
     for (entity, any, mut c, mut dying, limbs, vis, lo, mut t) in &mut corpses {
         // Placed actors only: the player's body (`death_cam.rs`) has no death pose here.
         let actor = any.0.is_some();
@@ -785,26 +812,34 @@ fn start(
                 continue;
             }
         }
-        let (nodes, dropped) = if falling { set_down(&mut phys, rig.reference, nodes) } else { (nodes, false) };
-        let (nodes, lifted) = out_of_terrain(&mut phys, rig.reference, &c, nodes, stored.is_some() && !dropped);
-        let parts = body_parts(rig, &c, limbs);
+        // A pose from the host is the host's to judge: it is taken as it is.
+        let from_host = stored.is_some() && ragdolls.from_host.contains(&rig.reference);
+        // Its severed parts lie where they lie: each is measured and moved by itself.
+        let apart = cut_parts(&c.data, &phys.world.ragdoll_cut(rig.reference));
+        let (nodes, dropped) = if falling && !from_host { set_down(&mut phys, rig.reference, nodes, &apart) } else { (nodes, false) };
         // A saved pose lifted out of the ground starts awake, to come down onto it: held at
         // rest it would hover where it was lifted to. So does a designer's pose on a
         // skeleton its reading was not checked on (`settle_from_stored`, #3408): held, the
         // Capital Wasteland's dead brahmin at Arefu hung in the air upside down.
         let settle = stored.is_some() && ragdolls.settle_from_stored.contains(&rig.reference);
-        let still = stored.is_some() && !lifted && !settle && !falling;
+        let at_rest = stored.is_some() && !settle && !falling;
         // What it lay on is gone (a save loaded without it, a floor taken away meanwhile):
-        // it falls. Not one a designer hung there.
-        let hangs = still && !ragdolls.designed.contains(&rig.reference) && nothing_under(&mut phys, &nodes);
+        // it falls. Not one a designer hung there. Its severed parts carry nothing.
+        let trunk: Vec<Iso> = bodies_of(&apart, 0).into_iter().filter_map(|i| nodes.get(i).copied()).collect();
+        let hangs = at_rest && !from_host && !ragdolls.designed.contains(&rig.reference) && nothing_under(&mut phys, &trunk);
+        let at_rest = at_rest && !hangs;
+        let (nodes, lifted) = if from_host { (nodes, false) } else { out_of_terrain(&mut phys, rig.reference, &c, nodes, &apart, stored.is_some() && !dropped, at_rest) };
+        let parts = body_parts(rig, &c, limbs);
         if hangs {
             info!("ragdoll: actor {:08X}: nothing within {GONE_UNDER:.0} units under where it lay: it falls", rig.reference);
         }
-        let asleep = still && !hangs;
+        let asleep = at_rest && !lifted;
         if settle && !lifted {
             info!("ragdoll: actor {:08X} starts awake from the pose its reference stores, to settle: a skeleton the stored poses' reading was not checked on", rig.reference);
         }
         let velocity = std::mem::take(&mut c.velocity);
+        // The pose can precede the visual and its initial throw.
+        let velocity = if from_host { [0.0; 3] } else { velocity };
         let start = RagdollStart { form_id: rig.reference, ragdoll: &c.data, scale, nodes: &nodes, velocity, parts: &parts, asleep };
         // Bad ragdoll data that breaks the physics build (a panic, caught), or the test aid
         // refusing it: this corpse is shown dead without it, logged once (`lifts` past the
@@ -838,6 +873,9 @@ fn start(
         }
         c.live = true;
         c.put_back = asleep;
+        if from_host {
+            placed.insert(rig.reference);
+        }
         c.place = Some((phys.space, phys.worldspace));
         // Its sinking is logged again for this start (`note_sinking`).
         ragdolls.sank.remove(&rig.reference);
@@ -870,6 +908,11 @@ fn start(
         }
     }
     for p in pushes.read() {
+        // A hit already accounted for in this placement must not launch it
+        // again. Later hits still wake it normally.
+        if placed.contains(&p.form_id) {
+            continue;
+        }
         let at_rest = phys.world.ragdoll_asleep(p.form_id);
         if phys.world.push_ragdoll(p.form_id, p.point, p.dv) {
             ragdolls.pushes += 1;
@@ -934,25 +977,76 @@ fn nothing_under(phys: &mut PhysState, nodes: &[Iso]) -> bool {
     })
 }
 
-/// A falling corpse's pose ([`Ragdolls::falling`]) whose lowest bone is more than
-/// [`DROP_GAP`] over what stands under its first bone (the terrain, or a rock or
-/// foundation on it: `PhysState::surface_over`), moved straight down until that bone is
-/// [`LIFT_ABOVE`] over it. Outdoors only (no terrain indoors). Returns the pose and
-/// whether it moved.
-fn set_down(phys: &mut PhysState, id: u32, nodes: Vec<Iso>) -> (Vec<Iso>, bool) {
-    let Some(first) = nodes.first().map(|n| n.translation) else { return (nodes, false) };
-    let Some(t) = phys.terrain_z(first[0], first[1]) else { return (nodes, false) };
-    let (top, _, onto) = phys.surface_over(first[0], first[1], t, None);
-    let Some(down) = drop_onto(&nodes, top) else { return (nodes, false) };
-    info!("ragdoll: actor {id:08X} was falling when its ground unloaded: set down {down:.0} units onto {onto}");
-    (nodes.into_iter().map(|mut n| { n.translation[2] -= down; n }).collect(), true)
+/// The bodies of part `part` of a ragdoll (`parts`: `fnv_phys::ragdoll::cut_parts`).
+fn bodies_of(parts: &[usize], part: usize) -> Vec<usize> {
+    parts.iter().enumerate().filter(|(_, &p)| p == part).map(|(i, _)| i).collect()
 }
 
-/// How far a pose whose lowest bone is more than [`DROP_GAP`] over the height `top` comes
-/// down to have it [`LIFT_ABOVE`] over it; `None` for one lower.
-fn drop_onto(nodes: &[Iso], top: f32) -> Option<f32> {
-    let lowest = nodes.iter().map(|n| n.translation[2]).fold(f32::INFINITY, f32::min);
-    (lowest.is_finite() && lowest > top + DROP_GAP).then_some(lowest - (top + LIFT_ABOVE))
+/// How many parts a ragdoll is in: 1 for an uncut one.
+fn part_count(parts: &[usize]) -> usize {
+    parts.iter().max().map_or(0, |&p| p + 1)
+}
+
+/// How far part `part` of a ragdoll in the pose `pose` rises until each of its bodies is
+/// [`LIFT_ABOVE`] over the ground at its own x, y (`nvf_play::phys::sinking::rise_over`).
+fn rise(phys: &mut PhysState, pose: &[Option<Iso>], parts: &[usize], part: usize) -> f32 {
+    let points: Vec<[f32; 3]> = bodies_of(parts, part).into_iter().filter_map(|i| pose.get(i).copied().flatten()).map(|n| n.translation).collect();
+    nvf_play::phys::sinking::rise_over(&phys.grounds(&points), LIFT_ABOVE)
+}
+
+/// Put the severed parts in `fallen` of a corpse whose trunk is over the ground (its bones at
+/// `nodes`, `parts` their parts) back over their own ground, stopped; the corpse is left as it
+/// is, no lift of it counted and nothing built again (#9270). At most [`MAX_LIFTS`] times a
+/// corpse: after that a part that keeps falling is left alone, and the corpse's time limit
+/// holds it with the rest. Not while the player holds the corpse (its time limit does not run
+/// then) nor once it is at rest, when nothing falls any more. Whether any part was moved.
+fn raise_severed(phys: &mut PhysState, c: &mut Corpse, id: u32, nodes: &[Option<BodyState>], parts: &[usize], fallen: &[Fallen]) -> bool {
+    if c.part_lifts >= MAX_LIFTS || phys.world.ragdoll_held(id) || phys.world.ragdoll_asleep(id) {
+        return false;
+    }
+    let pose: Vec<Option<Iso>> = nodes.iter().map(|b| b.as_ref().map(iso_of)).collect();
+    let mut raised = false;
+    for f in fallen {
+        let up = rise(phys, &pose, parts, f.part);
+        if phys.world.raise_ragdoll_bodies(id, &bodies_of(parts, f.part), up) > 0 {
+            raised = true;
+            info!("ragdoll: actor {id:08X}: a severed part of it under the ground at ({:.0}, {:.0}, {:.0}), terrain z {:.0}: put back above it", f.at[0], f.at[1], f.at[2], f.terrain);
+        }
+    }
+    c.part_lifts += u8::from(raised);
+    raised
+}
+
+/// A falling corpse's pose ([`Ragdolls::falling`]) whose every bone is more than
+/// [`DROP_GAP`] over what stands at its own x, y (the terrain, or a rock or foundation on
+/// it: `PhysState::surface_over`), moved straight down until the one nearest its ground is
+/// [`LIFT_ABOVE`] over it; each part dismemberment cut apart (`parts`) by itself. Outdoors
+/// only (no terrain indoors). Returns the pose and whether any of it moved.
+fn set_down(phys: &mut PhysState, id: u32, mut nodes: Vec<Iso>, parts: &[usize]) -> (Vec<Iso>, bool) {
+    let mut moved = false;
+    for part in 0..part_count(parts) {
+        let bodies = bodies_of(parts, part);
+        let points: Vec<[f32; 3]> = bodies.iter().filter_map(|&i| nodes.get(i)).map(|n| n.translation).collect();
+        let grounds = phys.grounds(&points);
+        let Some((down, onto)) = drop_onto(&grounds) else { continue };
+        let what = if part == 0 { "" } else { " (a severed part)" };
+        info!("ragdoll: actor {id:08X} was falling when its ground unloaded: set down {down:.0} units onto {onto}{what}");
+        for i in bodies {
+            if let Some(n) = nodes.get_mut(i) {
+                n.translation[2] -= down;
+            }
+        }
+        moved = true;
+    }
+    (nodes, moved)
+}
+
+/// How far a pose whose every bone is more than [`DROP_GAP`] over its own ground comes down
+/// to have the nearest one [`LIFT_ABOVE`] over it, and onto what; `None` for one lower.
+fn drop_onto(grounds: &[Ground]) -> Option<(f32, &str)> {
+    let nearest = grounds.iter().min_by(|a, b| (a.z - a.top).total_cmp(&(b.z - b.top)))?;
+    let over = nearest.z - nearest.top;
+    (over.is_finite() && over > DROP_GAP).then_some((over - LIFT_ABOVE, nearest.onto.as_str()))
 }
 
 /// A ragdoll about to start with a body's centre under the terrain at its own x, y, and
@@ -972,30 +1066,46 @@ fn drop_onto(nodes: &[Iso], top: f32) -> Option<f32> {
 /// just over it (a road deck the navmesh runs under: Grub n' Gulp's HighwayEndCap01, #6651)
 /// is lifted the same way onto that surface (`PhysState::lift_onto_deck`), with the same
 /// depth for a saved pose.
-/// Returns the pose and whether it was lifted.
-fn out_of_terrain(phys: &mut PhysState, id: u32, c: &Corpse, nodes: Vec<Iso>, stored: bool) -> (Vec<Iso>, bool) {
+/// Each part dismemberment cut apart (`parts`) is lifted by itself: a severed head in the
+/// ground does not lift the corpse (#9270). Nor does it wake one about to be put back at
+/// rest (`at_rest`): its severed parts stay where they came to rest, in the ground too, as
+/// they do while it lies there ([`raise_severed`]), unless its trunk is lifted.
+/// Returns the pose and whether any of it was lifted.
+fn out_of_terrain(phys: &mut PhysState, id: u32, c: &Corpse, mut nodes: Vec<Iso>, parts: &[usize], stored: bool, at_rest: bool) -> (Vec<Iso>, bool) {
     use nvf_play::phys::sinking::SANK_NOTE;
-    let points: Vec<(usize, [f32; 3])> = nodes.iter().enumerate().map(|(i, n)| (i, n.translation)).collect();
     let min_depth = if stored { SANK_NOTE } else { 0.0 };
-    let (lift, under) = match phys.lift_from_under(&points, min_depth) {
-        Some(lift) => (lift, "the terrain"),
-        // Or straddling a road deck the navmesh runs under (#6651, `nvf_play::phys::deck`).
-        None => match phys.lift_onto_deck(&points, min_depth) {
-            Some(lift) => (lift, "a deck over it"),
-            None => return (nodes, false),
-        },
-    };
-    let i = lift.index;
-    let name = c.data.bodies.get(i).and_then(|b| b.object.node.clone()).unwrap_or_else(|| format!("body {i}"));
-    info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under {under}: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
-    (nodes.into_iter().map(|mut n| { n.translation[2] += lift.up; n }).collect(), true)
+    let mut lifted = false;
+    for part in 0..part_count(parts) {
+        // The trunk is part 0.
+        if at_rest && part > 0 && !lifted {
+            break;
+        }
+        let points: Vec<(usize, [f32; 3])> = bodies_of(parts, part).into_iter().filter_map(|i| nodes.get(i).map(|n| (i, n.translation))).collect();
+        let (lift, under) = match phys.lift_from_under(&points, min_depth) {
+            Some(lift) => (lift, "the terrain"),
+            // Or straddling a road deck the navmesh runs under (#6651, `nvf_play::phys::deck`).
+            None => match phys.lift_onto_deck(&points, min_depth) {
+                Some(lift) => (lift, "a deck over it"),
+                None => continue,
+            },
+        };
+        let i = lift.index;
+        let name = c.data.bodies.get(i).and_then(|b| b.object.node.clone()).unwrap_or_else(|| format!("body {i}"));
+        info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under {under}: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
+        for (i, _) in points {
+            nodes[i].translation[2] += lift.up;
+        }
+        lifted = true;
+    }
+    (nodes, lifted)
 }
 
 /// Log, once, a moving corpse's bone sunk under the terrain at its own x, y
 /// (`nvf_play::phys::sinking`, #2753): which bone, how deep, how fast, whether the corpse
 /// settles, and what the physics world has under it. The fell-through guard in [`pose`]
-/// measures against the terrain under the first bone; a `fell through` line with no `sank`
-/// line before it is that reading on a slope, not a body under the ground.
+/// measures the same way since #9270; in a log from before, a `fell through` line with no
+/// `sank` line before it is its former reading on a slope, against the terrain under the first
+/// bone, not a body under the ground.
 fn note_sinking(phys: &mut PhysState, ragdolls: &mut Ragdolls, id: u32, c: &Corpse, nodes: &[Option<BodyState>], first: [f32; 3]) {
     use nvf_play::phys::sinking::{deepest_under, GROUND_RAY_DOWN, GROUND_RAY_UP};
     let bones = nodes.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b.translation)));
@@ -1036,12 +1146,13 @@ pub(crate) fn move_bodies(residents: Option<ResMut<crate::residents::Residents>>
         let Some(pose) = pose.and_then(|p| moved_pose(&p, to)) else { continue };
         phys.world.set_ragdoll_aside(id);
         ragdolls.rest.insert(id, pose);
+        ragdolls.from_host.remove(&id);
         // Awake, not held in the pose it lay in somewhere else.
         ragdolls.falling.insert(id);
         ragdolls.just_moved.insert(id);
         for (rig, mut c) in &mut corpses {
             if rig_of(rig).reference == id {
-                (c.live, c.settled, c.lifts, c.place) = (false, false, 0, None);
+                (c.live, c.settled, c.lifts, c.part_lifts, c.place) = (false, false, 0, 0, None);
             }
         }
         info!("ragdoll: actor {id:08X}: a script moved it: its body goes to ({:.0}, {:.0}, {:.0})", to[0], to[1], to[2]);
@@ -1115,6 +1226,9 @@ pub(crate) fn pose(
             continue;
         };
         let Some(first) = nodes.iter().flatten().next().map(|b| b.translation) else { continue };
+        if ragdolls.from_host.contains(&id) && !phys.world.ragdoll_asleep(id) {
+            ragdolls.from_host.remove(&id);
+        }
         let rest = || nodes.iter().map(|b| b.as_ref().map(iso_of)).collect::<Vec<_>>();
         let moved_away = !same_place(c.place, (phys.space, phys.worldspace));
         if moved_away || !phys.ready_at(first) {
@@ -1130,21 +1244,43 @@ pub(crate) fn pose(
             c.live = false;
             continue;
         }
-        let lowest = nodes.iter().flatten().map(|b| b.translation[2]).fold(f32::INFINITY, f32::min);
         if !ragdolls.sank.contains(&id) && !phys.world.ragdoll_asleep(id) {
             note_sinking(&mut phys, &mut ragdolls, id, &c, &nodes, first);
         }
-        if let Some(t) = phys.terrain_z(first[0], first[1]).filter(|t| lowest < t - FELL_THROUGH) {
-            warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {lowest:.0}), terrain z {t:.0}: back above the ground", first[0], first[1]);
+        // Each bone against the terrain at its own x, y: down a slope the ground lies lower
+        // than under the first bone, and a severed head can roll far down it (#9270). A floor
+        // under the bone (`PhysState::supported_below`) is no reason to leave it: a corpse
+        // that did fall can lie on the buried part of a rock or a foundation. One at rest was
+        // measured as it came to rest, or once the cells its bones lie in had loaded, and is
+        // again when it moves. One that lies as the host's game has it is the host's to raise.
+        let from_host = ragdolls.from_host.contains(&id);
+        let asleep = phys.world.ragdoll_asleep(id);
+        let rests = asleep && c.settled && c.measured;
+        c.measured = rests || asleep && !from_host && nodes.iter().flatten().all(|b| phys.ready_at(b.translation));
+        let bones = nodes.iter().enumerate().filter(|_| !rests && !from_host).filter_map(|(i, b)| b.map(|b| (i, b.translation)));
+        let under = under_terrain(bones, |x, y| phys.terrain_z(x, y), FELL_THROUGH);
+        let apart = if under.is_empty() { Vec::new() } else { cut_parts(&c.data, &phys.world.ragdoll_cut(id)) };
+        let fallen = fallen_parts(&under, &apart);
+        if let Some(trunk) = fallen.iter().find(|f| f.part == 0) {
+            let (at, t) = (trunk.at, trunk.terrain);
+            warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back above the ground", at[0], at[1], at[2]);
             // From where it last lay when that is known (its pose now may be torn), else
-            // from its pose now; lifted so that its lowest bone is above the terrain.
-            let from = ragdolls.rest.remove(&id).filter(|r| r.len() == nodes.len()).unwrap_or_else(rest);
-            let low = from.iter().flatten().map(|i| i.translation[2]).fold(f32::INFINITY, f32::min);
-            let at = from.iter().flatten().next().map_or(first, |i| i.translation);
-            // Onto what stands on the terrain there (a rock, a road deck: #6651), not into it.
-            let ground = phys.terrain_z(at[0], at[1]).unwrap_or(t);
-            let up = phys.surface_over(at[0], at[1], ground, None).0 + LIFT_ABOVE - low;
-            let lifted: Vec<Option<Iso>> = from.into_iter().map(|i| i.map(|mut i| { i.translation[2] += up; i })).collect();
+            // from its pose now; its severed parts from where they are now.
+            let mut lifted = ragdolls.rest.remove(&id).filter(|r| r.len() == nodes.len()).unwrap_or_else(rest);
+            for (i, l) in lifted.iter_mut().enumerate().filter(|(i, _)| apart.get(*i).is_some_and(|&p| p != 0)) {
+                *l = nodes[i].as_ref().map(iso_of);
+            }
+            // Lifted so that each bone is above the ground at its own x, y, onto what stands
+            // on the terrain there (a rock, a road deck: #6651), not into it; a severed part
+            // only when it fell too, and by itself.
+            for f in &fallen {
+                let up = rise(&mut phys, &lifted, &apart, f.part);
+                for i in bodies_of(&apart, f.part) {
+                    if let Some(l) = lifted.get_mut(i).and_then(Option::as_mut) {
+                        l.translation[2] += up;
+                    }
+                }
+            }
             phys.world.set_ragdoll_aside(id);
             ragdolls.lifted += 1;
             // A sinking after the lift is logged again (`note_sinking`).
@@ -1159,6 +1295,11 @@ pub(crate) fn pose(
             continue;
         }
         seen.insert(id);
+        // Only severed parts fell: put back alone, and the bones read again where they are now.
+        let raised = !fallen.is_empty() && raise_severed(&mut phys, &mut c, id, &nodes, &apart, &fallen);
+        let nodes = if raised { phys.world.ragdoll_nodes(id).unwrap_or(nodes) } else { nodes };
+        let rest = || nodes.iter().map(|b| b.as_ref().map(iso_of)).collect::<Vec<_>>();
+        let lowest = nodes.iter().flatten().map(|b| b.translation[2]).fold(f32::INFINITY, f32::min);
         if c.capped > 0.0 {
             c.capped -= dt;
             let slowed = phys.world.cap_ragdoll_speed(id, LIFTED_SPEED, LIFTED_SPIN);
@@ -1399,6 +1540,8 @@ pub(crate) fn pose(
         }
         phys.world.set_ragdoll_aside(id);
     }
+    let Ragdolls { rest, from_host, .. } = &mut *ragdolls;
+    from_host.retain(|id| rest.contains_key(id));
     ragdolls.shoved_at_rest.clear();
     ragdolls.shoved.clear();
 }
@@ -1520,7 +1663,7 @@ pub(crate) fn lie_still(ragdolls: Res<Ragdolls>, mut corpses: Query<(&ActorRig, 
         let pose = ragdolls.lies_at(rig.reference, c.bones.len()).filter(|_| c.lifts <= MAX_LIFTS);
         // Shown in its death pose before its resting pose was known (a save's engine part
         // comes in after the actors, a co-op host's body after the guest drew it).
-        if pose.is_some() && !c.live && c.laid_out {
+        if pose.is_some() && !c.live && (c.laid_out || (!c.ragdolled && ragdolls.from_host.contains(&rig.reference))) {
             c.lies_as_it_lay();
             if let Some(mut d) = dying {
                 d.clip = None;
@@ -1623,19 +1766,36 @@ pub(crate) mod tests {
     }
 
     /// #6140: a falling corpse taken out of the world high over the ground comes down
-    /// onto it when it starts again, its lowest bone [`LIFT_ABOVE`] over it; one just over
-    /// the ground, or under it, is left as it is.
+    /// onto it when it starts again, the bone nearest its own ground [`LIFT_ABOVE`] over it;
+    /// one just over the ground, or under it, is left as it is.
     #[test]
     fn a_falling_pose_high_over_the_ground_is_set_down_onto_it() {
-        let pose = |zs: &[f32]| zs.iter().map(|&z| Iso { translation: [-53208.0, 8364.0, z], rotation: Iso::IDENTITY.rotation }).collect::<Vec<_>>();
+        let on = |z: f32, top: f32| Ground { z, top, onto: "the terrain".into() };
+        let pose = |zs: &[f32]| zs.iter().map(|&z| on(z, 8300.0)).collect::<Vec<_>>();
         // The radscorpion of the report: trunk at 13,804 over ground at about 8,300.
         let sky = pose(&[13804.0, 13790.0, 10707.0]);
-        let down = drop_onto(&sky, 8300.0).unwrap();
-        let lowest = sky.iter().map(|n| n.translation[2] - down).fold(f32::INFINITY, f32::min);
+        let (down, onto) = drop_onto(&sky).unwrap();
+        let lowest = sky.iter().map(|n| n.z - down).fold(f32::INFINITY, f32::min);
         assert!((lowest - (8300.0 + LIFT_ABOVE)).abs() < 1e-2, "{lowest}");
-        assert_eq!(drop_onto(&pose(&[8360.0, 8340.0]), 8300.0), None, "just over the ground");
-        assert_eq!(drop_onto(&pose(&[8200.0]), 8300.0), None, "under it: lifted elsewhere");
-        assert_eq!(drop_onto(&[], 8300.0), None);
+        assert_eq!(onto, "the terrain");
+        assert_eq!(drop_onto(&pose(&[8360.0, 8340.0])), None, "just over the ground");
+        assert_eq!(drop_onto(&pose(&[8200.0])), None, "under it: lifted elsewhere");
+        assert_eq!(drop_onto(&[]), None);
+        // Each bone over its own ground (#9270): one downhill, 150 lower than the ground
+        // under the first, lies on the slope; and in the sky over a slope the bone nearest
+        // its ground decides, not the lowest.
+        assert_eq!(drop_onto(&[on(8450.0, 8300.0), on(8155.0, 8150.0)]), None);
+        let (down, _) = drop_onto(&[on(9000.0, 8800.0), on(8900.0, 8300.0)]).unwrap();
+        assert!((down - (200.0 - LIFT_ABOVE)).abs() < 1e-2, "{down}");
+    }
+
+    /// #9270: an uncut corpse is one part and moves whole; a severed one's parts are told
+    /// apart by their bodies.
+    #[test]
+    fn a_corpse_is_moved_part_by_part() {
+        assert_eq!((part_count(&[0, 0, 0]), part_count(&[0, 0, 1, 2, 2]), part_count(&[])), (1, 3, 0));
+        assert_eq!(bodies_of(&[0, 0, 1, 2, 2], 0), vec![0, 1]);
+        assert_eq!(bodies_of(&[0, 0, 1, 2, 2], 2), vec![3, 4]);
     }
 
     #[test]
@@ -1686,7 +1846,7 @@ pub(crate) mod tests {
             root: None,
             root_track: None,
             carried: None,
-            hold_xy: None,
+            hold_xy: None, drifts: None,
             unbound: Default::default(),
         })
     }
@@ -1819,7 +1979,12 @@ pub(crate) mod tests {
         run_start(&mut world);
         world.resource_mut::<PhysState>().world.set_ragdoll_at_rest(KILLED);
         world.resource_mut::<Ragdolls>().moved.push((KILLED, to));
+        // What was lifted where it lay does not count there.
+        let mut c = world.get_mut::<Corpse>(e).unwrap();
+        (c.lifts, c.part_lifts) = (MAX_LIFTS, MAX_LIFTS);
         world.run_system_once(move_bodies).unwrap();
+        let c = world.get::<Corpse>(e).unwrap();
+        assert_eq!((c.lifts, c.part_lifts), (0, 0));
         run_start(&mut world);
         assert!(!world.get::<Corpse>(e).unwrap().live, "not before it is known whether it is drawn there");
         // Hidden at the new place (one not drawn): not built, its pose kept.
@@ -1962,6 +2127,247 @@ pub(crate) mod tests {
         run_start(&mut world);
         assert!((up(&world, e) - Vec3::Z).length() < 1e-6);
         assert!(world.get::<Corpse>(e).unwrap().laid_out && world.get::<Dying>(e).unwrap().clip.is_none());
+    }
+
+    /// A corpse of two bodies, a trunk at `trunk` and a head at `head` (game space), its
+    /// ragdoll in the world and its neck cut when `cut`, over land rising 0.4 units a unit
+    /// eastwards from z 0 at x 0. The land has a height and no collision: what no box holds
+    /// falls through it.
+    fn on_a_slope(trunk: [f32; 3], head: [f32; 3], cut: bool) -> (World, Entity) {
+        use fnv_collide::ragdoll::{JointKind, RagdollBody, RagdollJoint};
+        use fnv_collide::{CollisionObject, Motion, Shape};
+        use fnv_world::land::{SIDE, SPACING};
+        let mut world = World::new();
+        let mut phys = PhysState::default();
+        let heights: Vec<f32> = (0..SIDE * SIDE).map(|i| 0.4 * (i % SIDE) as f32 * SPACING).collect();
+        let cell = phys.cell_at([2000.0, 2000.0, 0.0]);
+        phys.cells.insert(cell, nvf_play::phys::LoadedCell { surface: Some(fnv_world::land_surface::Surface::stored(&heights)), ..Default::default() });
+        let body = |name: &str, mass: f32| RagdollBody {
+            object: CollisionObject {
+                node: Some(name.into()),
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Dynamic,
+                layer: fnv_phys::layers::BIPED,
+                mass,
+                friction: 0.3,
+                restitution: 0.0,
+                shape: Shape::Sphere { radius: 8.0 }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            },
+            linear_damping: 0.1,
+            angular_damping: 0.05,
+            stored: Iso::IDENTITY,
+            unit: 7.0,
+            inertia: None,
+        };
+        let neck = RagdollJoint { block: 0, a: 1, b: 0, pivot_a: [0.0, 0.0, -15.0], pivot_b: [0.0, 0.0, 15.0], kind: JointKind::Ball, max_friction: 0.0, strength: None };
+        let data = Arc::new(Ragdoll { bodies: vec![body("Bip01 Pelvis", 20.0), body("Bip01 Head", 5.0)], joints: vec![neck], problems: vec![] });
+        let nodes = [trunk, head].map(|translation| Iso { translation, rotation: Iso::IDENTITY.rotation });
+        phys.world.add_ragdoll(&RagdollStart { form_id: KILLED, ragdoll: &data, scale: 1.0, nodes: &nodes, velocity: [0.0; 3], parts: &[], asleep: false });
+        if cut {
+            assert_eq!(phys.world.cut_ragdoll(KILLED, &[1]), 1);
+        }
+        world.insert_resource(phys);
+        world.init_resource::<Ragdolls>();
+        world.init_resource::<Time>();
+        world.init_resource::<Time<Virtual>>();
+        let bones: Vec<Entity> = (0..3).map(|_| world.spawn((GlobalTransform::IDENTITY, Transform::IDENTITY)).id()).collect();
+        let by_name = HashMap::from([("Bip01".to_string(), 0), ("Bip01 Pelvis".to_string(), 1), ("Bip01 Head".to_string(), 2)]);
+        let skel = nvf_assets::actor::PreparedSkeleton { parents: vec![None, Some(0), Some(0)], by_name, ..Default::default() };
+        let rig = ActorRig { reference: KILLED, base: 1, body: 1, skeleton: String::new(), skel: Arc::new(skel), nodes: bones, base_scale: 1.0 };
+        let corpse = Corpse { data, bones: vec![1, 2], body_of: vec![None, Some(0), Some(1)], live: true, ragdolled: true, ..Default::default() };
+        let e = world.spawn((rig, corpse, InheritedVisibility::VISIBLE)).id();
+        (world, e)
+    }
+
+    fn run_pose(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once(pose).expect("pose runs");
+    }
+
+    /// The height `pose` wrote to the bone of body `i` (0 the trunk, 1 the head).
+    fn drawn_z(world: &World, e: Entity, i: usize) -> f32 {
+        let bone = world.get::<ActorRig>(e).unwrap().nodes[i + 1];
+        space::to_game(world.get::<Transform>(bone).unwrap().translation)[2]
+    }
+
+    /// The height of body `i` in the physics world.
+    fn body_z(world: &World, i: usize) -> f32 {
+        world.resource::<PhysState>().world.ragdoll_nodes(KILLED).expect("in the world")[i].expect("built").translation[2]
+    }
+
+    #[test]
+    fn a_head_or_limb_down_the_slope_does_not_lift_the_corpse() {
+        // #9270: the ground is 800 high under the trunk and 600 under the head, which lies on
+        // it, more than FELL_THROUGH under the ground at the trunk.
+        for cut in [true, false] {
+            let (mut world, e) = on_a_slope([2000.0, 2000.0, 808.0], [1500.0, 2000.0, 608.0], cut);
+            run_pose(&mut world);
+            let c = world.get::<Corpse>(e).unwrap();
+            assert_eq!((c.live, c.lifts, c.part_lifts), (true, 0, 0), "cut {cut}");
+            assert_eq!(world.resource::<Ragdolls>().lifted, 0);
+            assert!((body_z(&world, 0) - 808.0).abs() < 0.1 && (body_z(&world, 1) - 608.0).abs() < 0.1, "left where they lie");
+        }
+    }
+
+    #[test]
+    fn a_trunk_under_its_own_ground_is_lifted_and_its_severed_head_left() {
+        let (mut world, e) = on_a_slope([2000.0, 2000.0, 640.0], [1500.0, 2000.0, 608.0], true);
+        run_pose(&mut world);
+        let c = world.get::<Corpse>(e).unwrap();
+        assert_eq!((c.live, c.lifts, c.part_lifts), (false, 1, 0), "taken out to start again");
+        assert_eq!(world.resource::<Ragdolls>().lifted, 1);
+        assert!((drawn_z(&world, e, 0) - (800.0 + LIFT_ABOVE)).abs() < 0.1, "{}", drawn_z(&world, e, 0));
+        assert!((drawn_z(&world, e, 1) - 608.0).abs() < 0.1, "{}", drawn_z(&world, e, 1));
+    }
+
+    #[test]
+    fn a_corpse_at_rest_is_looked_at_once_and_again_when_it_moves() {
+        // At rest under its ground since before `pose` saw it so: lifted.
+        let trunk = [2000.0, 2000.0, 640.0];
+        let at_rest = || {
+            let (mut world, e) = on_a_slope(trunk, [1500.0, 2000.0, 608.0], true);
+            assert!(world.resource_mut::<PhysState>().world.set_ragdoll_at_rest(KILLED));
+            (world, e)
+        };
+        let (mut world, e) = at_rest();
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().lifts, 1);
+        // Measured at rest before: its ground is not asked for again, until a hit moves it.
+        let (mut world, e) = at_rest();
+        let mut c = world.get_mut::<Corpse>(e).unwrap();
+        (c.settled, c.measured) = (true, true);
+        run_pose(&mut world);
+        assert_eq!((world.get::<Corpse>(e).unwrap().live, world.get::<Corpse>(e).unwrap().lifts), (true, 0));
+        assert!(world.resource_mut::<PhysState>().world.push_ragdoll(KILLED, trunk, [0.0, 0.0, 10.0]));
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().lifts, 1);
+    }
+
+    #[test]
+    fn a_corpse_at_rest_over_a_cell_not_loaded_is_measured_when_it_is() {
+        // Its trunk lies on its ground (20 there), its head deep in the cell west of it.
+        let (mut world, e) = on_a_slope([50.0, 2000.0, 28.0], [-450.0, 2000.0, -300.0], false);
+        assert!(world.resource_mut::<PhysState>().world.set_ragdoll_at_rest(KILLED));
+        for _ in 0..2 {
+            run_pose(&mut world);
+            let c = world.get::<Corpse>(e).unwrap();
+            assert_eq!((c.live, c.settled, c.measured, c.lifts), (true, true, false, 0));
+        }
+        let mut phys = world.resource_mut::<PhysState>();
+        let west = phys.cell_at([-450.0, 2000.0, 0.0]);
+        let flat = [0.0; fnv_world::land::SIDE * fnv_world::land::SIDE];
+        phys.cells.insert(west, nvf_play::phys::LoadedCell { surface: Some(fnv_world::land_surface::Surface::stored(&flat)), ..Default::default() });
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().lifts, 1);
+    }
+
+    #[test]
+    fn a_corpse_put_back_where_it_lay_stuck_in_a_deck_comes_out_on_top() {
+        // #6651: a road slab from 35 to 55 over the ground, the pose it last lay in inside it.
+        let (mut world, e) = on_a_slope([2000.0, 2000.0, 640.0], [1500.0, 2000.0, 608.0], true);
+        assert!(world.resource_mut::<PhysState>().world.add_static_box(0x0900_0001, [2000.0, 2000.0, 845.0], [50.0, 50.0, 10.0]));
+        let lay = [[2000.0, 2000.0, 845.0], [2000.0, 2000.0, 875.0]].map(|translation| Some(Iso { translation, rotation: Iso::IDENTITY.rotation }));
+        world.resource_mut::<Ragdolls>().rest.insert(KILLED, lay.to_vec());
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().lifts, 1);
+        assert!((drawn_z(&world, e, 0) - (855.0 + LIFT_ABOVE)).abs() < 0.5, "{}", drawn_z(&world, e, 0));
+        // Its head, cut off since, stays where it is now.
+        assert!((drawn_z(&world, e, 1) - 608.0).abs() < 0.1, "{}", drawn_z(&world, e, 1));
+    }
+
+    #[test]
+    fn a_severed_head_that_keeps_falling_is_given_up_and_the_corpse_comes_to_rest() {
+        let (mut world, e) = on_a_slope([2000.0, 2000.0, 810.0], [1500.0, 2000.0, 608.0], true);
+        // A floor under the trunk, its top at 800; nothing under the head.
+        assert!(world.resource_mut::<PhysState>().world.add_static_box(0x0900_0001, [2000.0, 2000.0, 750.0], [200.0, 200.0, 50.0]));
+        let mut frames = 0;
+        while !world.get::<Corpse>(e).unwrap().settled {
+            frames += 1;
+            assert!(frames <= 60 * (MAX_AWAKE as usize + 1), "at rest within its time limit: {:.2} s awake, {} raises", world.get::<Corpse>(e).unwrap().awake, world.get::<Corpse>(e).unwrap().part_lifts);
+            world.resource_mut::<PhysState>().world.step();
+            run_pose(&mut world);
+        }
+        let c = world.get::<Corpse>(e).unwrap();
+        assert_eq!((c.live, c.lifts, c.part_lifts), (true, 0, MAX_LIFTS), "its head raised to the cap, the corpse never");
+        assert_eq!(world.resource::<Ragdolls>().lifted, 0);
+        assert!(world.resource::<PhysState>().world.is_ragdoll_at_rest(KILLED));
+        assert!((body_z(&world, 0) - 810.0).abs() < 10.0, "the trunk lies on its floor: {}", body_z(&world, 0));
+        assert!(body_z(&world, 1) < 600.0 - FELL_THROUGH, "given up: {}", body_z(&world, 1));
+        // At rest it is left there.
+        let head = body_z(&world, 1);
+        run_pose(&mut world);
+        assert_eq!(body_z(&world, 1), head);
+    }
+
+    #[test]
+    fn a_severed_head_is_not_raised_while_the_corpse_is_held_or_at_rest() {
+        // The player holds the trunk: its time limit does not run, so nothing is raised.
+        let (mut world, e) = on_a_slope([2000.0, 2000.0, 810.0], [1500.0, 2000.0, 400.0], true);
+        let held = world.resource_mut::<PhysState>().world.grab(fnv_phys::GripOn::Ragdoll(KILLED), [2000.0, 2000.0, 810.0], fnv_phys::HoldParams::default());
+        assert!(held.is_some());
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().part_lifts, 0);
+        assert!((body_z(&world, 1) - 400.0).abs() < 0.1);
+        // Let go, it is.
+        world.resource_mut::<PhysState>().world.release_grip(None);
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().part_lifts, 1);
+        assert!((body_z(&world, 1) - (600.0 + LIFT_ABOVE)).abs() < 0.1, "{}", body_z(&world, 1));
+        // The bones of that frame are the raised ones.
+        assert!((drawn_z(&world, e, 1) - (600.0 + LIFT_ABOVE)).abs() < 0.1, "{}", drawn_z(&world, e, 1));
+        // One already at rest under the ground is left.
+        let (mut world, e) = on_a_slope([2000.0, 2000.0, 810.0], [1500.0, 2000.0, 400.0], true);
+        assert!(world.resource_mut::<PhysState>().world.set_ragdoll_at_rest(KILLED));
+        run_pose(&mut world);
+        assert_eq!(world.get::<Corpse>(e).unwrap().part_lifts, 0);
+        assert!((body_z(&world, 1) - 400.0).abs() < 0.1);
+    }
+
+    /// The corpse of [`on_a_slope`], its neck cut, taken out of the world in that pose: at
+    /// rest, or `falling`.
+    fn set_aside_on_a_slope(trunk: [f32; 3], head: [f32; 3], falling: bool) -> (World, Entity) {
+        let (mut world, e) = on_a_slope(trunk, head, true);
+        world.init_resource::<Messages<ActorPush>>();
+        world.entity_mut(e).insert(Transform::IDENTITY);
+        world.get_mut::<Corpse>(e).unwrap().live = false;
+        assert!(world.resource_mut::<PhysState>().world.set_ragdoll_aside(KILLED));
+        let mut r = world.resource_mut::<Ragdolls>();
+        r.rest.insert(KILLED, [trunk, head].map(|translation| Some(Iso { translation, ..Iso::IDENTITY })).to_vec());
+        if falling {
+            r.falling.insert(KILLED);
+        }
+        (world, e)
+    }
+
+    #[test]
+    fn a_corpse_put_back_at_rest_is_not_woken_by_its_severed_head_under_the_ground() {
+        // Its head lies 200 under the ground there, given up or its corpse drawn anew since;
+        // its trunk lies on its own.
+        let (trunk, head) = ([2000.0, 2000.0, 808.0], [1500.0, 2000.0, 400.0]);
+        for raises in [0, MAX_LIFTS] {
+            let (mut world, e) = set_aside_on_a_slope(trunk, head, false);
+            world.get_mut::<Corpse>(e).unwrap().part_lifts = raises;
+            run_start(&mut world);
+            run_pose(&mut world);
+            let c = world.get::<Corpse>(e).unwrap();
+            assert_eq!((c.live, c.put_back, c.lifts, c.part_lifts, c.capped), (true, true, 0, raises, 0.0));
+            assert_eq!((world.resource::<Ragdolls>().restored, world.resource::<Ragdolls>().started), (1, 0));
+            assert!(world.resource::<PhysState>().world.ragdoll_asleep(KILLED));
+            assert!((body_z(&world, 0) - 808.0).abs() < 0.1 && (body_z(&world, 1) - 400.0).abs() < 0.1, "left where they lay");
+        }
+        // Still falling, its trunk under the ground too, or nothing left under its trunk (its
+        // head in the ground carries nothing): it starts awake, both above the ground.
+        for (trunk_z, falling) in [(808.0, true), (700.0, false), (1000.0, false)] {
+            let (mut world, e) = set_aside_on_a_slope([2000.0, 2000.0, trunk_z], head, falling);
+            run_start(&mut world);
+            assert!(!world.get::<Corpse>(e).unwrap().put_back && !world.resource::<PhysState>().world.ragdoll_asleep(KILLED), "trunk at {trunk_z}");
+            assert!(body_z(&world, 0) > 800.0 && body_z(&world, 1) > 600.0, "{} {}", body_z(&world, 0), body_z(&world, 1));
+        }
     }
 
     /// Where the killed actor of [`killed`] lay, on its side 40 units from its feet.
@@ -2191,6 +2597,37 @@ pub(crate) mod tests {
             frame(&mut world);
         }
         assert!(world.resource::<Ragdolls>().designed.contains(&KILLED));
+    }
+
+    #[test]
+    fn a_new_host_pose_rewrites_the_bones_under_the_same_root() {
+        let (mut world, e, pelvis) = drawn_again(false);
+        frame(&mut world);
+        lies(&world, pelvis, "first pose");
+        let mut moved = lay();
+        moved.translation[0] += 100.0;
+        world.resource_mut::<Ragdolls>().rest.insert(KILLED, vec![Some(moved)]);
+        world.get_mut::<Corpse>(e).unwrap().placed_by_host();
+        frame(&mut world);
+        assert!((game_iso(&drawn(&world, pelvis)).translation[0] - moved.translation[0]).abs() < 0.02);
+    }
+
+    #[test]
+    fn a_host_placement_survives_missing_support_and_the_original_hit() {
+        let (mut world, e, pelvis) = drawn_again(true);
+        all_around(&mut world);
+        world.resource_mut::<Ragdolls>().from_host.insert(KILLED);
+        world.get_mut::<Corpse>(e).unwrap().velocity = [100.0; 3];
+        let hit = || ActorPush { form_id: KILLED, point: lay().translation, dv: [0.0, 0.0, 200.0] };
+        world.write_message(hit());
+        frame(&mut world);
+        lies(&world, pelvis, "the host already saw the hit");
+        assert!(world.resource::<PhysState>().world.is_ragdoll_at_rest(KILLED));
+        assert_eq!(world.get::<Corpse>(e).unwrap().velocity, [0.0; 3]);
+        world.resource_mut::<Messages<ActorPush>>().clear();
+        world.write_message(hit());
+        frame(&mut world);
+        assert!(!world.resource::<PhysState>().world.is_ragdoll_at_rest(KILLED), "another hit");
     }
 
     /// Behind a seamless door drawn ahead, a corpse's ragdoll is not built in the physics

@@ -573,6 +573,18 @@ function-prefix = "P2cQ_"
     );
 }
 
+#[test]
+fn phase2c_and_2d_refuse_game_nif_models_but_keep_vanilla_and_package_nifs() {
+    use crate::phase2c::validate_optional_model_path;
+    // #8192 / #8779: a `game:/` .nif would silently become a placeholder box.
+    let e = validate_optional_model_path(Some("game:/meshes/clutter/crate01.nif")).unwrap_err();
+    assert!(e.contains("8779"), "{e}");
+    assert!(validate_optional_model_path(Some("meshes\\clutter\\crate01.nif")).is_ok());
+    assert!(validate_optional_model_path(Some("assets/meshes/crate.nif")).is_ok());
+    assert!(validate_optional_model_path(Some("game:/meshes/clutter/crate01.glb")).is_ok());
+    assert!(validate_optional_model_path(Some("assets/m/crate.glb")).is_ok());
+}
+
 /// Code Mods 0.4 `content-v04.define-perk-v04` from Luau (#6540): the picture, the
 /// requirements and "only in co-op" reach the registry beside 0.2's fields, and a bad
 /// picture path, a requirement on no actor value and too many requirements are refused

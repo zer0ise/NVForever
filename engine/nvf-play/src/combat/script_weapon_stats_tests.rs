@@ -178,6 +178,7 @@ fn a_code_mods_change_stays_under_the_scripts() {
 fn the_weapon_in_hand_follows() {
     let mut f = fixture();
     let mut c = Combat::from_forms(std::mem::take(&mut f.forms));
+    let mut anim = WeaponAnim::default();
     let w = c.forms.weapons[&GUN].clone();
     let timing = fnv_combat::attack::Timing::of(&w, &Default::default(), &c.tuning);
     c.weapon = Some(GUN);
@@ -187,14 +188,14 @@ fn the_weapon_in_hand_follows() {
 
     f.run("SetWeaponClipRounds 3 SyncGun");
     apply(&f.state.rt.as_ref().unwrap().game, &mut c.forms);
-    refresh_held(&mut c);
+    refresh_held(&mut c, &mut anim);
     let cycle = c.cycle.as_ref().unwrap();
     assert_eq!((cycle.clip_size, cycle.magazine, c.equipped), (3, 3, Some(Some(GUN))));
 
     // It no longer takes the loaded ammunition: loaded anew.
     f.run("SetWeaponAmmo SyncAmmoB SyncGun");
     apply(&f.state.rt.as_ref().unwrap().game, &mut c.forms);
-    refresh_held(&mut c);
+    refresh_held(&mut c, &mut anim);
     assert_eq!(c.equipped, None);
 }
 
@@ -209,4 +210,49 @@ fn a_gun_cycle_says_when_its_pace_is_due_again() {
     let fast = WeaponStats { attack_mult: 2.0, ..w };
     assert!(cycle.restat(&fast));
     assert!(!cycle.restat(&fast));
+}
+
+#[test]
+fn the_type_and_the_animations_go_by_the_records_names() {
+    let mut f = fixture();
+    let copy = f.copy_of_gun();
+    f.run("SetWeaponType 5 SyncGun\nSetWeaponReloadAnim 4 SyncGun\nSetWeaponAttackAnimation 1 SyncGun");
+    let lines = f.sync();
+    for id in [GUN, copy] {
+        let w = &f.forms.weapons[&id];
+        assert_eq!((w.anim_type.as_deref(), w.reload_anim.as_deref(), w.attack_anim.as_deref()), (Some("Rifle - Ballistic (2 Hand)"), Some("ReloadE"), Some("Attack3")), "{id}");
+    }
+    assert!(lines.iter().any(|(id, l)| *id == GUN && l.contains("type Pistol - Ballistic (1 Hand) -> Rifle - Ballistic (2 Hand)") && l.contains("reload ReloadA -> ReloadE")), "{lines:?}");
+    // Numbers that name nothing leave the record's.
+    f.run("SetWeaponType 99 SyncGun\nSetWeaponReloadAnim 99 SyncGun");
+    f.sync();
+    let w = &f.forms.weapons[&GUN];
+    assert_eq!((w.anim_type.as_deref(), w.reload_anim.as_deref()), (Some("Pistol - Ballistic (1 Hand)"), Some("ReloadA")));
+}
+
+#[test]
+fn the_weapon_in_hand_plays_its_new_clips() {
+    let mut f = fixture();
+    let mut c = Combat::from_forms(std::mem::take(&mut f.forms));
+    let mut anim = WeaponAnim::default();
+    let w = c.forms.weapons[&GUN].clone();
+    let timing = fnv_combat::attack::Timing::of(&w, &Default::default(), &c.tuning);
+    (c.weapon, c.equipped, c.ammo) = (Some(GUN), Some(Some(GUN)), Some(AMMO));
+    let mut cycle = fnv_combat::attack::Cycle::new(&w, timing, false, 6);
+
+    f.run("SetWeaponReloadAnim 4 SyncGun\nSetWeaponAttackAnimation 1 SyncGun");
+    apply(&f.state.rt.as_ref().unwrap().game, &mut c.forms);
+    refresh_held(&mut c, &mut anim);
+    assert_eq!((anim.attack.as_deref(), anim.reload.as_deref(), anim.jam.as_deref()), (Some("Attack3"), Some("ReloadE"), Some("JamE")));
+    assert_eq!(c.equipped, Some(Some(GUN)), "still in the hand");
+    // An NPC's gun looks its clips' times up again, once.
+    let now = c.forms.weapons[&GUN].clone();
+    assert!(cycle.restat(&now) && !cycle.restat(&now));
+
+    // A gun turned into a melee weapon is taken up anew.
+    f.run("SetWeaponType 1 SyncGun");
+    apply(&f.state.rt.as_ref().unwrap().game, &mut c.forms);
+    c.forms.weapons.get_mut(&GUN).unwrap().projectile = None;
+    refresh_held(&mut c, &mut anim);
+    assert_eq!(c.equipped, None);
 }

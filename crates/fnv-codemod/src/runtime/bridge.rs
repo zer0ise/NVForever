@@ -3,10 +3,44 @@ use super::{
     types, Game, Host, Tier, XVal,
 };
 use fnv_game::functions::codemod::ParamKind;
+use std::cell::Cell;
 use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
+
+thread_local! {
+    static LENT_WORLD: Cell<Option<*const fnv_sim::World<'static>>> = const { Cell::new(None) };
+}
+
+/// Lend `&World` on the current thread while polling a guest future so synchronous
+/// spatial-query host imports can inspect live world state on demand without
+/// pre-scanning every loaded reference on every frame [design, #10460].
+fn with_lent_world<R>(world: &fnv_sim::World<'_>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<*const fnv_sim::World<'static>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LENT_WORLD.with(|c| c.set(self.0));
+        }
+    }
+    // SAFETY: `world` stays immutably borrowed for the duration of `f`, and `Restore`
+    // clears/restores the pointer on normal return or unwind before `Bridge::drive`
+    // can touch `game` mutably again.
+    let ptr = (world as *const fnv_sim::World<'_>).cast::<fnv_sim::World<'static>>();
+    let _restore = Restore(LENT_WORLD.with(|c| c.replace(Some(ptr))));
+    f()
+}
+
+/// Inspect the live simulation [`fnv_sim::World`] lent during a code-mod host call.
+pub fn with_active_codemod_world<R>(f: impl FnOnce(&fnv_sim::World<'_>) -> R) -> Option<R> {
+    LENT_WORLD.with(|c| {
+        c.get().map(|ptr| {
+            // SAFETY: pointer is set only for the active `with_lent_world` scope on this thread.
+            let world = unsafe { &*ptr };
+            f(world)
+        })
+    })
+}
 
 /// Upper bound on consecutive cooperative self-yields (e.g. Wasmtime's internal
 /// async GC `yield_now()` while collecting `exnref` handles) before treating a
@@ -90,7 +124,11 @@ impl Bridge {
         let mut coop_yields = 0usize;
         loop {
             wake.0.store(false, Ordering::Relaxed);
-            match future.as_mut().poll(&mut cx) {
+            let poll = match game.as_deref() {
+                Some(g) => with_lent_world(&g.world, || future.as_mut().poll(&mut cx)),
+                None => future.as_mut().poll(&mut cx),
+            };
+            match poll {
                 Poll::Ready(result) => return result,
                 Poll::Pending => {
                     if let Some(task) = self.take() {
@@ -434,5 +472,35 @@ mod tests {
                 .contains("visual guest exceeded cooperative yield limit"),
             "unexpected spin error: {spin_err}"
         );
+    }
+
+    #[test]
+    fn bridge_lends_world_only_during_guest_poll() {
+        let mut host = super::super::tests::host();
+        let bridge = Bridge::default();
+        let fixture = super::super::gameplay_tests::WorldFixture::combat();
+        let mut game = fixture.game();
+
+        assert!(with_active_codemod_world(|_| ()).is_none());
+
+        let bridge_req = bridge.clone();
+        let (during_poll, during_request, after_request_poll) = bridge
+            .drive(&mut host, Some(&mut game), async move {
+                let before_req = with_active_codemod_world(|w| w.config().player_level);
+                let in_req = bridge_req
+                    .request(|_host, _game| with_active_codemod_world(|_| ()).is_some())
+                    .await;
+                let after_req = with_active_codemod_world(|w| w.config().player_level);
+                Ok((before_req, in_req, after_req))
+            })
+            .expect("drive with game succeeds");
+
+        assert_eq!(during_poll, Some(game.world.config().player_level));
+        assert!(
+            !during_request,
+            "lent world pointer must be cleared before mutable task(host, game) runs"
+        );
+        assert_eq!(after_request_poll, Some(game.world.config().player_level));
+        assert!(with_active_codemod_world(|_| ()).is_none());
     }
 }

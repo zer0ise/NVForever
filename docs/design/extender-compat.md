@@ -227,9 +227,11 @@ Two routes:
 2. **Compile `SCTX` ourselves.** Needs the script compiler that owner-review.md item 3
    deferred. The compiler also serves the console, test aids and source-only mods.
 
-**Decision: route 2 first**, with route 1 as the fallback for units without source. *Owner, 2026-10-26:* route 1 is not built; the only source-less extender units in the owner's lists (3, AMFAmata.esp) do not matter. Phase 0
-measures how many extender-using units in real mods lack `SCTX`. That number decides
-whether route 1 is ever needed.
+**Decision: route 2 first**, with route 1 as the fallback for units without source.
+On 2026-12-29 the maintainer approved decoding extender commands in compiled scripts,
+superseding the 2026-10-26 decision. The clean-room rule in §4.1 item 3 still applies.
+Use only documented opcodes and argument encodings or those observed in compiled
+output. Never consult extender source or disassemble binaries.
 
 The compiler accepts the vanilla grammar plus xNVSE's (docs/spec-notes/script-language.md
 already lists most of it, lines 255–321): `Let` and `:=`, compound assignment, `eval` and

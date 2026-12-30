@@ -245,6 +245,7 @@ pub(crate) struct Eligibility {
 /// What this module adds to `Game`.
 pub trait NvseItr2Game {
     fn itr_topic_entries(&self) -> &[(String, u32)];
+    fn itr_dialogue_row_count(&self) -> usize;
     fn itr_topic_selected(&mut self, id: u32);
 }
 
@@ -254,6 +255,21 @@ impl NvseItr2Game for Game<'_> {
     /// [documented: AddDialogueTopicEntry; hypothesis: after the choices].
     fn itr_topic_entries(&self) -> &[(String, u32)] {
         &self.other.itr2.topic_entries
+    }
+
+    /// Total visible dialogue choice rows (native choices followed by script-added
+    /// `AddDialogueTopicEntry` rows) so `SetDialogueTopicEntryAlpha` and the dialogue
+    /// menu share the exact same index space [design]. During `ITR:OnDialogueMenuBuild`,
+    /// uses `building_native_choices` because the new native choices are not stored on
+    /// `Game::dialogue` until `build_choices` returns.
+    fn itr_dialogue_row_count(&self) -> usize {
+        if self.other.itr2.building {
+            return self.other.itr2.building_native_choices + self.other.itr2.topic_entries.len();
+        }
+        match self.dialogue.as_ref() {
+            Some(d) => d.choices.len() + self.other.itr2.topic_entries.len(),
+            None => 0,
+        }
     }
 
     /// The engine tells that the player chose a custom entry: ITR:OnDialogueTopicSelected
@@ -306,8 +322,10 @@ impl NvseItr2Own for Game<'_> {
         self.other.itr2.topic_entries.clear();
         self.other.itr2.entry_alpha.clear();
         self.other.itr2.building = true;
+        self.other.itr2.building_native_choices = out.len();
         self.dispatch_event("ITR:OnDialogueMenuBuild", vec![XVal::Ref(actor.0)], None);
         self.other.itr2.building = false;
+        self.other.itr2.building_native_choices = 0;
         out
     }
 
@@ -826,10 +844,11 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.other.itr2.topic_entries.push((text(args, 0), id as u32));
             one
         }
-        // `index alpha`: an entry of the list now shown [documented].
+        // `index alpha`: an entry of the list now shown (native choices + script-added
+        // entries in the shared visible-row index space) [documented; design].
         "setdialoguetopicentryalpha" => {
             let i = num(args, 0, -1.0) as i64;
-            let n = g.dialogue.as_ref().map_or(0, |d| d.choices.len());
+            let n = g.itr_dialogue_row_count();
             match usize::try_from(i).ok().filter(|&i| i < n) {
                 Some(i) => {
                     g.other.itr2.entry_alpha.insert(i, num(args, 1, 255.0) as i64);
@@ -1147,9 +1166,10 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // `x y z radius`: [x, y, z, flags] each, at most 128, unsorted; 0 for a radius
         // outside (0, 8192] [documented: GetCoverPointsInRadius].
-        "getactorcoverstate" => XVal::Num(-1.0),
+        "getactorcoverstate" => XVal::Num(f64::from(actor.map_or(-1, |r| fnv_game::itr_cover::actor_cover_state(g, r)))),
         "getactorcoverinfo" => {
             let pairs = actor.map_or_else(Vec::new, |r| {
+                let state = fnv_game::itr_cover::actor_cover_state(g, r);
                 let nav = g
                     .data
                     .itr_cover_meshes
@@ -1157,11 +1177,13 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
                         fnv_game::itr_cover::CoverMeshes::build(&g.data.itr_cover_source, &g.data.sigs)
                     })
                     .locate(g, r);
+                // Keep hasCover/hasProcedure 0 alongside state -1 until a live combat-cover
+                // probe establishes both the positive state numbers and when the two flags differ.
                 vec![
                     ("hasCover", XVal::Num(0.0)),
                     ("hasProcedure", XVal::Num(0.0)),
                     ("navmesh", XVal::Ref(nav.map_or(0, |(mesh, _)| mesh.0))),
-                    ("state", XVal::Num(-1.0)),
+                    ("state", XVal::Num(f64::from(state))),
                     ("triangle", XVal::Num(nav.map_or(-1.0, |(_, index)| index as f64))),
                 ]
             });
@@ -1528,9 +1550,36 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.other.itr2.start_new_game = true;
             one
         }
-        // `cell`: CenterOnCell [documented: CenterOnCellAlt; the main menu's new session
-        // is the engine's]; 0 when the cell is not found (see docs/spec-notes/ext-itr.md §11).
-        "centeroncellalt" | "coca" => yes(fnv_game::functions::console::call_words(g, None, "CenterOnCell", &[text(args, 0)], "CenterOnCellAlt").is_ok()),
+        // `cell`: CenterOnCellAlt / coca [documented: CenterOnCellAlt; main-menu new-session
+        // start is not built yet]: resolve the cell by Editor ID or hex FormID and queue real
+        // cell travel for the engine's `coc` consumer [design] (the engine sets
+        // `console_cell_move` only when travel succeeds). Returns 1 for an unknown cell name
+        // without queuing travel [observed: ITR 2.3.0 probe `bad1=1 bad2=1`] and 0 for an
+        // empty/missing arg [design] (see docs/spec-notes/ext-itr.md §11).
+        "centeroncellalt" | "coca" => {
+            let raw = text(args, 0);
+            let name = raw.trim();
+            if name.is_empty() {
+                return Some(Ok(zero));
+            }
+            let by_edid = g.world.placed.cell_edids.get(&name.to_ascii_lowercase()).copied();
+            let by_id = || {
+                let hex = name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")).unwrap_or(name);
+                if hex.is_empty() || hex.len() > 8 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let id = FormId(u32::from_str_radix(hex, 16).ok()?);
+                (g.world.placed.by_cell.contains_key(&id) || g.data.sig(id) == Some(*b"CELL")).then_some(id)
+            };
+            let Some(cell) = by_edid.or_else(by_id) else {
+                return Some(Ok(one));
+            };
+            g.console_requests.push(fnv_game::functions::console::ConsoleRequest::CenterOnCell {
+                cell,
+                name: name.to_string(),
+            });
+            one
+        }
         // [documented: ToggleAllPrimitives]: the switch, for the engine's markers
         // (follow-up); returns 0 as the console toggles do (see docs/spec-notes/ext-itr.md §11).
         "toggleallprimitives" | "tap" => {

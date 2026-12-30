@@ -87,6 +87,29 @@ fn form_arg(args: &[XVal], k: usize) -> Option<FormId> {
     }
 }
 
+/// Creature PNAM takes priority. Match NPCs by skeleton as in CombatData::body_parts_for
+/// [hypothesis: docs/spec-notes/get-body-part-vats-target.md].
+fn vats_body_data(g: &Game, actor: FormId) -> Option<FormId> {
+    fnv_game::functions::base_of(g, actor)?;
+    if let Some(data) = g.creature_body_part_data(actor) {
+        return (g.data.sig(data) == Some(*b"BPTD")).then_some(data);
+    }
+    if fnv_game::live_reads::is_creature(g, actor) != Some(false) {
+        return None;
+    }
+    let normalize = |path: &str| path.replace('/', "\\").to_ascii_lowercase().trim_start_matches("meshes\\").to_owned();
+    let skeleton = normalize(&fnv_game::live_reads::skeleton_model(g, actor));
+    if skeleton.is_empty() {
+        return None;
+    }
+    let code = fnv_game::data::loaded_type_code(b"BPTD")?;
+    g.data.forms_of_type(code).into_iter().filter(|&id| {
+        // CombatData::body_parts_for reserves this engine record for the player.
+        (actor == FormId::PLAYER_REF || id != FormId(0x1C))
+            && matches!(fnv_game::live_reads::record_value(g, id, "MODL", ""), Some(XVal::Str(path)) if normalize(&path) == skeleton)
+    }).min()
+}
+
 /// Whether `name` matches a wildcard pattern (`*` any run, `?` one character), without
 /// regard to case.
 fn wild(pattern: &str, name: &str) -> bool {
@@ -248,7 +271,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         "getanimpathbysequencetype" => {
             let Some(a) = subject else { return Some(Err("GetAnimPathBySequenceType: no actor".into())) };
             let t = args.first().and_then(|v| if let XVal::Num(n) = v { Some(*n) } else { None }).unwrap_or(0.0);
-            let clip = if t == 0.0 { g.playing_sequences(a).into_iter().next() } else { None };
+            let clip = if t == 0.0 {
+                let body = g.anim_state(a).and_then(|s| s.clip.clone());
+                body.or_else(|| g.playing_sequences(a).into_iter().find(|p| g.weapon_clip_at(a, g.senses.first_person, p).is_none()))
+            } else {
+                g.anim_state(a).and_then(|s| s.weapon_clip.as_ref()).filter(|_| t == crate::nvse_knvse::WEAPON_SEQUENCE as f64).map(|c| c.path.to_string())
+            };
             XVal::Str(clip.unwrap_or_default())
         }
         // The answers kNVSE gave for vanilla animations, even the one playing [observed:
@@ -320,7 +348,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let Some(group) = code else { return Some(Ok(XVal::Num(0.0))) };
             let flag = args.get(1).and_then(|v| if let XVal::Num(n) = v { Some(*n as i32) } else { None }).unwrap_or(0);
             let name = g.anim_group_name(group);
-            g.ask_anim(fnv_game::anims::AnimRequest { on, group, name, start: fnv_game::anims::Start::from_flag(flag) });
+            g.ask_anim(fnv_game::anims::AnimRequest { passes: None, on, group, name, start: fnv_game::anims::Start::from_flag(flag) });
             XVal::Num(1.0)
         }
         // `pattern [n]`: the paths a wildcard pattern matches, folders and the `.` and
@@ -399,7 +427,33 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         // The answers the original gave (§8), with what each is not known to change.
         "getweapadditionalfloat" | "hudbarsetforcehide" => XVal::Num(-1.0),
-        "getextraaccuracypenaltymult" | "setextraaccuracypenaltymult" | "removeextraaccuracypenaltymult" | "getcamerashotpath"
+        // [design] Session behavior and key limits: ext-unlisted-rest.md.
+        "getextraaccuracypenaltymult" | "setextraaccuracypenaltymult" | "removeextraaccuracypenaltymult" => {
+            let Some(actor) = subject.filter(|&r| crate::nvse::actor_receiver(g, r)) else { return Some(Ok(XVal::Num(1.0))) };
+            let set = name == "setextraaccuracypenaltymult";
+            let key = match args.get(usize::from(set)..) {
+                Some([]) => "",
+                Some([XVal::Str(key)]) => key.as_str(),
+                _ => return Some(Ok(XVal::Num(1.0))),
+            };
+            let values = &mut g.other.unlisted2.accuracy;
+            if name == "removeextraaccuracypenaltymult" {
+                if let Some(keys) = values.get_mut(&actor) {
+                    keys.remove(key);
+                    if keys.is_empty() {
+                        values.remove(&actor);
+                    }
+                }
+                XVal::Num(1.0)
+            } else {
+                let previous = values.get(&actor).and_then(|keys| keys.get(key)).copied().unwrap_or(1.0);
+                if let Some(mult) = num_arg(args, 0).filter(|n| set && n.is_finite()) {
+                    values.entry(actor).or_default().insert(key.to_owned(), mult);
+                }
+                XVal::Num(previous)
+            }
+        }
+        "getcamerashotpath"
         | "setcamerashotpath" | "setmusictypepath" | "setmedialocationcontrolleroverride" | "clearmedialocationcontrolleroverride" => XVal::Num(1.0),
         // `casino index path`: updates the casino deck texture returned by
         // GetCasinoDeckTexture for the session and returns 1 [observed: 2026-11-25,
@@ -420,21 +474,26 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             g.other.unlisted2.casino_deck_textures.insert((c, at), path);
             XVal::Num(1.0)
         }
-        // `to from`: NPC base `to` takes `from`'s look for the session, every reference
-        // of it [documented: CopyFaceGenFrom, the reference form; the name's "Base" and
-        // ShowOff's `to from` order, hypothesis]: race, sex, face, skin tone, hair, eyes
-        // and head parts, drawn by the engine (`nvforever` actors.rs), and GetIsRace and
-        // GetIsSex read them. 1 as the original answered [observed: §8]; the same NPC
-        // twice, or not two NPCs, changes nothing.
+        // `to from`: NPC base `to` takes `from`'s facegen look for the session, every
+        // reference of it [observed: fix_bcfg_01_basecopyfacegenfrom]: returns 1 when both
+        // arguments are NPC_ base forms (including same-NPC and TempCloneForm), else 0
+        // for non-NPC or null 0. Copies race, hair, and eyes (and rendered facegen via
+        // `nvforever` actors.rs) without changing GetIsSex or inventory.
         "basecopyfacegenfrom" => {
             let (to, from) = (form_arg(args, 0), form_arg(args, 1));
-            if let (Some(to), Some(from)) = (to, from) {
-                let npc = |f: FormId| g.data.sig(f).is_some_and(|s| &s == b"NPC_");
-                if to != from && npc(to) && npc(from) {
-                    g.face_from_base.insert(to, from);
+            let npc = |f: FormId| g.data.sig(g.unclone(f)) == Some(*b"NPC_");
+            match (to, from) {
+                (Some(to), Some(from)) if npc(to) && npc(from) => {
+                    if to != from {
+                        let resolved = g.face_from_base.get(&from).copied().unwrap_or(from);
+                        if resolved != to {
+                            g.face_from_base.insert(to, resolved);
+                        }
+                    }
+                    XVal::Num(1.0)
                 }
+                _ => XVal::Num(0.0),
             }
-            XVal::Num(1.0)
         }
         "getswitchnodeindex" | "setweapadditionalfloat"
         | "setweapadditionalflag" | "setondamagecalcflag" | "addperkentry" | "istemporaryreference" | "getlevelupmenuunspentpoints"
@@ -548,7 +607,14 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         }
         "getobjectiveteleportlinks" => XVal::Array(0),
         "getcollisionnodes" => XVal::Array(g.ext.new_array(fnv_script::vm::ArrayKind::List, Vec::new())),
-        "getbodypartvatstarget" => XVal::Str(String::new()),
+        "getbodypartvatstarget" => {
+            let target = subject.and_then(|actor| {
+                let part = num_arg(args, 0)? as i64;
+                let data = vats_body_data(g, actor)?;
+                g.body_part_text(data, part, "BPNT")
+            });
+            XVal::Str(target.unwrap_or_default())
+        }
         // `EnableImprovedRecipeMenu` (JIP LN): enables improved RecipeMenu behavior for the
         // session and returns 0 [documented: https://geckwiki.com/index.php?title=EnableImprovedRecipeMenu;
         // 0 return recorded in docs/spec-notes/ext-unlisted-rest.md §9; design, #6766: off by

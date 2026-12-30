@@ -1174,7 +1174,7 @@ class ServeTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows process ids")
 class ChildProcessTests(unittest.TestCase):
-    """A load's new run outlives the run the runner started (engine/nvforever/src/handoff.rs):
+    """A load's new run outlives the run the runner started (engine/nvf-platform/src/handoff.rs):
     the runner waits for it, and for nothing it did not start."""
 
     @unittest.skipUnless(os.name != "nt", "POSIX process groups")

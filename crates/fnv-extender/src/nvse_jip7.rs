@@ -665,6 +665,7 @@ pub(crate) trait NvseJip7Own {
     fn snapshot_projectile_traits(&mut self, source: FormId, clone: FormId);
     fn set_field(&mut self, f: FormId, sub: &str, path: &str, v: XVal);
     fn snapshot_explosion_traits(&mut self, source: FormId, clone: FormId);
+    fn snapshot_impact_decal(&mut self, source: FormId, clone: FormId);
 }
 
 impl NvseJip7Own for Game<'_> {
@@ -741,6 +742,25 @@ impl NvseJip7Own for Game<'_> {
 
     fn set_field(&mut self, f: FormId, sub: &str, path: &str, v: XVal) {
         self.field_overrides.insert((f, format!("{sub}/{path}")), v);
+    }
+
+    // A clone must not pick up later edits through record_value's source lookup.
+    fn snapshot_impact_decal(&mut self, source: FormId, clone: FormId) {
+        if self.data.sig(self.unclone(source)) != Some(*b"IPCT") {
+            return;
+        }
+        let texture = crate::nvse::record_value(self, source, "DNAM", "").unwrap_or(XVal::Ref(0));
+        self.set_field(clone, "DNAM", "", texture);
+        for t in 8..=15 {
+            let (_, path, _) = IPCT_NUMERIC[t - 3];
+            self.set_field(clone, "DODT", path, XVal::Num(impact_number(self, source, t)));
+        }
+        let flags = impact_flags(self, source);
+        self.other.jip7.impact_flags.insert(clone, flags);
+        let word = impact_colour_word(self, source);
+        for (k, path) in COLOUR_BYTES.iter().enumerate() {
+            self.set_field(clone, "DODT", path, XVal::Num(f64::from((word >> (8 * k)) & 0xFF)));
+        }
     }
 
     /// Snapshot all canonical `EXPL` fields from `source` onto `clone` at
@@ -921,31 +941,21 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // testing), 17 the colour as R × 1000000 + G × 1000 + B [documented:
         // GetImpactDataTrait's tables]; past them 0.
         "getimpactdatatrait" => {
-            let Some(i) = of_sig(g, form(args, 0), b"IPCT") else { return Some(Ok(zero)) };
+            let Some(i) = impact_form(g, args) else { return Some(Ok(zero)) };
             match num(args, 1, -1.0) as i64 {
                 t @ 0..=4 => XVal::Num(g.num_field(i, IPCT_NUMERIC[t as usize].0, IPCT_NUMERIC[t as usize].1)),
                 t @ 5..=7 => XVal::Ref(match crate::nvse::record_value(g, i, IPCT_FORMS[(t - 5) as usize], "") {
                     Some(XVal::Ref(r)) => r,
                     _ => 0,
                 }),
-                t @ 8..=15 => {
-                    let (sub, path, _) = IPCT_NUMERIC[(t - 3) as usize];
-                    if crate::nvse::record_value(g, i, "DODT", path).is_none() {
-                        // An impact without decal data reads these: widths and heights 8 to
-                        // 32, depth 32, shininess 4, parallax scale 1 and 4 passes [observed:
-                        // jip7 ipct.trait.8-15 on BaseBallBatMetalImpact, which has no DODT].
-                        XVal::Num([8.0, 32.0, 8.0, 32.0, 32.0, 4.0, 1.0, 4.0][(t - 8) as usize])
-                    } else {
-                        XVal::Num(g.num_field(i, sub, path))
-                    }
-                }
-                16 => XVal::Num(g.other.jip7.impact_flags.get(&i).map_or(impact_flags(g, i) as f64, |&f| f64::from(f))),
+                t @ 8..=15 => XVal::Num(impact_number(g, i, t as usize)),
+                16 => XVal::Num(f64::from(impact_flags(g, i))),
                 17 => XVal::Num(impact_colour(g, i)),
                 _ => zero,
             }
         }
         "setimpactdatatraitnumeric" => {
-            let Some(i) = of_sig(g, form(args, 0), b"IPCT") else { return Some(Ok(zero)) };
+            let Some(i) = impact_form(g, args) else { return Some(Ok(zero)) };
             let v = num(args, 2, f64::NAN);
             match num(args, 1, -1.0) as i64 {
                 t @ 0..=12 => {
@@ -988,7 +998,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             let t = usize::try_from(num(args, 1, -1.0) as i64).ok().and_then(|i| IPCT_FORMS.get(i));
             // A form of the wrong type (a creature for a sound) sets none [observed: jip7
             // ipct.setform.sound1; a sound is taken, jip7b ipct.setform.sound].
-            if let (Some(i), Some(sub)) = (of_sig(g, form(args, 0), b"IPCT"), t) {
+            if let (Some(i), Some(sub)) = (impact_form(g, args), t) {
                 let want: &[u8; 4] = if *sub == "DNAM" { b"TXST" } else { b"SOUN" };
                 g.set_field(i, sub, "", XVal::Ref(of_sig(g, form(args, 2), want).map_or(0, |f| f.0)));
             }
@@ -1136,16 +1146,39 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
     Some(Ok(v))
 }
 
-/// An impact data's flags as GetImpactDataTrait 16 gives them: 1 No Decal Data (DATA's
-/// flag bit 0), 2 Parallax, 4 Alpha Blending, 8 Alpha Testing (DODT's flag bits 0-2)
-/// [documented: the page's table; the bits: xEdit IPCT DATA and the decal data].
-fn impact_flags(g: &Game, i: FormId) -> u64 {
-    let data = g.num_field(i, "DATA", "flags") as u64 & 1;
-    let decal = g.num_field(i, "DODT", "flags") as u64 & 7;
+fn impact_form(g: &Game, args: &[XVal]) -> Option<FormId> {
+    form(args, 0).filter(|&i| g.data.sig(g.unclone(i)) == Some(*b"IPCT"))
+}
+
+/// A form write changes trait 5 but leaves the decal source alone [observed:
+/// jip-records-7.md, impact]. Resolve the winning authored link only.
+fn impact_texture(g: &Game, i: FormId) -> Option<FormId> {
+    json_form(g.data.record_field(g.unclone(i), "DNAM", "")).filter(|&t| g.data.sig(t) == Some(*b"TXST"))
+}
+
+fn impact_number(g: &Game, i: FormId, t: usize) -> f64 {
+    let (_, path, _) = IPCT_NUMERIC[t - 3];
+    let read = |f| crate::nvse::record_value(g, f, "DODT", path).and_then(|v| v.num().ok());
+    // Existing no-decal defaults [observed: jip7 ipct.trait.8-15].
+    read(i).or_else(|| impact_texture(g, i).and_then(read))
+        .unwrap_or([8.0, 32.0, 8.0, 32.0, 32.0, 4.0, 1.0, 4.0][t - 8])
+}
+
+fn impact_flags(g: &Game, i: FormId) -> u32 {
+    if let Some(&flags) = g.other.jip7.impact_flags.get(&i) {
+        return flags;
+    }
+    let data = g.num_field(i, "DATA", "flags") as u32 & 1;
+    // Keep the existing local flag bits. A texture contributes its entire byte
+    // [observed: jip-records-7.md, impact], even with No Decal Data set.
+    let decal = match crate::nvse::record_value(g, i, "DODT", "flags") {
+        Some(XVal::Num(n)) => n as u32 & 7,
+        _ => impact_texture(g, i).map_or(0, |t| g.num_field(t, "DODT", "flags") as u32 & 0xFF),
+    };
     data | (decal << 1)
 }
 
-/// The decal colour's four bytes, the last ByteColor's unused one.
+/// The fourth byte is the unused ByteColor component.
 const COLOUR_BYTES: [&str; 4] = ["color.red", "color.green", "color.blue", "color.unused"];
 
 /// A record's decal colour as one 32-bit word; `None` without decal data.
@@ -1154,17 +1187,14 @@ fn colour_word(g: &Game, f: FormId) -> Option<u32> {
     Some(COLOUR_BYTES.iter().enumerate().fold(0, |w, (k, p)| w | ((g.num_field(f, "DODT", p) as u32 & 0xFF) << (8 * k))))
 }
 
-/// The decal colour as R × 1000000 + G × 1000 + B [documented: "Color (RRRGGGBBB)"]: R
-/// the first byte, G the second, B the upper 16 bits unmasked. An impact without decal
-/// data reads its texture set's; with no texture set all four bytes are FF, 255320535
-/// [observed: jip-records-7.md, the colour's packing; #2039; hypothesis: a texture set
-/// without decal data reads the same].
+fn impact_colour_word(g: &Game, i: FormId) -> u32 {
+    colour_word(g, i).or_else(|| impact_texture(g, i).and_then(|t| colour_word(g, t))).unwrap_or(u32::MAX)
+}
+
+/// The first two bytes give red and green. Blue includes the unused high byte
+/// [observed: jip-records-7.md, the colour's packing, #2039].
 fn impact_colour(g: &Game, i: FormId) -> f64 {
-    let set = || match crate::nvse::record_value(g, i, "DNAM", "") {
-        Some(XVal::Ref(t)) if t != 0 => colour_word(g, FormId(t)),
-        _ => None,
-    };
-    let w = colour_word(g, i).or_else(set).unwrap_or(u32::MAX);
+    let w = impact_colour_word(g, i);
     f64::from(w & 0xFF) * 1_000_000.0 + f64::from((w >> 8) & 0xFF) * 1000.0 + f64::from(w >> 16)
 }
 

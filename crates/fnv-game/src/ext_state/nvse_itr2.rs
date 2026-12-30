@@ -53,6 +53,10 @@ pub struct Itr2State {
     pub order: Vec<(FormId, i64)>,
     /// The dialogue menu's entries are being built (ITR:OnDialogueMenuBuild runs).
     pub building: bool,
+    /// Native choices count while `ITR:OnDialogueMenuBuild` runs (before `after_line`
+    /// stores the new choices on `Game::dialogue`), so `SetDialogueTopicEntryAlpha`
+    /// indexes the same row space as the built menu [design].
+    pub building_native_choices: usize,
     /// ForceCombatTarget's targets by actor.
     pub forced_targets: BTreeMap<FormId, FormId>,
     pub gestures: BTreeMap<FormId, Gesture>,
@@ -89,5 +93,10 @@ impl Game<'_> {
     /// Drain the pending requests once the current world's renderer can consume them.
     pub fn take_temp_particle_requests(&mut self) -> Vec<TempParticleRequest> {
         std::mem::take(&mut self.other.itr2.temp_particles)
+    }
+
+    /// Drain pending `ForceReload` actor requests for the combat reload consumer [design].
+    pub fn take_itr_reload_requests(&mut self) -> Vec<FormId> {
+        std::mem::take(&mut self.other.itr2.reloads)
     }
 }

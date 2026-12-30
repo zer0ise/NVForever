@@ -16,8 +16,8 @@
 
 use super::Coop;
 use bevy::prelude::*;
-use nvf_play::codemods::host_api::phase2c::CoopReviveEvent;
-use nvf_play::codemod_p2c::Phase2cBridge;
+use nvf_codemods::codemods::host_api::phase2c::CoopReviveEvent;
+use nvf_codemods::codemod_p2c::Phase2cBridge;
 use std::collections::BTreeSet;
 
 /// The revive events not sent to the code mods yet, and who was down last frame.
@@ -58,7 +58,7 @@ pub(super) fn pump(
     let (Some(script), Some(sim)) = (script.as_deref_mut(), sim.as_deref_mut()) else { return };
     let Some(rt) = script.rt.as_mut() else { return };
     for event in events {
-        nvf_play::codemods::dispatch_coop_revive_event(rt, sim, event);
+        nvf_codemods::codemods::dispatch_coop_revive_event(rt, sim, event);
     }
 }
 

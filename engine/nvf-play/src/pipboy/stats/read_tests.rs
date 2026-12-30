@@ -378,11 +378,16 @@ fn mgef_of(fid: u32, edid: &str, full: &str, flags: u32, archetype: u32, av: i32
 
 /// SPEL of SPIT `kind` (0 Actor Effect, 1 Disease, 4 Ability) with its effects.
 fn spel(fid: u32, edid: &str, full: &str, kind: u32, effects: Vec<Vec<Subrecord>>) -> Vec<u8> {
+    spel_flagged(fid, edid, full, kind, 0, effects)
+}
+
+/// [`spel`] with SPIT `flags`.
+fn spel_flagged(fid: u32, edid: &str, full: &str, kind: u32, flags: u8, effects: Vec<Vec<Subrecord>>) -> Vec<u8> {
     let mut subs = vec![sub(b"EDID", z(edid))];
     if !full.is_empty() {
         subs.push(sub(b"FULL", z(full)));
     }
-    subs.push(sub(b"SPIT", [u32s(&[kind, 0, 0]), vec![0; 4]].concat()));
+    subs.push(sub(b"SPIT", [u32s(&[kind, 0, 0]), vec![flags, 0, 0, 0]].concat()));
     subs.extend(effects.into_iter().flatten());
     record(b"SPEL", fid, &subs)
 }
@@ -493,11 +498,72 @@ fn a_scripted_effect_keeps_its_value_on_eff_after_a_load() {
 
 #[test]
 fn only_aid_items_and_spells_are_sources_of_their_own_lines() {
-    assert!(listed_source(Some(*b"ALCH")));
-    assert!(listed_source(Some(*b"SPEL")));
-    assert!(!listed_source(Some(*b"ENCH")));
-    assert!(!listed_source(Some(*b"INGR")));
-    assert!(!listed_source(None));
+    assert!(listed_source(Some(*b"ALCH"), None, 0));
+    // Actor effects, diseases, poisons and addictions, whatever their flags.
+    for kind in [0, 1, 5, 10] {
+        assert!(listed_source(Some(*b"SPEL"), Some(kind), 0), "type {kind}");
+    }
+    assert!(!listed_source(Some(*b"ENCH"), None, 0));
+    assert!(!listed_source(Some(*b"INGR"), None, 0));
+    assert!(!listed_source(None, None, 0));
+}
+
+/// #10476: an ability by its PC Start Effect flag alone.
+#[test]
+fn an_ability_is_a_source_only_with_the_pc_start_effect_flag() {
+    let ability = |flags| listed_source(Some(*b"SPEL"), Some(SPELL_ABILITY), flags);
+    assert!(!ability(0));
+    assert!(!ability(!PC_START_EFFECT), "every other flag");
+    assert!(ability(PC_START_EFFECT));
+    assert!(ability(0xFF));
+}
+
+const PERK_ABILITY: u32 = 0x980;
+const RESTED_ABILITY: u32 = 0x981;
+const LONG_DISEASE: u32 = 0x982;
+const CRAVING: u32 = 0x983;
+const NOTE_ABILITY: u32 = 0x984;
+
+/// #10476: a perk's ability and Well Rested's side by side, both on the player for good
+/// (AddSpell, as a perk gives its own): EFF lists the one with the flag. The other works
+/// all the same, and a disease and an addiction without the flag are listed. An ability
+/// without it is left out for an effect shown by its name too, as `EDERadioBroadcast` is in
+/// the original [observed: `p163c_eff_list_unflagged_10476`].
+#[test]
+fn a_perks_ability_is_not_listed_beside_well_rested() {
+    let mgefs = [mgef_of(XP_NOTE, "XpNoteEffect", "+10% XP", MagicEffectDef::DISPLAY_NAME_ONLY, 1, -1), mgef(MOD_PER, "IncPer", 2, 6), mgef_of(REDUCE_END, "RedEnd", "", 2 | 4, 0, ENDURANCE as i32)].concat();
+    let ability = 4;
+    let spels = [
+        spel(PERK_ABILITY, "PerkSpell", "Sharp Eyes", ability, vec![lasting(MOD_PER, 3, 0, 6, vec![])]),
+        spel_flagged(RESTED_ABILITY, "RestedSpell", "Well Rested", ability, PC_START_EFFECT, vec![lasting(XP_NOTE, 0, 0, -1, vec![])]),
+        spel(LONG_DISEASE, "SickSpell", "Marsh Fever", 1, vec![lasting(REDUCE_END, 1, 0, ENDURANCE as i32, vec![])]),
+        spel(NOTE_ABILITY, "NoteSpell", "Humming", ability, vec![lasting(XP_NOTE, 0, 0, -1, vec![])]),
+        spel(CRAVING, "CravingSpell", "Zip Withdrawal", 10, vec![lasting(REDUCE_END, 2, 0, ENDURANCE as i32, vec![])]),
+    ]
+    .concat();
+    let player = record(b"NPC_", 0x7, &[sub(b"EDID", z("Player")), sub(b"DATA", [100i32.to_le_bytes().to_vec(), vec![5; 7]].concat())]);
+    let bytes = [tes4(), top(b"MGEF", &mgefs), top(b"SPEL", &spels), top(b"NPC_", &player)].concat();
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([fnv_esm::Plugin::parse(&bytes, "Abilities.esm".into()).unwrap()]));
+    let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).unwrap()));
+    let schema: &'static Schema = Box::leak(Box::new(Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap()));
+    let mut forms = Forms::new(lo, schema);
+    let mut sim = SimState::new(lo, schema, &fnv_world::WorldIndex::default());
+    let mut script = ScriptState::over_plugins(plugins);
+    let spells = [PERK_ABILITY, RESTED_ABILITY, LONG_DISEASE, CRAVING, NOTE_ABILITY].map(FormId);
+    {
+        let g = &mut script.rt.as_mut().unwrap().game;
+        for code in [PERCEPTION, ENDURANCE] {
+            gf::set_actor_value_current(g, P, code, 5.0).unwrap();
+        }
+        for spell in spells {
+            g.add_spell(P, spell);
+            assert!(g.effects.iter().any(|e| e.target == P && e.source == spell && !e.inactive), "{spell:?} is on the player: {:?}", g.effects);
+        }
+        assert_eq!(figure(g, PERCEPTION).0, 8.0, "the perk's ability works");
+    }
+    let mut names: Vec<String> = snapshot(&mut forms, &mut sim, Some(&mut script)).effects.into_iter().map(|l| l.name).collect();
+    names.sort();
+    assert_eq!(names, ["Marsh Fever", "Well Rested", "Zip Withdrawal"]);
 }
 
 /// #8387: the ITEMS card leaves out an apparel enchantment's effect whose conditions fail

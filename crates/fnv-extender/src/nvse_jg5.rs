@@ -207,21 +207,22 @@ pub(crate) fn interior(g: &Game, cell: FormId) -> bool {
 }
 
 /// The location name of a reference [documented: GetLocationName: "interior cell name,
-/// worldspace name or a Region Map Data name"; observed: jg5's travel job, Doc Mitchell's
-/// House indoors, Goodsprings outdoors, "Mojave Wasteland" in a cell whose regions have no
-/// map data]: indoors the cell's name; outdoors the first map name among the regions the
-/// cell is in, in CELL XCLR order [observed: a name SetRegionMapName gave Goodsprings'
-/// first region won over VMapGoodspringsRegion's at priority 50; hypothesis: the list's
-/// order decides, not the priority], else the worldspace's name.
-/// The map name of the region the player stands in, outdoors only (the regions of the
-/// player's cell, the first with a map name): the player's HUD Region Names tweak
-/// [design: docs/design/tweaks.md].
+/// worldspace name or a Region Map Data name"; observed: jg5's travel job and
+/// `fix_ls_02_getlocationname`]: indoors the cell's name; outdoors the non-empty map
+/// name among the cell's regions with the highest `RDAT` map-data priority, breaking
+/// ties by `CELL` `XCLR` order [hypothesis: open contradiction between the earlier
+/// outdoor jg5 travel job, where `SetRegionMapName` on an earlier `XCLR` region won,
+/// and `fix_ls_02_getlocationname`, run indoors on an exterior map marker where the
+/// exterior map name stayed unchanged], else the worldspace's name.
+/// The map name of the region the player stands in, outdoors only: the player's HUD
+/// Region Names tweak [design: docs/design/tweaks.md]. Whitespace-only region names are
+/// excluded before priority ranking so they never mask a valid lower-priority name [design].
 pub fn player_region_name(g: &Game) -> Option<String> {
     let cell = g.cell_of(FormId::PLAYER_REF)?;
     if interior(g, cell) {
         return None;
     }
-    g.cell_regions(cell).into_iter().find_map(|reg| region_map(g, reg).map(|m| m.0).filter(|n| !n.trim().is_empty()))
+    region_map_name(g, cell)
 }
 
 pub(crate) fn location_name(g: &Game, r: FormId) -> String {
@@ -239,10 +240,22 @@ pub(crate) fn location_name(g: &Game, r: FormId) -> String {
     }
 }
 
-/// The first map name among the regions an exterior cell is in, in CELL XCLR order
-/// ([`location_name`]).
+/// The highest-priority non-blank map name among the regions an exterior cell is in
+/// (`RDAT` priority ranking and `CELL` `XCLR` tie-breaking are [hypothesis]; excluding
+/// whitespace-only names before ranking is [design]) ([`location_name`],
+/// [`player_region_name`]).
 pub(crate) fn region_map_name(g: &Game, cell: FormId) -> Option<String> {
-    g.cell_regions(cell).into_iter().find_map(|reg| region_map(g, reg).map(|m| m.0).filter(|n| !n.is_empty()))
+    let mut best: Option<(String, u8)> = None;
+    for reg in g.cell_regions(cell) {
+        let Some((name, prio)) = region_map(g, reg) else { continue };
+        if name.trim().is_empty() {
+            continue;
+        }
+        if best.as_ref().is_none_or(|&(_, p)| prio > p) {
+            best = Some((name, prio));
+        }
+    }
+    best.map(|(name, _)| name)
 }
 
 /// The functions of this file; `None` for any other name.
@@ -324,6 +337,29 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
                 return Some(Ok(zero));
             }
             alt_mut(g, f, *b"MODS").retain(|a| i64::from(a.index) != at);
+            XVal::Num(1.0)
+        }
+        // `armor model index`: that 3D index's alternate texture on `model` (1-4: MODS,
+        // MO3S, MO2S, MO4S) removed, every one for -1 [documented: ClearArmorAltTexture];
+        // -1 returns 1 on model 1..=4 even when no overrides exist, while model 0/5 or a
+        // specific absent index returns 0 [observed: plugin-odds; observed 2026-11-24:
+        // `w6t2_30_jg5_get_weapons_for_mod_and_armor_alt_tex`
+        // (`tools/capture/nvse/catalogs/wave6_t2_observed_matches.json`):
+        // `clr(1m1=1,10=0,4m1=1,0m1=0,5m1=0,199=0)`; zero DLL, PDB, or third-party source
+        // consulted]. Removing a present specific index returning 1 and TempCloneForm
+        // isolation follow ClearWeaponAltTexture / SetArmorAltTexture [hypothesis].
+        "cleararmoralttexture" => {
+            let f = uncloned_of_sig(g, form(args, 0), b"ARMO");
+            let sub = f.and_then(|f| alt_sub(g, f, index(args, 1)));
+            let (Some(f), Some(sub), Some(at)) = (f, sub, index(args, 2)) else { return Some(Ok(zero)) };
+            if at == -1 {
+                alt_mut(g, f, sub).clear();
+                return Some(Ok(XVal::Num(1.0)));
+            }
+            if alt_textures(g, f, sub).iter().all(|a| i64::from(a.index) != at) {
+                return Some(Ok(zero));
+            }
+            alt_mut(g, f, sub).retain(|a| i64::from(a.index) != at);
             XVal::Num(1.0)
         }
         // ---- armour ----

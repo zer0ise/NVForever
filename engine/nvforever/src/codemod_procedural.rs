@@ -13,11 +13,11 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use nvf_play::codemod_p2a::fnv_codemod::owned_handles::{HandleKind, HandleToken};
-use nvf_play::codemod_p2a::fnv_codemod::phase4c_procedural::{
+use nvf_codemods::codemod_p2a::fnv_codemod::owned_handles::{HandleKind, HandleToken};
+use nvf_codemods::codemod_p2a::fnv_codemod::phase4c_procedural::{
     rasterize_canvas_ops, Phase4cProceduralCommand, ProceduralMeshSpec, TextureBindTarget,
 };
-use nvf_play::codemod_p4c_procedural::Phase4cProceduralBridge;
+use nvf_codemods::codemod_p4c_procedural::Phase4cProceduralBridge;
 use std::collections::BTreeMap;
 
 use crate::codemod_gltf::budget::AssetBudget;
@@ -881,11 +881,11 @@ fn find_material_in_hierarchy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nvf_play::codemod_p2a::fnv_codemod::modifiers::{
+    use nvf_codemods::codemod_p2a::fnv_codemod::modifiers::{
         InstanceGeneration, OwnerScope, SessionEpoch, TierKind,
     };
-    use nvf_play::codemod_p2a::fnv_codemod::owned_handles::OwnedResource;
-    use nvf_play::codemod_p2a::fnv_codemod::phase4c_procedural::{
+    use nvf_codemods::codemod_p2a::fnv_codemod::owned_handles::OwnedResource;
+    use nvf_codemods::codemod_p2a::fnv_codemod::phase4c_procedural::{
         CanvasOp, Phase4cProceduralHost, RectOp, Rgba8,
     };
 

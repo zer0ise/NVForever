@@ -493,10 +493,12 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
         // IsKeyPressedAlt].
         "iskeypressedalt" => return crate::nvse::call(g, ctx, "iskeypressed", subject, &[args.first().cloned().unwrap_or(XVal::Num(-1.0)), XVal::Num(2.0)]),
         // ---- ClimateControl ----
-        // The weather the sky showed before the one it shows now [documented:
-        // GetOutgoingWeather, "Returns the outgoing weather"; hypothesis: kept after the
-        // change has finished].
-        "getoutgoingweather" => XVal::Ref(g.weather.outgoing.map_or(0, |w| w.0)),
+        // While transitioning (`settled == false`), returns the outgoing weather being
+        // blended out; once settled (including cold start and instant ForceWeather 1),
+        // returns the current shown weather (0 only when no weather is shown)
+        // [documented: GetOutgoingWeather; observed: `fix_ow_01_getoutgoingweather`:
+        // `op=15855|s0(001237D7/001237D7,1.00)|fw0(000154E5/000154E5,1.00)|fw1(000FFC88/000FFC88,1.00)|swi(000FFC88/000FFC88,1.00)|sw1(000E3792/000FFC88,0.31)`].
+        "getoutgoingweather" => XVal::Ref(g.weather.outgoing_weather().map_or(0, |w| w.0)),
         // ---- Command Extender (a Fallout 3 plugin) ----
         // [documented: FakeQuantityMenu, "for Fallout 3 only", ShowQuantityMenu being
         // New Vegas's]: nothing.

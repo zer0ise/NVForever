@@ -8,8 +8,7 @@ use bevy::prelude::*;
 use nvf_play::settings::{self, ChoiceList, Setting, Settings, choice_part};
 
 pub(crate) const PRESET_KEY: &str = "mobile-performance";
-#[path = "mobile_performance_policy.rs"]
-pub(crate) mod policy;
+pub(crate) use nvf_platform::mobile_performance_policy as policy;
 use policy::{Level, Policy, Sample};
 
 pub(crate) const RESOLUTION_KEY: &str = "mobile-resolution";

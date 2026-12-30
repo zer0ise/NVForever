@@ -79,6 +79,29 @@ pub fn open_next_char_menu(g: &mut Game) {
     g.open_menu(menus::TAG_SKILLS);
 }
 
+impl UiRequests {
+    /// A script or a quest makes `quest` the active one (the Pip-Boy takes each new count).
+    pub fn force_active(&mut self, quest: FormId) {
+        self.active_quest = Some(quest);
+        self.active_quest_count += 1;
+        self.no_active_quest = false;
+    }
+
+    /// A script leaves no quest active, whatever the Pip-Boy has picked.
+    pub fn clear_active(&mut self) {
+        self.active_quest = None;
+        self.active_quest_count += 1;
+        self.no_active_quest = true;
+    }
+
+    /// The player's own choice in the Pip-Boy (`None`: the active quest chosen again), which
+    /// the Pip-Boy has already.
+    pub fn choose_active(&mut self, quest: Option<FormId>) {
+        self.active_quest = quest;
+        self.no_active_quest = quest.is_none();
+    }
+}
+
 /// What scripts asked of the menus, for the engine to take.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct UiRequests {
@@ -86,6 +109,10 @@ pub struct UiRequests {
     /// times a quest was forced (the Pip-Boy takes each new count once).
     pub active_quest: Option<FormId>,
     pub active_quest_count: u64,
+    /// No quest is active by choice: the player chose the active one again in the Pip-Boy, or
+    /// a script called ClearActiveQuest (#10773). Nothing picks one by itself then, until the
+    /// player or a script does or a quest shows a new objective (`Game::set_objective`).
+    pub no_active_quest: bool,
     /// The rules of the next S.P.E.C.I.A.L. menu (`crate::chargen::SpecialSheet::for_menu`).
     pub special: Option<SpecialMenu>,
     /// AddTagSkills: skills to tag in the next tag-skill menu besides those tagged
@@ -327,8 +354,7 @@ pub fn force_active_quest(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, S
     if !g.data.quests.contains_key(&q) {
         return Err(format!("{} is not a quest", g.data.name(q)));
     }
-    g.ui.active_quest = Some(q);
-    g.ui.active_quest_count += 1;
+    g.ui.force_active(q);
     none()
 }
 

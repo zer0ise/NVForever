@@ -3,8 +3,8 @@
 NVForever's own addition: the players of a co-op session can be at the same casino table.
 The original game has no such mode, so everything below is design unless it says otherwise.
 The first game on this layer is blackjack (rules: `blackjack.md`); the others are left
-(§8). Code: `crates/fnv-game/src/blackjack/shared.rs` (the table), nvf-play
-`coop_tables/blackjack.rs` (the messages and the host's tables), nvf-play `blackjack.rs`
+(§8). Code: `crates/fnv-game/src/blackjack/shared.rs` (the table), nvf-minigames
+`coop_tables/blackjack.rs` (the messages and the host's tables), nvf-minigames `blackjack.rs`
 (the menu), nvforever `coop/tables.rs` (the host's checks on guests).
 
 ## 1. What a player gets
@@ -147,7 +147,7 @@ mods' own scripts when those are installed, not by native code [design].
 
 ## 9. Roulette (shared wheel)
 
-NVForever's own addition, on the same layer. Code: nvf-play `coop_tables/roulette.rs` (the
+NVForever's own addition, on the same layer. Code: nvf-minigames `coop_tables/roulette.rs` (the
 messages and the host's wheels), `roulette.rs` (the menu), nvforever `coop/casino_tables.rs`
 (the host's checks on guests). Game byte `ROULETTE` (2); the table is the wheel's reference in
 the world (its casino when the script gives none).

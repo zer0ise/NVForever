@@ -129,7 +129,7 @@ use std::hash::Hash;
 use std::sync::OnceLock;
 
 /// The settings key of the Texture streaming row.
-pub const KEY: &str = "texture-streaming";
+pub use nvf_platform::settings::TEXTURE_STREAMING_KEY as KEY;
 
 /// The row's label.
 pub const LABEL: &str = "Texture streaming";

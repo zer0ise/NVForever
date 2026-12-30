@@ -1,10 +1,9 @@
 //! The program icon in the Windows executable (Explorer, shortcuts, the taskbar before the
 //! window opens). The running window sets the same picture itself (window_icon.rs).
 //! And the commit the game is built from, for its first log line and the smoke runner
-//! (#7894): see [`commit_file`]. A commit on the checked-out branch does not rerun this
-//! script, which would rebuild the whole game library; it rebuilds only the small
-//! `nvforever` bin, which includes the branch's ref file (frame telemetry reads the commit at
-//! run time: frame_telemetry/git_paths.rs, #1312).
+//! (#7894): see [`commit_file`]. A commit does not rerun this script, which would rebuild the
+//! whole game library; it rebuilds only the small `nvforever` bin, which includes git's log of
+//! `HEAD` (frame telemetry reads the commit at run time: frame_telemetry/git_paths.rs, #1312).
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
@@ -97,19 +96,20 @@ fn apple_cfgs() {
     }
 }
 
-/// The file whose first characters are the commit this build is made from; the `nvforever`
-/// bin includes it (`nvf_build::stamp_of`), so Cargo rebuilds the bin, and only the bin, when
-/// the file changes.
+/// The file that says which commit this build is made from; the `nvforever` bin includes it
+/// (`nvf_build::stamp_of`), so Cargo rebuilds the bin, and only the bin, when the file changes.
 ///
 /// - `NVF_GIT_COMMIT` set (the nightly and release workflows): a file in OUT_DIR holding it.
-/// - On a branch with a loose ref (every branch git has just committed to): that ref file, in
-///   the repository's common folder, so a `git worktree` checkout works the same. A commit
-///   rewrites it; `.git/HEAD` (which this script watches) changes only when the checkout
-///   moves to another branch or commit, which reruns this script.
-/// - Detached: `HEAD` itself (the worktree's own), which holds the commit.
-/// - A packed ref (after `git gc`), or no git: the commit as `git rev-parse HEAD` says it now
-///   (or `unknown`), in OUT_DIR, with `refs/heads` and `packed-refs` watched, so the next
-///   commit (which writes a loose ref) reruns this script.
+/// - In a checkout: git's log of `HEAD` (`logs/HEAD`, a worktree's own), whose last line names
+///   the commit `HEAD` is on. A commit, a checkout or a reset adds a line, on a branch or
+///   detached. Not the branch's ref file, which the bin included before: git deletes it when it
+///   packs the refs, and the bin then did not build (#10407). `packed-refs` is not watched
+///   instead, because any worktree's git rewrites it and each time would rebuild the library.
+/// - No such log, or one whose last line is not the commit `HEAD` is on
+///   (`core.logAllRefUpdates` off): the commit as `git rev-parse HEAD` says it now, in OUT_DIR,
+///   with `HEAD`, `refs/heads` and `packed-refs` watched, so a commit or a pack reruns this
+///   script (and rebuilds the library).
+/// - No git: `unknown`.
 ///
 /// Uncommitted changes are not recorded: the script does not run on every build. The smoke
 /// runner judges them against the executable's time instead (tools/smoke/smoke/runner.py).
@@ -134,21 +134,23 @@ fn commit_file() -> std::path::PathBuf {
     let Some(head) = path("HEAD").filter(|h| h.is_file()) else {
         return write("unknown\n");
     };
-    println!("cargo:rerun-if-changed={}", head.display());
-    match git(&["symbolic-ref", "-q", "HEAD"]) {
-        None => head,
-        Some(branch) => match path(&branch).filter(|r| r.is_file()) {
-            Some(loose) => loose,
-            None => {
-                for watched in ["refs/heads", "packed-refs"] {
-                    if let Some(p) = path(watched).filter(|p| p.exists()) {
-                        println!("cargo:rerun-if-changed={}", p.display());
-                    }
-                }
-                write(&format!("{}\n", git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into())))
-            }
-        },
+    let commit = git(&["rev-parse", "HEAD"]);
+    if let (Some(commit), Some(log)) = (&commit, path("logs/HEAD").filter(|l| l.is_file())) {
+        // `<old> <new> <who> <when>`: the last line's second word [observed: git 2.43]. Read
+        // as bytes: a name need not be UTF-8.
+        let text = std::fs::read(&log).unwrap_or_default();
+        let last = text.trim_ascii_end().rsplit(|&b| b == b'\n').next().unwrap_or_default();
+        if last.split(|&b| b == b' ').nth(1) == Some(commit.as_bytes()) {
+            return log;
+        }
     }
+    println!("cargo:rerun-if-changed={}", head.display());
+    for watched in ["refs/heads", "packed-refs"] {
+        if let Some(p) = path(watched).filter(|p| p.exists()) {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
+    write(&format!("{}\n", commit.unwrap_or_else(|| "unknown".into())))
 }
 
 fn build_ios_input() {

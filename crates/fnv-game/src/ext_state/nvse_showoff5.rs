@@ -30,6 +30,12 @@ pub struct LevelUpAsk {
     pub points: [i32; 4],
     /// The menu may be left with points unallotted.
     pub can_exit_early: bool,
+    /// Whether the currently open `LevelUpMenu` (`menus::LEVEL_UP`) was opened by a
+    /// script (`ShowSkillMenu` / `ShowPerkMenu`) rather than a real player level-up.
+    /// Cleared when `menus::LEVEL_UP` closes (`Game::close_menu_impl` and
+    /// `nvf_play::levelup::sync`) so script reopen/close never clobbers a real player
+    /// level-up's `perk_due` or unspent skill points [design].
+    pub script_opened: bool,
     pub open_as: Option<LevelUpOpen>,
     /// A page change asked by SetLevelUpMenuCurrentPage: 0 skills, 1 perks, 2 close.
     pub page_request: Option<u8>,

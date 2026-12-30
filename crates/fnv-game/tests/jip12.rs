@@ -108,8 +108,11 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "Jip12.esm".into()).unwrap()];
-    let lo = LoadOrder::new(&plugins).unwrap();
+    build_fixture(&[Plugin::parse(&plugin_bytes(), "Jip12.esm".into()).unwrap()])
+}
+
+fn build_fixture(plugins: &[Plugin]) -> Fixture {
+    let lo = LoadOrder::new(plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
     let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
@@ -223,9 +226,6 @@ fn cells_light_and_settings() {
     assert_eq!(n(&mut g, "ar_Size (GetBufferedCells 1)"), 0.0);
     assert_eq!(n(&mut g, "GetExteriorCell TestWorld 9 9"), 0.0);
     assert_eq!(n(&mut g, "GetWorldspacePersistentCell TestWorld"), f64::from(PCELL));
-    assert!((n(&mut g, "GetCellNorthRotation TestRoom") - 90.0).abs() < 1e-4);
-    assert_eq!(n(&mut g, "GetCellNorthRotation TestExterior"), 0.0);
-
     // Buffered: the loaded cells, and what the engine keeps.
     assert_eq!(n(&mut g, "GetCellBuffered TestExterior"), 1.0);
     assert_eq!(n(&mut g, "GetCellBuffered TestRoom"), 0.0);
@@ -515,3 +515,36 @@ fn move_to_cell_resolves_worldspace_coordinates_to_a_streamable_cell() {
     assert_eq!(g.world.peek(reference).unwrap().cell, Some(FormId(ROOM)));
 }
 
+
+#[test]
+fn north_rotation_survives_departure_and_follows_winning_placement() {
+    let base = Plugin::parse(&plugin_bytes(), "Jip12.esm".into()).unwrap();
+    let f = build_fixture(std::slice::from_ref(&base));
+    let mut g = game(&f);
+    assert_eq!(n(&mut g, "GetCellNorthRotation TestRoom"), 0.0);
+    assert_eq!(n(&mut g, "GetCellNorthRotation TestExterior"), 0.0);
+    assert_eq!(n(&mut g, "GetCellNorthRotation TestWorld"), 0.0);
+    g.set_loaded(BTreeSet::from([FormId(ROOM)]));
+    assert!((n(&mut g, "GetCellNorthRotation TestRoom") + 90.0).abs() < 1e-4);
+    g.set_loaded(BTreeSet::new());
+    assert_eq!(n(&mut g, "GetCellBuffered TestRoom"), 0.0);
+    assert!((n(&mut g, "GetCellNorthRotation TestRoom") + 90.0).abs() < 1e-4);
+
+    // Shift the master and override only its placement in a later plugin.
+    let header = record(b"TES4", 0, 0, &[
+        sub(b"HEDR", [f32b(1.34), u32s(&[0, 0x800])].concat()),
+        sub(b"MAST", z("Jip12.esm")), sub(b"DATA", vec![0; 8]),
+    ]);
+    let marker = placed(b"REFR", REF_NORTH, "Moved", NORTH, [0.0; 3], [0.0, 0.0, -0.5]);
+    let children = group(ROOM.to_le_bytes(), 6, &group(ROOM.to_le_bytes(), 9, &marker));
+    let room = edid(b"CELL", ROOM, "RenamedRoom", &[sub(b"DATA", vec![1])]);
+    let empty = edid(b"CELL", 0x0100_0A00, "EmptyRoom", &[sub(b"DATA", vec![1])]);
+    let cells = group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[room, children, empty].concat()));
+    let patch = Plugin::parse(&[header, top(b"CELL", &cells)].concat(), "Moved.esp".into()).unwrap();
+    let pad = Plugin::parse(&tes4(), "Earlier.esm".into()).unwrap();
+    let f = build_fixture(&[pad, base, patch]);
+    let mut g = game(&f);
+    g.set_loaded(BTreeSet::from([FormId(0x0100_0000 | ROOM), FormId(0x0200_0A00)]));
+    assert!((n(&mut g, "GetCellNorthRotation RenamedRoom") - 0.5_f64.to_degrees()).abs() < 1e-4);
+    assert_eq!(n(&mut g, "GetCellNorthRotation EmptyRoom"), 0.0);
+}

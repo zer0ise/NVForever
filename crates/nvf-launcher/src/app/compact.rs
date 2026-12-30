@@ -3,8 +3,7 @@
 
 use super::*;
 
-/// The left column's width, and with icons only.
-pub(super) const NAV_W: f32 = 210.0;
+/// The left column's width with icons only.
 pub(super) const NAV_COMPACT_W: f32 = 56.0;
 /// A list row's cells in the compact view.
 const ROW: f32 = 16.0;
@@ -13,7 +12,7 @@ pub(super) const ONE_LINE: f32 = 34.0;
 
 /// The bottom bar's key in the INI, its height at first and its least height.
 fn bar(compact: bool) -> (&'static str, f32, f32) {
-    if compact { ("BottomBarCompact", 38.0, 34.0) } else { ("BottomBar", 56.0, 48.0) }
+    if compact { ("BottomBarCompact", 38.0, 34.0) } else { ("BottomBar", skin_paint::BAR_DEFAULT, 48.0) }
 }
 
 /// The bar's height in a view, as the INI has it.
@@ -58,11 +57,13 @@ impl App {
         }
     }
 
-    /// The bar's top edge, `grip`: a drag sets its height, a double-click puts it back.
-    pub(super) fn drag_bar(&mut self, grip: &egui::Response) {
+    /// The bar's top edge, `grip`: a drag sets its height, a double-click puts it back. `shown` is how
+    /// high the bar is, and `style` how high the style in use makes it.
+    pub(super) fn drag_bar(&mut self, grip: &egui::Response, shown: f32, style: Option<f32>) {
         let (key, first, least) = bar(self.compact);
-        if grip.dragged() {
-            self.bar_h = (self.bar_h - grip.drag_delta().y).clamp(least, 160.0);
+        let up = -grip.drag_delta().y;
+        if grip.dragged() && up != 0.0 {
+            self.bar_h = if self.compact { (shown + up).clamp(least, 160.0) } else { skin_paint::dragged(shown, up, style) };
         }
         if grip.double_clicked() {
             self.bar_h = first;

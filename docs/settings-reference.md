@@ -189,7 +189,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 - In full: When a VATS shot kills its last mark, a cinematic camera can show the kill. Last
   enemy: only when no other enemy is still fighting you. Every kill: whoever is left. Off:
   never.
-- Registered in `engine/nvf-play/src/kill_cam.rs`
+- Registered in `engine/nvf-play-photo/src/kill_cam.rs`
 
 ## Gameplay › Camera
 
@@ -256,7 +256,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   at most 24 degrees. Walking leans only
   into turns. It works with Third-person body motion off too. Not in the original. Greyed
   while Detached third-person camera is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `detached-camera-turn`: Turn speed while moving
 
@@ -398,14 +398,14 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   you aim down them. Off: the gun is held low with the crosshair, as in the original. Guns
   with no sights to look down (laser rifle, minigun) aim as the original either way.
 - Command-line switches: `--no-true-iron-sights`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `first-person-body`: Body in first person
 
 - On the page: On: in first person you see your own body and legs when you look down. Off:
   only the arms and the weapon are drawn, as in the original.
 - Command-line switches: `--first-person-body`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `weapon-lower`: Lower weapon near walls
 
@@ -416,7 +416,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   and can poke through them, as in the original. Lower Weapon (H) lowers or raises it by
   hand either way.
 - Command-line switches: `--no-weapon-lower`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `gore-shake`: Gore shake
 
@@ -546,7 +546,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 - On the page: The display the game opens on in full screen (the main display until you
   pick one).
 - Command-line switches: `--window`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `gpu`: GPU
 
@@ -572,7 +572,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   at the chosen size and stretched; an upscaler that is on decides the size it draws at
   instead. On AMD in Windows the row's note says so.
 - Command-line switches: `--size`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `hdr-output`: HDR output
 
@@ -591,7 +591,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 - In full: On: the game fills the monitor it is on, without a frame, at the resolution
   chosen above for full screen. Off: a window of the resolution chosen for a window.
 - Command-line switches: `--window`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `split-layout`: Split screen layout
 
@@ -609,7 +609,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   and after each change, as the original's scripts read its INI's; a console `fov` world
   angle wins until the slider is moved again.
 - Command-line switches: `--fov`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `viewmodel-field-of-view`: Viewmodel field of view
 
@@ -624,7 +624,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   first person) from the start and after each change; a console `fov` first-person angle
   wins there too. Not on the original's settings page.
 - Command-line switches: `--viewmodel-fov`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Display › Frame Rate
 
@@ -639,7 +639,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   (NVIDIA's frame generation does not take the game's vsync on Vulkan; for no tearing set
   Vertical sync On for the game in the NVIDIA Control Panel).
   Off: frames are shown as soon as they are drawn (may tear).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `frame-cap`: Frame rate limit
 
@@ -652,7 +652,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   is left to vsync. A lower limit keeps the computer cooler and quieter.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `physics-rate`: Physics rate
 
@@ -694,7 +694,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   while needed, and Off restores everything at once. Each step is one line in the log.
   The hysteresis is the Android thermal policy's (`mobile_performance_policy.rs`). A
   benchmark run does not read this row.
-- Registered in `engine/nvforever/src/quality_governor.rs`
+- Registered in `engine/nvf-platform/src/quality_governor.rs`
 
 ## Display › Upscaling and Anti-Aliasing
 
@@ -721,7 +721,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   step aside under it; FXAA, SMAA and Sharpening stay. Off is still the default.
 - Command-line switches: `--upscaler` (`off`, `fsr`, `dlss`, `sgsr2`, `bilinear`, `metalfx`), `--upscaler-quality`, `--fsr`
 - More: docs/dlss.md, docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `upscaler-quality`: Upscaling mode
 
@@ -736,7 +736,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   draws at full size.
 - Command-line switches: `--upscaler-quality`, `--upscaler`, `--fsr`
 - More: docs/design/fsr-upscaling.md, docs/design/dlss-upscaling.md, docs/design/sgsr2-upscaling.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `dlss-model`: DLSS model
 
@@ -750,7 +750,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   Only while DLSS draws.
 - Command-line switches: `--dlss-model`
 - More: docs/dlss.md, docs/design/dlss-upscaling.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fsr-library`: FSR library
 
@@ -761,7 +761,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   NVForever), which tools that replace the upscaler use. The choice names the library found;
   with none there the built-in FSR runs.
 - More: docs/design/fsr-upscaling.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `anti-aliasing`: Anti-aliasing
 
@@ -784,7 +784,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--msaa`, `--graphics-only`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `sharpen`: Sharpening
 
@@ -792,7 +792,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   (contrast-adaptive sharpening).
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `pipboy-native-res`: Sharp Pip-Boy screen
 
@@ -809,7 +809,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   default. Not in the original.
 - Command-line switches: none
 - More: issue #6619, `engine/nvforever/src/upscaler/pipboy_native.rs`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Display › Frame Generation and Latency
 
@@ -833,7 +833,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   next time the game starts; no frames are generated until then.
 - Command-line switches: `--frame-generation`
 - More: docs/design/frame-generation.md, docs/design/dlss-frame-generation.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `frame-generation-frames`: Generated frames
 
@@ -847,7 +847,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   frame is under 60 (#2731), e.g.: 4x at a limit of 144: 36 real frames a second, which can
   feel choppy. Fewer generated frames, or a limit up to the display's refresh rate, give more.
 - More: docs/design/dlss-frame-generation.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `latency-reduction`: Latency reduction
 
@@ -859,7 +859,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
   what you do reach the screen sooner; that has not been measured yet. The log says which of
   the two this graphics card uses, or why neither. Not in the original.
 - Command-line switches: `--latency-reduction`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Display › Interface
 
@@ -1033,7 +1033,7 @@ The [Android settings supplement](settings-reference-android.md) covers the mobi
 
 - On the page: On: the Caravan table explains the chosen card and why one can't be played; the menu has Tips.
   Off: the game's messages. Not in the original.
-- Registered in `engine/nvf-play/src/caravan.rs`
+- Registered in `engine/nvf-minigames/src/caravan.rs`
 
 ### `location-load-screens`: Location-specific loading screens
 
@@ -1284,7 +1284,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   Counter rows below choosing what it shows; with only its frame rate row on it is a frame
   rate counter. Not in the original.
 - Command-line switches: `--fps`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-fps`: Counter: frame rate
 
@@ -1295,7 +1295,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   slowest frame of the last 10 seconds, as the row below chooses. Measured from the time
   between frames. While frame generation shows generated frames, the frames shown a second
   come first and the rendered ones in brackets; the frame times are the rendered frames'.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-graph`: Counter: frame graph
 
@@ -1305,7 +1305,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   at the right, with a faint line at a 60 Hz frame (16.7 ms); its top is the slowest frame
   drawn, or two 60 Hz frames when every frame was faster, so a spike reaches the top.
   Measured from the time between frames, drawn again twice a second.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-split`: Counter: frame split
 
@@ -1321,7 +1321,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   this row and the counter on when the game starts (it takes effect at the next start), and
   a graphics card that offers timestamps; without them it is left out. Unless a measuring
   aid also uses them, the timestamps are taken only while the row shows.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-cpu`: Counter: CPU use
 
@@ -1333,7 +1333,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   getrusage. Missing machine readings say Not available. Game use is cores kept busy: 1.0 is
   one full core.
 - More: docs/design/settings-page.md (Performance usage availability)
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-gpu`: Counter: GPU use
 
@@ -1345,7 +1345,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   (IORegistry `PerformanceStatistics`). Android uses readable mobile GPU counters for
   whole-device use. Missing readings say Not available.
 - More: docs/design/settings-page.md (Performance usage availability)
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-vram`: Counter: GPU memory
 
@@ -1357,7 +1357,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   Desktop integrated GPUs leave out this row. Android includes unified device-local
   heaps and shows only their capacity if the driver exposes no process budget. On desktop,
   ! marks a budget that is keeping fewer unused models and textures.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-ram`: Counter: RAM
 
@@ -1368,7 +1368,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   the machine's RAM in use (read every 2 seconds; on macOS the kernel's available-memory
   level). Marked ! while the game keeps fewer unused models and textures because the machine
   has under a tenth of its RAM free.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-loaded`: Counter: loaded
 
@@ -1377,7 +1377,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
 - In full: What the game holds now: the cells loaded in the physics world, the placed
   objects with a model, the actors with a skeleton and every entity of the engine, counted
   twice a second while the row shows (the stress tests' counts).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-upscaling`: Counter: upscaling
 
@@ -1388,7 +1388,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   and with DLSS the model asked for. Reads Off and the window's size while nothing upscales,
   also when the upscaler asked for cannot run on this computer. Follows a change within a
   frame or two, showing the upscaler without sizes until then.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-version`: Counter: version
 
@@ -1403,7 +1403,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   reports and the benchmark results read (`nvf_build::provenance`, #5092). Not greyed while
   the counter is off: the text overlay follows it too. A benchmark's own overlay leaves it
   out. Self-reported by the build, so a label, never proof a build is genuine.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fps-counter-low`: Counter: last figure
 
@@ -1411,7 +1411,7 @@ crosshair's own rows the Cross, Dot or Cross and dot style.
   slowest hundredth of frames) or the slowest frame.
 - In full: The frame rate row's last figure, over the last 10 seconds: 1% low, the mean of
   the slowest hundredth of the frames; Slowest frame, the single slowest.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Audio › Volume
 
@@ -1718,7 +1718,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   Anti-aliasing and the upscaler keep their own rows (Display); the Enhanced effects row is
   gone since the menu overhaul.
 - More: docs/spec-notes/quality-presets.md
-- Registered in `engine/nvforever/src/quality.rs`
+- Registered in `engine/nvf-platform/src/quality.rs`
 
 ## Graphics › Shadows
 
@@ -1732,12 +1732,14 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   saves frame time outdoors, shadows of moving things away from you update at a half or a
   quarter of the frame rate; the nearest cascade, where you and the people near you shade
   yourselves, is drawn every frame since #9191, `[design]`); or Quality (four cascades, the
-  farther ones drawn less often). The original casts none from the world.
+  farther ones drawn less often). In both, the cascades that a very large actor in view
+  reaches into are drawn every frame (#10714, `[design]`). The original casts none from the
+  world.
   Quality by default in the game.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--shadow-distance`, `--sun-shadows`, `--no-sun-shadows`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `shadow-filter`: Shadow filtering
 
@@ -1752,7 +1754,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
 - Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `shadow-resolution`: Shadow resolution
 
@@ -1772,7 +1774,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - A list of its two choices, kept in the INI by name (2048 or 4096 on desktop; 1024 or
   2048 on Android); an older slider number in the INI still loads as the nearest choice,
   and an existing Android INI holding `4096` falls back to the first choice (`1024`).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `shadow-distance`: Shadow distance
 
@@ -1780,7 +1782,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   distance; 0%: none.
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice. Its choices: 0% to 100% in 20% steps; 0% casts no sun shadows.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `fine-shadows`: Longer sun shadows
 
@@ -1788,7 +1790,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   little frame rate.
 - Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `no-interior-sun-shadows`: No sun shadows indoors
 
@@ -1803,7 +1805,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   Off by default until observer check #101 says whether the original shadows from that light
   [design: maintainer 2026-12-13]. Greyed while Sun shadows is off. No quality preset sets
   this row.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `cloud-shadows`: Cloud shadows (experimental)
 
@@ -1820,7 +1822,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   them). Works with Sun shadows off too.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/sun-visibility.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-shadows`: Terrain shadows (experimental)
 
@@ -1884,7 +1886,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - A list kept in the INI by name (`Off`, `Performance`, `Quality`).
 - Command-line switches: `--light-shadows`
 - More: docs/design/graphics-enhanced.md §3.17
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Graphics › Lighting and Effects
 
@@ -1904,7 +1906,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   true/false, on/off, yes/no) still loads as Quality or Off.
 - Command-line switches: `--graphics`, `--ambient-occlusion`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `volumetric-clouds`: Volumetric clouds (experimental)
 
@@ -1927,7 +1929,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Command-line switches: `--graphics-only` (`volumetric-clouds` is Normal;
   `volumetric-clouds-performance`, `volumetric-clouds-high`)
 - More: docs/design/graphics-enhanced.md §3.23, docs/design/volumetric-medium.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `cloud-height`: Cloud height
 
@@ -1948,7 +1950,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   stills at a plain and on a peak (14 Dec 2026) [design]. Not in the original.
 - Kept in the INI by name (`cloud-height=Higher`); no command-line switch.
 - More: docs/design/graphics-enhanced.md §3.23 ("Cloud height")
-- Registered in `engine/nvforever/src/settings.rs` (engine/nvforever/src/cloud_height.rs)
+- Registered in `engine/nvforever/src/platform_rows.rs` (engine/nvforever/src/cloud_height.rs)
 
 ### `light-shafts`: Sun shafts
 
@@ -1956,7 +1958,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   hazier the weather's fog. Not in the original.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `heat-haze`: Heat haze (experimental)
 
@@ -1981,7 +1983,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   every preset; not in the original. Outdoors only.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.16
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `aerial-perspective`: Aerial perspective (experimental)
 
@@ -1995,7 +1997,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   every preset; not in the original. Outdoors only.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.18
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `night-sky-detail`: Night sky detail (experimental)
 
@@ -2011,7 +2013,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   not in the original.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.19
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `volumetric-light`: Volumetric light (experimental)
 
@@ -2023,14 +2025,14 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   with Cloud shadows and Terrain shadows on. Off in every preset; not in the original.
 - Command-line switches: `--graphics-only`
 - More: docs/design/volumetric-medium.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `volumetric-light-strength`: Volumetric light strength
 
 - On the page: How strongly the light in the air brightens lit air and darkens shaded air:
   100% is the look as tuned, 0% none.
 - 0 % to 200 % in steps of 10 %, 100 % by default; greyed while Volumetric light is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `interior-beams`: Interior light beams (experimental)
 
@@ -2044,7 +2046,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Command-line switches: `--graphics-only` (`interior-beams` is High)
 - Kept in the INI by name (`interior-beams=High`).
 - More: docs/design/room-beams.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `physical-pbr`: Physical lighting (experimental)
 
@@ -2206,14 +2208,14 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   into its surroundings, on top of the game's own image space.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `grade`: Colour grade
 
 - On the page: On: the picture is graded by the worldspace's, the weather's and the cell's
   image space. Off: the picture as lit, for comparisons.
 - Command-line switches: `--no-grade`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `glow`: Light glow (HDR)
 
@@ -2224,7 +2226,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   at night most). Bloom, when on, adds to it.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `eye-adaptation`: Eye adaptation
 
@@ -2237,7 +2239,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   game's page is right.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `neon-glow`: Neon glow
 
@@ -2247,7 +2249,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   neon tubes and signs burn with a wide halo, as in the original. Needs the light glow.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Graphics › Water
 
@@ -2260,7 +2262,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   unchanged.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `water-mirror`: Mirrored reflections
 
@@ -2271,7 +2273,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
   the screen with screen-space reflections.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `water-effects`: Enhanced water effects
 
@@ -2283,7 +2285,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - Command-line switches: `--graphics`, `--graphics-only water-effects`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Graphics › Detail and Distance
 
@@ -2292,7 +2294,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - On the page: On: distant land, buildings and trees are drawn beyond the loaded cells
   (outdoors). Off: the world ends at the loaded cells.
 - Command-line switches: `--no-lod`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `full-detail`: Full-detail scenery
 
@@ -2310,7 +2312,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--graphics-only` (`--graphics-only full-detail-7x7`,
   `full-detail-9x9`)
 - More: docs/design/graphics-enhanced.md §3.20
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `distant-objects`: Distant objects
 
@@ -2327,14 +2329,14 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--graphics-only` (`--graphics-only distant-objects-8`,
   `distant-objects-12`)
 - More: docs/design/graphics-enhanced.md §3.21
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `grass`: Grass
 
 - On the page: On: grass grows on the landscape; the cells around you get theirs over the
   next frames. Off: it is hidden and none grows on new cells.
 - Command-line switches: `--no-grass`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `texture-size`: Texture size
 
@@ -2383,7 +2385,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   textures loaded from now on (the cells loaded next).
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `authored-materials`: Authored materials
 
@@ -2405,7 +2407,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   applies at the next start. Not in the original.
 - Command-line switches: `--graphics-only` (`--graphics-only no-authored-materials`)
 - More: docs/spec-notes/pbr-materials.md
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `authored-reflections`: Reflections on authored materials
 
@@ -2436,7 +2438,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   `authored-reflections` Sky and room, `authored-reflections-scene` Scene)
 - More: docs/spec-notes/pbr-materials.md ("Reflections on authored materials", "The
   captured scene"), docs/design/graphics-enhanced.md §8.9
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `screen-space-reflections`: Screen-space reflections (experimental)
 
@@ -2462,7 +2464,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   and in every preset. Read at the start.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.28
-- Registered in `engine/nvforever/src/settings.rs` (its rules: `engine/nvforever/src/surface_buffer/reflect.rs`)
+- Registered in `engine/nvforever/src/platform_rows.rs` (its rules: `engine/nvforever/src/surface_buffer/reflect.rs`)
 
 ### `screen-space-reflections-reach`: Reflection reach
 
@@ -2489,7 +2491,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   both presets; not in the original.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.12
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-anti-tiling`: Terrain anti-tiling
 
@@ -2502,7 +2504,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   ground is drawn (layers that do not show here are not read).
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.13
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-parallax`: Terrain parallax
 
@@ -2533,7 +2535,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   at once, no restart.
 - Command-line switches: `--graphics-only` (`--graphics-only terrain-parallax`)
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax"
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-parallax-depth`: Terrain parallax depth
 
@@ -2550,7 +2552,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   off or greyed (Authored materials), in the game and in the launcher; not by Terrain
   anti-tiling (#7343).
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Depth control")
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-parallax-contrast`: Terrain parallax contrast
 
@@ -2570,7 +2572,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   parallax is off or greyed (Authored materials), in the game and in the launcher; not by
   Terrain anti-tiling (#7343).
 - More: docs/spec-notes/pbr-materials.md "Terrain layers: parallax" ("Contrast control")
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `mesh-terrain-blend`: Blend meshes into ground
 
@@ -2588,7 +2590,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   the player's own risk. The launcher shows a line under the row where the rule may apply.
 - Command-line switches: `--graphics-only` (`--graphics-only mesh-terrain-blend`)
 - More: docs/design/graphics-enhanced.md §3.14
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `occlusion-culling`: Occlusion culling
 
@@ -2633,7 +2635,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   smooths for one run without changing this row or its saved default.
 - Command-line switches: `--smooth-terrain <off|2x2|4x4|4x4-near>`, `--no-smooth-terrain`
 - More: docs/spec-notes/world.md §3 "Smoothing"
-- Registered in `engine/nvforever/src/settings.rs` (state in `engine/nvf-play/src/smooth_terrain.rs`)
+- Registered in `engine/nvforever/src/platform_rows.rs` (state in `engine/nvf-play/src/smooth_terrain.rs`)
 
 ### `decal-limit`: World decal limit
 
@@ -2655,13 +2657,13 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - In full: How far from you objects (buildings, rocks, furniture, clutter) of the loaded
   cells are drawn, as a part of the farthest those cells reach. Lower draws fewer and runs
   faster.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `actor-distance`: Actor distance
 
 - On the page: How far from you people and creatures are drawn, as a part of the farthest
   the loaded cells reach.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `item-distance`: Item distance
 
@@ -2669,13 +2671,13 @@ graphics preset leaves the switch off. Enhanced turns it on.
   farthest the loaded cells reach.
 - In full: How far from you items lying in the world (weapons, ammo, aid, notes, caps,
   clutter you can take) are drawn, as a part of the farthest the loaded cells reach.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `grass-distance`: Grass distance
 
 - On the page: How far from you grass is drawn, as a part of the farthest grass distance and
   its fade range.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `tree-distance`: Tree distance
 
@@ -2688,7 +2690,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command line: `--tree-distance` sets where the slider starts (40,000 units by default, at
   most `--lod-distance`; 0 draws no distant trees whatever the slider); `--lod-distance` sets
   the slider's end
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `distant-lights`: Distant lights (experimental)
 
@@ -2710,7 +2712,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   four times the cells read and drawn from.
 - Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.22
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Co-op
 
@@ -2727,7 +2729,8 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 Who can skip scenes (`coop-skip-scenes`, below) is the one host's choice on this page: the host's row decides
 for its session. The host's other choices for a lobby (friendly fire, extra co-op games, players killing NPCs in conversation, asking before
-players join, the difficulty lock, sharing quest progress) are not rows of this page or of the launcher: they are the Lobby menu's, on its
+players join, the difficulty lock, sharing quest progress, whether listeners' skills count in conversations) and each player's own
+switch to listen in on conversations (Listen to Conversation, #5218) are not rows of this page or of the launcher: they are the Lobby menu's, on its
 Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-op and Photo Mode, with Co-op on), and are kept in `coop-lobby.ini` beside
 `NVForever.ini` (module notes of `engine/nvf-play/src/lobby_settings.rs`).
 
@@ -2905,14 +2908,27 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   40 % AP, faster under 20 % (the low-health heartbeat wins). The speed and AP perks apply to the sprint
   (docs/design/player-body.md §1.4a.4).
 - Command-line switches: `--sprint`, `--no-sprint`
+- INI-only `[Settings]` tuning keys in `NVForever.ini` (all default to the values above and survive Settings menu saves; `NVF_SPRINT_SPEED` and `NVF_SPRINT_AP_PER_SECOND` environment variables override when set):
+  - `sprint-speed`: base sprint speed multiplier (`1.0`–`3.0`, default `1.45`).
+  - `sprint-agility-bonus`: percentage points added per Agility point above 5 and subtracted per point below 5 (`0`–`15`, default `0`; effective speed never drops below `1.0`).
+  - `sprint-ap-cost`: Action Points spent per second (`0`–`1000`, default `10`; `0` for free sprinting).
+  - `sprint-min-ap`: minimum Action Points required to start sprinting when AP drain applies (`0`–`500`, default `0`).
+  - `sprint-while-reloading`: `1`/`true` allows sprinting while reloading (default `0`).
+  - `sprint-while-swapping`: `1`/`true` allows sprinting while holstering/swapping weapons (default `0`).
 - Off by default.
 - Registered in `engine/nvf-play/src/player.rs`
+
+### `sprint-ap-combat-only`: Sprint AP cost in combat only
+
+- On the page: On: sprinting only drains Action Points while in combat, allowing free sprinting while exploring. Off: always drains AP.
+- Off by default. Greyed while Sprint or the Global Toggle is off.
+- Registered in `engine/nvf-play/src/sprint.rs`
 
 ### `poker-tables`: Poker tables
 
 - On the page: On: a few of the Strip casinos' blackjack tables become poker tables. Off:
   every table plays blackjack, as in the original.
-- Registered in `engine/nvf-play/src/poker_tables.rs`
+- Registered in `engine/nvf-minigames/src/poker_tables.rs`
 
 ### `PipBoyGlance`: Pip-Boy glance
 
@@ -2963,6 +2979,17 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   screen. Not in the original (#6621).
 - Registered in `engine/nvf-play/src/pipboy/glance.rs`
 
+### `real-terminals`: Use real terminal screens (experimental)
+
+- On the page: On: using a terminal moves the view up to its own screen in the world. Off: a
+  close-up monitor is shown, as in the original.
+- In full: Experimental, off by default. On: the view moves up to the glass of the terminal you
+  use, which shows its live screen, and back to you when you close it. Menus, hacking, sounds
+  and controls are the same. The close-up monitor is still shown from behind the terminal or
+  far to its side, with touch controls, and for a terminal model NVForever does not know (a
+  mod's own). In co-op another player standing before the terminal can block your view of it.
+- Registered in `engine/nvf-play/src/terminal.rs`
+
 ## NVF Features › Visual Only
 
 ### `weapon-inertia`: Weapon Inertia
@@ -2971,7 +2998,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - Command-line switches: `--weapon-sway`, `--no-weapon-sway` (a saved `weapon-sway` is read as this row)
 - On by default (the owner, 2026-11-30, #4682 and #4940: the first-person clips stay as they are and this row bobs the arms where they leave them still; off by default from 2026-11-16).
 - Off, a two-handed weapon or raised fists still dip once a footstep and swing with the stride, as far as a pistol does from its own clips, without the row's lag, dips and weight (the owner, 2026-12-22, #9603; player-body.md §1.4a, the plain bob).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `animation-smoothing`: Animation Smoothing
 
@@ -2985,7 +3012,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - On the page: On: in first person the view bobs with each step, breathes, gets out of breath after running and jolts when you are hit. Off: it stays still.
 - Command-line switches: `--head-bob`, `--no-head-bob` (a saved `head-bob` is read as this row)
 - Off by default (the owner, 2026-11-16: every Advanced Movement part off by default but Advanced Recoil).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-motion`: Third-person body motion
 
@@ -3000,7 +3027,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - Command-line switches: `--third-person-motion`, `--no-third-person-motion`
 - Off by default (owner decision 2026-12-07, #6536: NVF Features › Visual Only, after Camera Motion,
   off by default).
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-head-look`: Head follows the view
 
@@ -3013,14 +3040,14 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   face the head goes back ahead (#7805). With the weapon out the upper body follows the
   view's quick tilts instead.
   Greyed while Third-person body motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-diagonal`: Diagonal body turn
 
 - On the page: On: running forward at an angle turns your legs toward where you go while
   your upper body keeps facing your aim. Off: the body stays square to the view.
 - On by default. Greyed while Third-person body motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-lean`: Body lean
 
@@ -3028,7 +3055,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   100% about 6 degrees at a full run.
 - A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
   motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-lag`: Movement lag
 
@@ -3036,7 +3063,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   far the camera trails a climb or a fall.
 - A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
   motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-turn-sway`: Turn sway
 
@@ -3044,14 +3071,14 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   your head keeps facing the view.
 - A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
   motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-head-bob`: Third-person head bob
 
 - On the page: How far the third-person camera rises and falls with your steps as you move.
 - A slider: 0% to 200% in steps of 10%; 100% by default. Greyed while Third-person body
   motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `third-person-interior-drop`: Lower camera indoors
 
@@ -3059,7 +3086,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   nearer your shoulder.
 - A slider: 0 to 16 units in steps of 1; 8 units by default. Greyed while Third-person body
   motion is off.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `npc-diagonal-movement`: NPC diagonal movement
 
@@ -3076,7 +3103,7 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - Command-line switches: `--npc-diagonal-movement`, `--no-npc-diagonal-movement`
 - Off by default (owner decision 2026-12-08, #6536).
 - More: docs/design/combat-ai.md §12.6.3
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## NVF Features › World Interaction
 
@@ -3221,7 +3248,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
 - In full: A spot's shadows are one map of Shadow resolution's size; a point light's are a
   cube of six, which costs more frame time. The player casts none either way. On by
   default [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-type`: Type
 
@@ -3230,7 +3257,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
 - In full: Which of Bevy's lights the flashlight is: `SpotLight` (Spot) or `PointLight`
   (Point). Both sit in front of the face and both can cast shadows. A list: Spot, Point;
   Spot by default [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-colour`: Colour
 
@@ -3247,28 +3274,28 @@ brightness, beam and shadows), on their body, and see it change as they change t
   sliders as they were and greys them ("Not while Colour is Pip-Boy."); taking Custom
   or a named colour gives the sliders' colour back. The INI keeps it as
   `flashlight-colour=Pip-Boy`.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-red`: Red
 
 - On the page: The red in the flashlight's colour, 0 to 255. Not in the original.
 - Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
 - A slider: 0 to 255 in ones; 255 by default.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-green`: Green
 
 - On the page: The green in the flashlight's colour, 0 to 255. Not in the original.
 - Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
 - A slider: 0 to 255 in ones; 242 by default.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-blue`: Blue
 
 - On the page: The blue in the flashlight's colour, 0 to 255. Not in the original.
 - Greyed while Colour is Pip-Boy ("Not while Colour is Pip-Boy.").
 - A slider: 0 to 255 in ones; 219 by default.
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-range`: Range
 
@@ -3276,7 +3303,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   original.
 - A slider: 400 to 8000 game units in steps of 200 (about 6 to 114 m, 70 units a metre);
   2800 (40 m) by default [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-brightness`: Brightness
 
@@ -3284,7 +3311,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   Not in the original.
 - A slider: 25% to 400% of the default brightness in steps of 25%; 100% by default
   [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-beam-width`: Beam width
 
@@ -3292,7 +3319,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   default). Not in the original.
 - A slider: 10 to 160 degrees across in steps of 5; 60 by default. Greyed while the type
   is Point, which has no cone [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `flashlight-beam-softness`: Beam softness
 
@@ -3300,7 +3327,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   high a soft glow. Not in the original.
 - A slider: 0% to 100% of the cone in thirtieths; 53% by default (the default light's
   bright middle, 28 of its 60 degrees). Greyed while the type is Point [design].
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ## Debug
 
@@ -3309,26 +3336,26 @@ brightness, beam and shadows), on their body, and see it change as they change t
 - On the page: On: the position, loading counts and key help are written over the picture.
   Off by default in the game.
 - Command-line switches: `--overlay`, `--no-overlay`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `hit-markers`: Shot markers
 
 - On the page: On: a cross is drawn at each impact and a line from the muzzle along each
   hitscan shot.
 - Command-line switches: `--hit-markers`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `god-mode`: God mode
 
 - On the page: On: the player takes no damage from hits and cannot be killed by them.
 - Command-line switches: `--god`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `navmesh`: Draw the navmesh
 
 - On the page: On: the navmesh near the camera and the walking NPCs' paths are drawn.
 - Command-line switches: `--show-navmesh`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `terrain-wireframe`: Terrain wireframe
 
@@ -3340,7 +3367,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   they come; nothing is built or kept while it is off. Not in the original.
 - Command-line switches: `--terrain-wireframe`
 - More: docs/spec-notes/world.md §3 "Smoothing"
-- Registered in `engine/nvforever/src/settings.rs` (drawn by `engine/nvforever/src/terrain_wireframe.rs`)
+- Registered in `engine/nvforever/src/platform_rows.rs` (drawn by `engine/nvforever/src/terrain_wireframe.rs`)
 
 ### `phys-step-off-chain`: Physics step off the frame (experimental)
 
@@ -3353,35 +3380,35 @@ brightness, beam and shadows), on their body, and see it change as they change t
   took, how long the frame went on beside it, how long the wait was and which code waited
   first (`physics: step off the chain: …`). For checking parity and measuring #2081; it
   saves frame time only once the first readers run later. Not in the original.
-- Registered in `engine/nvforever/src/settings.rs` (the step: `engine/nvf-play/src/phys/deferred.rs`)
+- Registered in `engine/nvforever/src/platform_rows.rs` (the step: `engine/nvf-play/src/phys/deferred.rs`)
 
 ### `lip-sync`: Lip sync
 
 - On the page: On: a speaker's face moves with the line. Off: a face that is moving eases
   back to rest.
 - Command-line switches: `--no-lip`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `head-tracking`: Head tracking
 
 - On the page: On: actors turn their heads to the player and to others near them. Off: heads
   ease back to their animation.
 - Command-line switches: `--no-head-tracking`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `foot-ik`: Feet follow the ground
 
 - On the page: On: on slopes and steps actors bend their knees and set each foot on the
   ground under it. Off: the legs play the animation as it is.
 - Command-line switches: `--no-foot-ik`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `sky-clock`: Sky follows the game clock
 
 - On the page: On: the sky shows the game's time of day as it passes. Off: the sky keeps its
   hour while the game's clock runs on ([ and ] still set it).
 - Command-line switches: `--still-sky`
-- Registered in `engine/nvforever/src/settings.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`
 
 ### `child-world-door-handoff`: Actors behind world doors
 
@@ -3410,7 +3437,7 @@ brightness, beam and shadows), on their body, and see it change as they change t
   original.
 - Command-line switches: none (`NVF_TEST_DEFERRED_PRESENT` is a test aid)
 - More: docs/spec-notes/deferred-present.md
-- Registered in `engine/nvforever/src/settings.rs`, `engine/nvforever/src/deferred_present.rs`
+- Registered in `engine/nvforever/src/platform_rows.rs`, `engine/nvforever/src/deferred_present.rs`
 
 ## Code Mods › Asset budget
 
@@ -3480,25 +3507,25 @@ Higher limits can reduce frame rates. Choose a number in
 
 - On the page: Maximum iterations of a proven bounded loop. Unbounded loops remain unavailable. Applies to new shaders. Higher limits can lower frame rates.
 - Choices: 16, 32, 64, 128, 256.
-- Registered in `engine/nvforever/src/settings/shader_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/shader_budget.rs`
 
 ### `codemod-shader-max-textures`: Texture operations
 
 - On the page: Maximum texture operations per fragment, including calls and repeated samples. Applies to new shaders. Higher limits can lower frame rates.
 - Choices: 16, 32, 64, 128, 256.
-- Registered in `engine/nvforever/src/settings/shader_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/shader_budget.rs`
 
 ### `codemod-shader-max-statements`: Dynamic statements
 
 - On the page: Maximum statements per fragment, including repeated work in loops and calls. Applies to new shaders. Higher limits can lower frame rates.
 - Choices: 256, 512, 1024, 2048, 4096.
-- Registered in `engine/nvforever/src/settings/shader_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/shader_budget.rs`
 
 ### `codemod-shader-max-expressions`: Dynamic expressions
 
 - On the page: Maximum expressions per fragment, including repeated work in loops and calls. Applies to new shaders. Higher limits can lower frame rates.
 - Choices: 512, 1024, 2048, 4096, 8192.
-- Registered in `engine/nvforever/src/settings/shader_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/shader_budget.rs`
 
 ## Code Mods › Motion budget
 
@@ -3509,19 +3536,19 @@ not permissions. Choose a number in `[Settings]`. Asset presets never change the
 
 - On the page: Most time per frame for all motion mods together. Past it, actors fall back to the game's own animation that frame. Higher can lower frame rates.
 - Choices: 2, 3, 4, 6, 8; 4 by default.
-- Registered in `engine/nvforever/src/settings/motion_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/motion_budget.rs`
 
 ### `codemod-motion-instances`: Motion instances
 
 - On the page: Most copies a motion mod that asks for them runs, to pose many actors at once on more cores. Applies to mods loaded after the change.
 - Choices: 1, 2, 3, 4; 2 by default. A mod asks with `motion-workers` in its `codemod.toml`.
-- Registered in `engine/nvforever/src/settings/motion_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/motion_budget.rs`
 
 ### `codemod-motion-cache-mb`: Cache per mod (MiB)
 
 - On the page: Most disk space each motion mod's cache folder may use for data it builds once and keeps. Applies to new cache writes.
 - Choices: 128, 256, 512, 1024, 2048; 512 by default.
-- Registered in `engine/nvforever/src/settings/motion_budget.rs`
+- Registered in `engine/nvf-platform/src/settings/motion_budget.rs`
 
 ## Code Mods
 

@@ -89,7 +89,7 @@
 //!   puts them; gravity strength keys from the first sequence only.
 
 use bevy::asset::AssetEventSystems;
-use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::ecs::system::SystemParam;
 use bevy::light::NotShadowCaster;
@@ -653,6 +653,40 @@ impl ParticleGeometry {
     }
 }
 
+/// How much of the picture `positions`, squares of four corners each, cover through
+/// `clip_from_game`, each square counted for itself: 1 is one layer over the whole picture.
+/// What the blended pass has to shade for them, but for what stands before them (`profile
+/// particle cover:`).
+fn screens_covered(positions: &[[f32; 3]], clip_from_game: &Mat4) -> f64 {
+    // Inside: left, right, bottom, top and (depth reversed) the near plane.
+    let sides = [Vec4::new(1.0, 0.0, 0.0, 1.0), Vec4::new(-1.0, 0.0, 0.0, 1.0), Vec4::new(0.0, 1.0, 0.0, 1.0), Vec4::new(0.0, -1.0, 0.0, 1.0), Vec4::new(0.0, 0.0, -1.0, 1.0)];
+    let mut sum = 0.0;
+    for square in positions.as_chunks::<4>().0 {
+        let mut shape: Vec<Vec4> = square.iter().map(|p| *clip_from_game * Vec3::from_array(*p).extend(1.0)).collect();
+        for side in sides {
+            let mut cut = Vec::with_capacity(shape.len() + 1);
+            for (i, &a) in shape.iter().enumerate() {
+                let b = shape[(i + 1) % shape.len()];
+                let (da, db) = (a.dot(side), b.dot(side));
+                if da >= 0.0 {
+                    cut.push(a);
+                }
+                if (da >= 0.0) != (db >= 0.0) {
+                    cut.push(a.lerp(b, da / (da - db)));
+                }
+            }
+            shape = cut;
+        }
+        let at = |i: usize| (shape[i % shape.len()].truncate() / shape[i % shape.len()].w).as_dvec3();
+        // The picture is 2 by 2: twice its area is 8.
+        let twice: f64 = (0..shape.len()).map(|i| at(i).x * at(i + 1).y - at(i + 1).x * at(i).y).sum();
+        if twice.is_finite() {
+            sum += twice.abs() / 8.0;
+        }
+    }
+    sum
+}
+
 /// Swap `scratch` with the mesh's `attribute` when `values` finds a vector of its type
 /// there; otherwise insert it (taking its storage) and return false.
 fn swap_attribute<T>(mesh: &mut Mesh, attribute: MeshVertexAttribute, scratch: &mut Vec<T>, values: fn(&mut VertexAttributeValues) -> Option<&mut Vec<T>>) -> bool
@@ -739,14 +773,25 @@ impl Default for Particles {
     }
 }
 
+/// Populates `out` with the placed reference FormIDs that currently own at least one
+/// live particle system instance (`crate::nif_mirror`), reusing `out`'s allocation
+/// across frames [design, #10864].
+pub(crate) fn placed_ref_set_into(p: &Particles, out: &mut HashSet<u32>) {
+    out.clear();
+    if p.systems.is_empty() || p.instance_refs.is_empty() {
+        return;
+    }
+    out.extend(p.instance_refs.values().copied());
+}
+
 /// The set of placed reference FormIDs that currently own at least one live particle system
 /// instance (`crate::nif_mirror`), built once per frame so watched references without
 /// particles skip scanning `instance_refs` and `systems` [design].
+#[cfg(test)]
 pub(crate) fn placed_ref_set(p: &Particles) -> HashSet<u32> {
-    if p.systems.is_empty() || p.instance_refs.is_empty() {
-        return HashSet::new();
-    }
-    p.instance_refs.values().copied().collect()
+    let mut out = HashSet::new();
+    placed_ref_set_into(p, &mut out);
+    out
 }
 
 /// The live systems of placed reference `r`'s models (each model instance's own,
@@ -886,7 +931,7 @@ impl Plugin for ParticlesPlugin {
     fn build(&self, app: &mut App) {
         configure_draw_set(app);
         app.init_resource::<Particles>()
-            .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects).after(nvf_play::PlaySet::Sync).run_if(nvf_play::photo_mode::view_live), simulate.run_if(nvf_play::photo_mode::view_live), take_basis).chain().after(crate::shot_fx::ShotFxSet))
+            .add_systems(Update, (script_drawn, script_drawn_rig, dropped_addons, staged_addons, emit.after(crate::effect_shaders::sync_player_effects).after(nvf_play::PlaySet::Sync).run_if(nvf_play_photo::photo_mode::view_live), simulate.run_if(nvf_play_photo::photo_mode::view_live), take_basis).chain().after(crate::shot_fx::ShotFxSet))
             .add_systems(PostUpdate, draw.in_set(ParticleDrawSet))
             .add_systems(Last, report);
     }
@@ -1564,6 +1609,7 @@ fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut visibility: Query<&mut Visibility>,
     views: ParticleViews,
+    camera: Query<(&Camera, &GlobalTransform), WorldCamera>,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
 ) {
     // Taken: a frame whose `take_basis` did not run draws no world systems, as before;
@@ -1604,6 +1650,10 @@ fn draw(
             // Reused buffers: only their growth allocates (#7556).
             let grew = live.geometry.capacity_bytes().saturating_sub(cap);
             c.built(crate::profile::ParticleKind::Regular, live.geometry.squares(), grew, t.elapsed().as_secs_f64(), 0);
+            if let (Ok((cam, view)), Ok((placed, _)), None) = (camera.single(), views.placed.get(live.entity), live.def.strip) {
+                let clip = cam.clip_from_view() * view.to_matrix().inverse() * placed.to_matrix();
+                c.covered(screens_covered(&live.geometry.positions, &clip));
+            }
         }
         let matched = live.geometry.swap_into_mesh(&mut mesh);
         mesh.final_aabb = sort_bounds(live.sort_at);
@@ -1709,6 +1759,24 @@ impl FrameViews {
         let Ok((g, layers)) = views.placed.get(e) else { return true };
         let layers = layers.unwrap_or(&self.layer0);
         layers.intersects(&self.unset_layers) || !outside_every_view(&b, &g.affine(), layers, &self.views)
+    }
+
+    /// Whether some camera may see any of `spheres` (centre in game space, radius) under `e`,
+    /// each on its own and against the near plane too. [`FrameViews::may_see`]'s one box round
+    /// them all, wide and close behind a camera, crosses all four of the sides it looks at and
+    /// counts as seen. True when in doubt, as there.
+    pub fn may_see_any(&self, spheres: impl IntoIterator<Item = (Vec3, f32)>, e: Entity, views: &ParticleViews) -> bool {
+        let Ok((g, layers)) = views.placed.get(e) else { return true };
+        let layers = layers.unwrap_or(&self.layer0);
+        if self.unsure || layers.intersects(&self.unset_layers) {
+            return true;
+        }
+        let to_world = g.affine();
+        let scale = frame_scale(&to_world);
+        spheres.into_iter().any(|(at, radius)| {
+            let sphere = Sphere { center: to_world.transform_point3(at).into(), radius: radius * scale };
+            !at.is_finite() || self.views.iter().any(|(f, l)| l.intersects(layers) && f.intersects_sphere(&sphere, false))
+        })
     }
 }
 
@@ -2262,6 +2330,52 @@ pub(crate) mod tests {
         assert!(g.positions.capacity() <= 32 && g.indices.capacity() <= 48, "{} {}", g.positions.capacity(), g.indices.capacity());
         let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("position type") };
         assert!(positions.capacity() <= 32);
+    }
+
+    /// Clip from world of a camera at `at`, near plane 5 units out.
+    fn view_through(fov: f32, aspect_ratio: f32, at: Transform) -> Mat4 {
+        let lens = Projection::Perspective(PerspectiveProjection { fov, aspect_ratio, near: 5.0, ..default() });
+        lens.get_clip_from_view() * at.to_matrix().inverse()
+    }
+
+    /// The share of the picture a square covers, by hand: the middle, half of it past an
+    /// edge, nothing behind the camera, all of it when it stands round the view.
+    #[test]
+    fn squares_cover_the_picture_by_their_projected_area() {
+        // 90 degrees both ways, looking along -z: at 10 units the picture is 20 by 20.
+        let clip = view_through(std::f32::consts::FRAC_PI_2, 1.0, Transform::IDENTITY);
+        let square = |c: Vec3, half: f32| [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, y]: [f32; 2]| [c.x + x * half, c.y + y * half, c.z]);
+        let covered = |c: Vec3, half: f32| screens_covered(&square(c, half), &clip);
+        let is = |a: f64, b: f64| assert!((a - b).abs() < 1e-5, "{a} for {b}");
+        is(covered(Vec3::new(0.0, 0.0, -10.0), 5.0), 0.25);
+        is(covered(Vec3::new(10.0, 0.0, -10.0), 5.0), 0.125);
+        is(covered(Vec3::new(0.0, 0.0, 10.0), 5.0), 0.0);
+        is(covered(Vec3::new(0.0, 0.0, -10.0), 500.0), 1.0);
+        is(screens_covered(&[square(Vec3::new(0.0, 0.0, -10.0), 5.0), square(Vec3::new(0.0, 0.0, -20.0), 5.0)].concat(), &clip), 0.25 + 0.0625);
+    }
+
+    /// The layers a made-up dust devil (19 soft puffs, 165 units in half size, in a column 60
+    /// across and 300 high) lays over the picture from a few distances: what #9463 is about,
+    /// that it is the near one that costs.
+    #[test]
+    fn a_near_dust_devil_covers_the_picture_many_times() {
+        let d = ParticleSystemDef { subtextures: Vec::new(), ..test_def(None) };
+        let mut rng = SplitMix(9463);
+        let puffs: Vec<Particle> = (0..19)
+            .map(|_| {
+                let mut q = test_particle(Vec3::new(spread(&mut rng) * 30.0, spread(&mut rng) * 30.0, spread(&mut rng) * 150.0), Vec::new());
+                (q.radius, q.angle) = (165.0, rng.next_f32() * std::f32::consts::TAU);
+                q
+            })
+            .collect();
+        let mut g = ParticleGeometry::default();
+        g.rebuild(&d, &puffs, Vec3::X, Vec3::Z, -Vec3::Y);
+        let layers = [2000.0f32, 800.0, 300.0, 150.0].map(|away| {
+            let eye = Transform::from_translation(Vec3::new(0.0, -away, 0.0)).looking_at(Vec3::ZERO, Vec3::Z);
+            screens_covered(&g.positions, &view_through(50f32.to_radians(), 1.6, eye))
+        });
+        println!("layers at 2000, 800, 300, 150 units: {layers:.2?}");
+        assert!(layers[0] < 1.0 && layers.is_sorted() && layers[3] > 8.0, "{layers:?}");
     }
 
     // --- Built only where a camera may see it (issue #1417) ---

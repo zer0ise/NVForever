@@ -34,6 +34,35 @@
 //! nobody is put where the player can see them appear; one whose walk ends in sight walks
 //! it [design, #5771].
 //!
+//! Two walks are not skipped on arrival (#9505, player reports R-4VJ3KLF2, R-ME75EUE2 and
+//! R-GV8EPM2N):
+//! - A sandbox's or a wander's walk to a spot of its own area ([`crate::sandbox::Doing::Wandering`]):
+//!   the actor is in its area already, and where in it is a random choice of ours, not a
+//!   place the original was seen to have it [design]. TTW's Colonel Autumn, enabled by MQ05
+//!   just before the player came in and on his fallback wander until his script ran, was put
+//!   at a wander spot 214 units from where the data places him and then held the
+//!   interrogation of Dad across the room. A walk into the area, to furniture or to an idle
+//!   marker is still skipped (Cass at the bar).
+//! - On a loading screen's arrival ([`Ai::arrive_after`]), a walk longer than the actor could
+//!   have walked in play since its package began: the game hours since then
+//!   (`Game::package_age_hours`) less the trip's own, as seconds of play at the TimeScale, at
+//!   its walking speed [design: the original walks an actor out of sight at about a walk's
+//!   pace, Malcolm Holmes in [`crate::process`]]. It walks from where it is instead. A trip's
+//!   hours carry no actor along its path [observed: TTW, docs/spec-notes/fast-travel.md §4,
+//!   captures p193c, p193b, p194a, p195a, p185d, p185e: MS01's three super mutants, 6,900 to
+//!   8,900 units from the arrival on their travel package, stood within 261 units of their
+//!   old places after the loading screen and only then walked]. They had skipped 6,000 to
+//!   8,200 units here and stood in Big Town. The short shift the original showed (82 to 261
+//!   units) is not explained and not built. When the package began is known for a change of
+//!   package and for an actor enabled in play. The limit holds only for a package already
+//!   running before the trip, which is what was measured. One that changes in the arrival
+//!   itself (the hour moved on in the trip) is put at its place as before: Boone at his post
+//!   on a fast travel to Novac in the evening [observed: the owner, #1208; smoke
+//!   `arrive-fast-travel-boone`], as the original puts far actors at a new package's place at
+//!   once after a jump of the clock (p71a, docs/spec-notes/packages.md §9). For an actor there
+//!   all along on its first package it is not known when it began, and it is put at the place
+//!   as before (Cass at the bar on entering).
+//!
 //! Not put anywhere: an actor that is dead, unconscious, restrained, rooted, with its
 //! AI off, not in the world, in a combat state (Alert, Combat, Lost) or just put
 //! somewhere by a script (MoveTo, [`SCRIPT_MOVE_HOLD`]); one whose
@@ -90,19 +119,28 @@ impl Ai {
     /// skipped. Returns what was done, or `None` when it was not put anywhere (already
     /// there, nowhere to go, or one of those left alone).
     pub fn arrive(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, near: &dyn Fn(Place) -> bool) -> Option<Arrival> {
-        self.arrive_where(game, nav, actor, near, &|_| true)
+        self.arrive_where(game, nav, actor, near, &|_| true, None)
+    }
+
+    /// As [`Ai::arrive`] for the player's own trip behind a loading screen, `away` game hours
+    /// long (0 through a load door): a walk is skipped only as far as the actor could have
+    /// walked it in play since its package began, the trip's hours left out (module notes,
+    /// #9505).
+    pub fn arrive_after(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, near: &dyn Fn(Place) -> bool, away: f64) -> Option<Arrival> {
+        self.arrive_where(game, nav, actor, near, &|_| true, Some(away.max(0.0)))
     }
 
     /// As [`Ai::arrive`] for a place loaded ahead out of the player's sight (module notes,
     /// #5771): a walk is skipped only when it starts where `near` holds and ends where
     /// `unseen` does.
     pub fn arrive_unseen(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, near: &dyn Fn(Place) -> bool, unseen: &dyn Fn(Place) -> bool) -> Option<Arrival> {
-        self.arrive_where(game, nav, actor, near, unseen)
+        self.arrive_where(game, nav, actor, near, unseen, None)
     }
 
     /// [`Ai::arrive`]'s work: walks that start where `near` holds and end where `lands`
-    /// does are skipped.
-    fn arrive_where(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, near: &dyn Fn(Place) -> bool, lands: &dyn Fn(Place) -> bool) -> Option<Arrival> {
+    /// does are skipped; with `away` (the player's trip, game hours), only as far as the time
+    /// since the package began allows (module notes).
+    fn arrive_where(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, near: &dyn Fn(Place) -> bool, lands: &dyn Fn(Place) -> bool, away: Option<f64>) -> Option<Arrival> {
         self.agents.get(&actor)?;
         // One its OnLoad made unconscious beside its bed is on it already (#9541).
         self.lay_unconscious(game, nav, actor);
@@ -118,7 +156,17 @@ impl Ai {
         }
         // The hour may have moved on in the trip (a fast travel's hours): the package of
         // now, not of the last periodic choice.
-        let package = game.update_package(actor)?;
+        let before = game.current_package(actor);
+        let package = game.update_package(actor);
+        game.package_chosen(actor);
+        let package = package?;
+        // How far it could have walked in play since its package began, when that is known:
+        // the trip's hours walk nobody. One changed just now (the hour moved on in the trip)
+        // is put at its place, unlimited (module notes).
+        let changed = before.is_some_and(|b| b != package);
+        let hours = away.filter(|_| !changed).and_then(|away| game.package_age_hours(actor).map(|h| (h - away).max(0.0)));
+        let walk = self.calm_speeds(actor).walk;
+        let mut allowed = hours.map(|h| (h * 3600.0 / game.time_scale()) as f32 * walk);
         if game.package_def(&package).is_none_or(|d| placed_on_an_actor(game, actor, d)) {
             return None;
         }
@@ -138,6 +186,15 @@ impl Ai {
             let at = Place { space: self.agents[&actor].walker.space, pos: self.agents[&actor].walker.feet };
             if !near(at) || !lands(to) {
                 break;
+            }
+            if let Some(left) = allowed.as_mut() {
+                let length = self.walk_length(actor);
+                if length > *left {
+                    let allowed = *left;
+                    self.log(game, actor, AiEvent::ArrivalWalks { package, length, allowed });
+                    break;
+                }
+                *left -= length;
             }
             let a = self.agents.get_mut(&actor).expect("listed");
             let w = &mut a.walker;
@@ -265,11 +322,33 @@ impl Ai {
     pub fn hour_jumped(&mut self, game: &mut Game, nav: &NavGraph, unseen: &dyn Fn(Place) -> bool) -> Vec<(FormId, Arrival)> {
         game.choose_packages_now();
         let actors: Vec<FormId> = self.agents.keys().copied().collect();
-        actors.into_iter().filter_map(|actor| self.arrive(game, nav, actor, unseen).map(|a| (actor, a))).collect()
+        // Not timed (module notes): the packages begin with the jump, and the original puts
+        // the far ones at the new place at once [observed: job p71a, packages.md §9.1].
+        actors.into_iter().filter_map(|actor| self.arrive_where(game, nav, actor, unseen, &|_| true, None).map(|a| (actor, a))).collect()
+    }
+
+    /// How long the rest of `actor`'s walk is, game units: from its feet along the corners
+    /// of its path (a leg in another space starts afresh at its first corner).
+    fn walk_length(&self, actor: FormId) -> f32 {
+        let a = &self.agents[&actor];
+        let Some(f) = a.walker.follower.as_ref() else { return 0.0 };
+        let mut at = (a.walker.space, a.walker.feet);
+        let mut length = 0.0;
+        for (i, leg) in f.path.legs.iter().enumerate().skip(f.leg) {
+            let from = if i == f.leg { f.next } else { 0 };
+            for p in leg.points.iter().skip(from) {
+                if at.0 == leg.space {
+                    length += goal::dist(at.1, *p);
+                }
+                at = (leg.space, *p);
+            }
+        }
+        length
     }
 
     /// Where `actor`'s walk ends, when it is one [`Ai::arrive`] skips: a walk of its
-    /// package to its place (or a patrol's point), or of its sandbox to what it chose.
+    /// package to its place (or a patrol's point), or of its sandbox to what it chose; not
+    /// a sandbox's walk to a spot of its own area (module notes, #9505).
     fn skippable(&self, actor: FormId) -> Option<Place> {
         let a = &self.agents[&actor];
         let own = a.package.is_some()
@@ -281,7 +360,8 @@ impl Ai {
             && a.backing.is_none()
             && matches!(a.talk, None | Some(Talking::ToWait));
         let kind = matches!(a.goal, Some(Goal::Near { .. } | Goal::Inside { .. } | Goal::Route(_) | Goal::Talk(_))) || a.sandbox.as_ref().is_some_and(|s| s.pending.is_some());
-        if !own || !kind {
+        let wanders = a.sandbox.as_ref().and_then(|s| s.pending.as_ref()).is_some_and(|c| c.doing == crate::sandbox::Doing::Wandering);
+        if !own || !kind || wanders {
             return None;
         }
         a.walker.follower.as_ref().and_then(|f| f.destination())

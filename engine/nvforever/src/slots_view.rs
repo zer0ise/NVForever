@@ -1,6 +1,6 @@
 //! Slot machines in 3D: the reels turn on the placed machine in
 //! the world, not on a flat screen nor on a second model in a view. Every machine in use
-//! (`nvf_play::slots::machines::SlotMachines`) is drawn so, so a passer-by sees the same
+//! (`nvf_minigames::slots::machines::SlotMachines`) is drawn so, so a passer-by sees the same
 //! spin and result from any angle.
 //!
 //! - **The machine's own reels.** The placed models `clutter\casino\Slot_Machine01*.nif`
@@ -60,8 +60,8 @@ use fnv_sim::FormId;
 use nvf_assets::model::ModelCtx;
 use nvf_assets::nif_material::NifMaterial;
 use nvf_play::pause::AidTime;
-use nvf_play::slots::machines::{MachineSpin, SlotMachines};
-use nvf_play::slots::{SlotsReels3d, SlotsScreen, SlotsSpin, SpinPhase};
+use nvf_minigames::slots::machines::{MachineSpin, SlotMachines};
+use nvf_minigames::slots::{SlotsReels3d, SlotsScreen, SlotsSpin, SpinPhase};
 use std::collections::HashMap;
 
 /// The payline's angle above the machine's front, round the reels' axis [observed: the
@@ -98,10 +98,10 @@ const THIRD_FOV: f32 = 55.0;
 /// (0.25 to 0.8 s) were "a little fast/jarring"]: the pan in from the player's
 /// view, the zoom out for a win and the way back in.
 const OPEN_PAN: f32 = 1.6;
-/// The win's two moves are the game's (`nvf_play::slots::win_hold` holds the next spin
+/// The win's two moves are the game's (`nvf_minigames::slots::win_hold` holds the next spin
 /// until they are over).
-const ZOOM_OUT: f32 = nvf_play::slots::WIN_CAMERA_OUT;
-const BACK_IN: f32 = nvf_play::slots::WIN_CAMERA_BACK;
+const ZOOM_OUT: f32 = nvf_minigames::slots::WIN_CAMERA_OUT;
+const BACK_IN: f32 = nvf_minigames::slots::WIN_CAMERA_BACK;
 
 pub struct SlotsViewPlugin;
 

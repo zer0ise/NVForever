@@ -112,6 +112,7 @@ pub const BUILT_IN: &[Entry] = &[
     ("sInventoryValue", "VAL", "setting name + item_stats_display.xml: an item figure's card [observed: docs/spec-notes/screen-strings-observed.md, the Pip-Boy ITEMS page, o40f_pip.017.items_row0]"),
     ("sInventoryWeight", "Wg", "setting name + inventory_menu.xml, reputation_menu.xml: a headline card [observed: docs/spec-notes/screen-strings-observed.md, the Pip-Boy ITEMS page, o40f_pip.017.items_row0]"),
     ("sInventoryWeightUpper", "WG", "setting name + item_stats_display.xml: an item figure's card (the upper-case form) [observed: docs/spec-notes/screen-strings-observed.md, the Pip-Boy ITEMS page, o40f_pip.017.items_row0]"),
+    ("sKBColon", ":", "setting name + the mod Sleep Wait Hardcore Needs (Nexus #85148) SWM_HardcoreNeeds.xml: a mark between a word and its value [hypothesis: the word \"colon\" in the name and the place it stands]"),
     ("sLevelProgress", "Level Progress", "setting name + loading_menu.xml: the label over the level bar"),
     ("sLevelUp", "Level Up!", "setting name + hud_main_menu.xml: the HUD's level-up text"),
     ("sLoad", "Load", "setting name + main_menu.xml, pause_menu.xml: a list entry"),
@@ -216,6 +217,24 @@ pub const OTHER_MEANING: [&str; 2] = ["sInventoryEffects", "sPlayCaravanText"];
 /// `fnv_util::words`), English where the language has no line for it [design, #6511].
 pub fn shown(name: &str) -> Option<&'static str> {
     built_in(name).map(|label| in_language(name, label))
+}
+
+/// Labels for settings that mods' scripts read and no menu file names, so [`BUILT_IN`]
+/// has none [design: plain English day names, see docs/spec-notes/wait-menu.md §3].
+const SCRIPT_ONLY: &[(&str, &str)] = &[
+    ("sDaySunday", "Sunday"),
+    ("sDayMonday", "Monday"),
+    ("sDayTuesday", "Tuesday"),
+    ("sDayWednesday", "Wednesday"),
+    ("sDayThursday", "Thursday"),
+    ("sDayFriday", "Friday"),
+    ("sDaySaturday", "Saturday"),
+];
+
+/// What a script reads for a string setting the load order leaves undefined: the
+/// script-only labels, else [`shown`] in the chosen language (#6511).
+pub fn script_label(name: &str) -> Option<&'static str> {
+    SCRIPT_ONLY.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|&(_, label)| label).or_else(|| shown(name))
 }
 
 fn in_language(name: &str, label: &'static str) -> &'static str {

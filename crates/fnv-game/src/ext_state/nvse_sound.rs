@@ -23,6 +23,17 @@ pub struct Played {
     pub stopped: Option<u64>,
 }
 
+/// One script-requested sound stop queued for the engine: stops playings of `sound`
+/// (optionally narrowed to `source`) asked for at or before `before_id`, with optional
+/// per-stop fade duration in seconds (`0.0` = immediate declick stop).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundStop {
+    pub sound: FormId,
+    pub source: Option<FormId>,
+    pub before_id: u32,
+    pub fade_secs: f32,
+}
+
 /// This file's session state (not saved).
 #[derive(Debug, Default)]
 pub struct SoundState {
@@ -30,13 +41,14 @@ pub struct SoundState {
     pub played: Vec<Played>,
     /// Seconds of play since the session began, for the sounds' ends.
     pub clock: f64,
-    /// Sounds StopSound stopped, for the engine to take: the SOUN and the id of the last
-    /// sound asked for before the stop ([`SoundState::ask`]'s ids rise), so the engine
-    /// stops the playings asked for before it, also those of the same frame, and still
-    /// plays one asked for after it. So `PlaySound X; StopSound X` in one frame plays
-    /// nothing [engineering choice; hypothesis: what the original does with that order in
-    /// one frame is not known, docs/spec-notes/audio.md §11.5, observer check 82].
-    pub stops: Vec<(FormId, u32)>,
+    /// Sounds StopSound / StopSoundAlt stopped, for the engine to take: the SOUN, optional
+    /// source reference (`None` stops all playings of the SOUN; `Some(ref)` stops only those
+    /// bound to that reference), the id of the last sound asked for before the stop
+    /// ([`SoundState::ask`]'s ids rise), and per-stop fade duration (`0.0` = immediate).
+    /// So `PlaySound X; StopSound X` in one frame plays nothing [engineering choice;
+    /// hypothesis: what the original does with that order in one frame is not known,
+    /// docs/spec-notes/audio.md §11.5, observer check 82].
+    pub stops: Vec<SoundStop>,
     /// Session `SetSoundFlag` bitmask overrides (and `TempCloneForm` snapshots), by `SOUN`.
     pub flags: HashMap<FormId, u32>,
 }
@@ -101,8 +113,33 @@ impl SoundState {
             any |= !p.anim_key;
         }
         if any {
-            self.stops.push((sound, self.next_id));
+            self.stops.push(SoundStop { sound, source: None, before_id: self.next_id, fade_secs: 0.0 });
         }
+    }
+
+    /// StopSoundAlt of `sound` at `source` in `frame` (with optional `fade_secs`): stops
+    /// only non-animation-key playings of `sound` bound to `source`, leaving other
+    /// references, 2D playings, and named animation-key entries untouched. Returns `true`
+    /// when an active playing at `source` was stopped in `frame` (including a same-frame
+    /// repeat while `IsSoundPlaying` still reads 1, without dispatching a duplicate
+    /// [`SoundStop`], matching verbatim `sa_03_stop_sound_alt_per_ref` `ret(sP=1,sP2=1,sL=0)`),
+    /// and `false` when idle or on later frames after the stop completes.
+    pub fn stop_source(&mut self, sound: FormId, source: FormId, frame: u64, fade_secs: f32) -> bool {
+        let mut newly_stopped = false;
+        let mut same_frame_repeat = false;
+        for p in self.played.iter_mut().filter(|p| p.sound == sound && p.source == Some(source) && !p.anim_key) {
+            if p.stopped.is_none() {
+                p.stopped = Some(frame);
+                newly_stopped = true;
+            } else if p.stopped == Some(frame) {
+                same_frame_repeat = true;
+            }
+        }
+        if newly_stopped {
+            let fade = if fade_secs > 0.0 && fade_secs.is_finite() { fade_secs } else { 0.0 };
+            self.stops.push(SoundStop { sound, source: Some(source), before_id: self.next_id, fade_secs: fade });
+        }
+        newly_stopped || same_frame_repeat
     }
 
     /// One frame of `dt` seconds ends; sounds over or stopped before `frame` are dropped.

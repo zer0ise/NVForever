@@ -570,6 +570,55 @@ fn an_actor_walking_up_does_not_follow_a_player_who_leaves_its_interior() {
     assert_eq!(s.talks(), 1, "{:?}", s.events());
 }
 
+/// #10422 (Paladin Ramos, HVRamosEntryDialogPackage, player report R-7F4XTH23): the
+/// player steps into the trigger box, the actor sets off, and the player walks out of the
+/// box (in the same room) before it gets there. It does not talk outside the box, where
+/// the trigger's own script never runs; it goes back to its spot and greets once the
+/// player is in the box again.
+#[test]
+fn an_actor_walking_up_does_not_talk_to_a_player_who_left_its_trigger_box() {
+    let f = fixture();
+    let mut s = sim(&f, R_HOLD, [600.0, 200.0, 0.0]);
+    s.run(3.0);
+    assert_eq!(s.agent(R_HOLD).talk, Some(Talking::Waiting));
+    s.player_to([600.0, 300.0, 0.0]);
+    s.run(2.0);
+    assert!(matches!(s.agent(R_HOLD).talk, Some(Talking::Approaching { .. })), "{:?}", s.events());
+    // Out of the box (it ends at x 900), in the same room.
+    s.player_to([1100.0, 450.0, 0.0]);
+    s.run(10.0);
+    assert_eq!(s.talks(), 0, "{:?}", s.events());
+    assert!(s.game.dialogue.is_none());
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::TalkTargetOutOfTrigger { package, target, away } if package.0 == P_HOLD && target.0 == PLAYER && *away <= 256.0)), "{:?}", s.events());
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::TalkTargetLeft { .. })), "the player is still in its room: {:?}", s.events());
+    s.run(10.0);
+    assert_eq!(s.agent(R_HOLD).talk, Some(Talking::Waiting), "{:?}", s.events());
+    assert!(flat(s.agent(R_HOLD).walker.feet, GREETER) < 20.0, "back on its spot: {:?}", s.agent(R_HOLD).walker.feet);
+    assert_eq!(s.talks(), 0);
+    // Back in the box: it comes up and greets there.
+    s.player_to([600.0, 300.0, 0.0]);
+    s.run(8.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::Talk { package, .. } if package.0 == P_HOLD)), "{:?}", s.events());
+}
+
+/// The same walk with Do Not Control Target Movement on (Sunny Smiles's shape, case 2):
+/// the trigger box does not hold the greeting back, so it greets where it reaches the
+/// player, as before #10422.
+#[test]
+fn an_actor_not_controlling_its_target_still_greets_a_player_who_left_its_trigger_box() {
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, [600.0, 200.0, 0.0]);
+    s.run(3.0);
+    s.player_to([600.0, 300.0, 0.0]);
+    s.run(2.0);
+    assert!(matches!(s.agent(R_GREET).talk, Some(Talking::Approaching { .. })), "{:?}", s.events());
+    s.player_to([1100.0, 450.0, 0.0]);
+    s.run(10.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::TalkTargetOutOfTrigger { .. })), "{:?}", s.events());
+}
+
 /// A co-op host with Party mode on: the package's force greet waits at the activate
 /// distance while another player is far, and starts once they are near (`fnv_game`'s
 /// `Game::story_gate_npc`) [design, 2026-12-11; Vulpes's Nipton greet, PACK
@@ -708,8 +757,8 @@ fn a_player_within_the_activate_distance_is_greeted_on_the_spot() {
 
 /// Case 2 with "Do Not Control Target Movement" off: the player is never walked (owner
 /// decision, #7293); the actor waits for the player to step into the trigger location
-/// and the conversation opens there. Paladin Ramos's "Follow me" leaves the escort to
-/// the trigger box's OnTrigger block, which runs only with the player inside it (#2453).
+/// and the conversation opens there. Paladin Ramos's line INFO 000A3CE0 leaves the
+/// escort to the trigger box's OnTrigger block, which runs only with the player inside it (#2453).
 #[test]
 fn a_controlled_target_is_greeted_once_it_steps_into_the_trigger_location() {
     let f = fixture();
@@ -753,6 +802,86 @@ fn after_a_conversation_the_actor_greets_where_the_player_stands() {
     s.run(1.0);
     assert_eq!(s.talks(), 2, "{:?}", s.events());
     assert!(s.events().iter().any(|e| matches!(e, AiEvent::AwaitsTrigger { .. })), "{:?}", s.events());
+}
+
+/// #10678: a force greet the world cuts short (`Game::break_off_dialogue`) is offered again
+/// after `CUT_TALK_WAIT`, its package neither talked nor left out; one the player left is over.
+#[test]
+fn a_talk_the_world_cuts_short_is_offered_again() {
+    let f = fixture();
+    let actor = FormId(R_HOLD);
+    let mut s = sim(&f, R_HOLD, [750.0, 902.0, 0.0]);
+    s.run(1.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    let package = s.game.extra[&actor].current_package;
+    assert!(s.game.break_off_dialogue());
+    let e = &s.game.extra[&actor];
+    assert_eq!((e.current_package, e.talked_package, e.package_goal_met), (package, None, false));
+    s.run(fnv_game::ai::CUT_TALK_WAIT - 1.0);
+    assert_eq!(s.talks(), 1, "not at once: {:?}", s.events());
+    s.run(2.0);
+    assert_eq!(s.talks(), 2, "{:?}", s.events());
+    assert!(s.game.end_dialogue());
+    assert_eq!(s.game.extra[&actor].talked_package, package);
+    s.run(30.0);
+    assert_eq!(s.talks(), 2, "the player left it: {:?}", s.events());
+}
+
+/// A co-op game with `actor` in the player's talk, as nvf-play's `coop_talk` tells the game,
+/// up to the moment the talk ends.
+fn co_op_talk<'a>(f: &'a Fixture, actor: FormId) -> Sim<'a> {
+    let mut s = sim(f, R_HOLD, [750.0, 902.0, 0.0]);
+    s.game.coop_game = true;
+    s.run(1.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    s.game.coop_talking.insert(actor);
+    s.run(0.25);
+    s
+}
+
+/// #10678 in co-op: the engine tells the game a frame later that the talk is over. In that
+/// frame the actor was taken for one in another player's talk, its package's fresh start was
+/// held back and the cut talk marked as had, so it never greeted again.
+#[test]
+fn a_co_op_talk_the_world_cuts_short_is_offered_again() {
+    let f = fixture();
+    let actor = FormId(R_HOLD);
+    let mut s = co_op_talk(&f, actor);
+    let package = s.game.extra[&actor].current_package;
+    assert!(s.game.break_off_dialogue());
+    s.run(0.25);
+    s.game.coop_talking.clear();
+    let e = &s.game.extra[&actor];
+    assert_eq!((e.current_package, e.talked_package, e.package_goal_met), (package, None, false));
+    s.run(fnv_game::ai::CUT_TALK_WAIT + 1.0);
+    assert_eq!(s.talks(), 2, "{:?}", s.events());
+    // The player leaves this one: talked, in co-op as well.
+    s.game.coop_talking.insert(actor);
+    assert!(s.game.end_dialogue());
+    assert_eq!(s.game.extra[&actor].talked_package, package);
+    s.run(0.25);
+    s.game.coop_talking.clear();
+    s.run(30.0);
+    assert_eq!(s.talks(), 2, "the player left it: {:?}", s.events());
+}
+
+/// The same with another player really in a talk with the actor for a while after the cut:
+/// it stays held by that talk, and greets once it is over.
+#[test]
+fn a_cut_co_op_talk_waits_for_another_players_talk_and_is_offered_again() {
+    let f = fixture();
+    let actor = FormId(R_HOLD);
+    let mut s = co_op_talk(&f, actor);
+    s.game.coop_talking_others.insert(actor);
+    assert!(s.game.break_off_dialogue());
+    assert!(s.game.in_another_players_talk(actor), "the other player's talk still holds it");
+    s.run(fnv_game::ai::CUT_TALK_WAIT + 5.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert!(!s.game.extra[&actor].package_goal_met, "not taken for a talk it had: {:?}", s.events());
+    s.game.coop_talking.clear();
+    s.game.coop_talking_others.clear();
+    s.run(2.0);
+    assert_eq!(s.talks(), 2, "{:?}", s.events());
 }
 
 /// A wall or a closed door between the actor and the player holds the force greet back
@@ -808,6 +937,205 @@ fn a_force_greet_held_by_a_wall_goes_up_to_the_player() {
     s.run(1.0);
     assert_eq!(s.talks(), 1, "{:?}", s.events());
     assert_eq!(s.game.dialogue.as_ref().map(|c| c.actor), Some(FormId(R_GREET)));
+}
+
+/// The engine's last measurement of whether `actor` has a clear line to the player.
+fn line_to_player(s: &mut Sim<'_>, actor: u32, clear: bool) {
+    use fnv_game::detection::Detection;
+    s.game.detection.measures_player = true;
+    s.game.detection.record(FormId(actor), FormId(PLAYER), Detection { clear, ..Detection::default() }, s.game.time);
+}
+
+/// The view of the player blocked for a moment only, as by a measurement from before a
+/// wait: the greeter stays where it is and talks from there once the line is clear (#10491;
+/// Malcolm Holmes ran from his talking distance into the player after an hour's wait).
+#[test]
+fn a_greeter_whose_view_is_blocked_for_a_moment_talks_from_where_it_stands() {
+    let f = fixture();
+    for updates in 1..=3 {
+        let mut s = sim(&f, R_GREET, [750.0, 1050.0, 0.0]);
+        line_to_player(&mut s, R_GREET, false);
+        s.run(0.25 * updates as f64);
+        assert!(s.events().iter().any(|e| matches!(e, AiEvent::TalkUnseen { .. })), "{:?}", s.events());
+        line_to_player(&mut s, R_GREET, true);
+        s.run(0.25);
+        assert_eq!(s.talks(), 1, "after {updates} updates: {:?}", s.events());
+        assert!(!s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "after {updates} updates it set off: {:?}", s.events());
+        assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    }
+}
+
+/// The same for one that walked up through a wait, with slow frames after it: a frame's
+/// length alone does not use up the time it stands for a clear line (#10491).
+#[test]
+fn a_greeter_blocked_for_a_moment_after_a_wait_stays_at_its_talking_distance() {
+    let f = fixture();
+    let player = [1100.0, 1100.0, 0.0];
+    let mut s = sim(&f, R_COME, player);
+    s.run(0.5);
+    assert!(matches!(s.agent(R_COME).talk, Some(Talking::Approaching { .. })), "{:?}", s.agent(R_COME).talk);
+    line_to_player(&mut s, R_COME, false);
+    s.ai.pass_time(&mut s.game, &s.nav, 60.0, 0.5);
+    let stands = s.agent(R_COME).walker.feet;
+    assert!(flat(stands, player) > 50.0);
+    for _ in 0..2 {
+        s.game.tick();
+        s.ai.update(&mut s.game, &s.nav, 1.5);
+    }
+    line_to_player(&mut s, R_COME, true);
+    s.run(0.5);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert_eq!(s.agent(R_COME).walker.feet, stands, "{:?}", s.events());
+}
+
+/// A view that is blocked now and then, a moment each time, never adds up to a wall.
+#[test]
+fn moments_of_a_blocked_view_do_not_add_up() {
+    let f = fixture();
+    let mut s = sim(&f, R_GREET, [750.0, 1050.0, 0.0]);
+    line_to_player(&mut s, R_GREET, false);
+    for _ in 0..4 {
+        s.player_to([750.0, 1050.0, 0.0]);
+        s.run(0.75);
+        // Out of its reach for a while, then back, the line still blocked.
+        s.player_to([1150.0, 1150.0, 0.0]);
+        s.run(1.0);
+    }
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "{:?}", s.events());
+    assert_eq!(s.agent(R_GREET).walker.feet, GREETER);
+    // Nor do the moments before and after a wait.
+    s.player_to([750.0, 1050.0, 0.0]);
+    s.run(0.75);
+    s.ai.pass_time(&mut s.game, &s.nav, 60.0, 0.5);
+    s.run(0.75);
+    assert!(!s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "{:?}", s.events());
+    // Held for longer it does set off.
+    s.run(1.0);
+    assert!(s.events().iter().any(|e| matches!(e, AiEvent::Approach { .. })), "{:?}", s.events());
+}
+
+/// A greeter really held by a wall comes closer (#8637), and stops and talks where it is as
+/// soon as the line is clear, without another step towards the player (#10491).
+#[test]
+fn a_greeter_closing_in_stops_where_the_line_clears() {
+    let f = fixture();
+    let player = [750.0, 1050.0, 0.0];
+    let mut s = sim(&f, R_GREET, player);
+    line_to_player(&mut s, R_GREET, false);
+    s.run(1.75);
+    let clears = s.agent(R_GREET).walker.feet;
+    assert!(flat(clears, GREETER) > 20.0, "it comes closer: {:?}", s.events());
+    assert!(flat(clears, player) > 100.0, "and is still on its way: {clears:?}");
+    line_to_player(&mut s, R_GREET, true);
+    s.run(0.25);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    assert_eq!(s.agent(R_GREET).walker.feet, clears, "not a step further");
+}
+
+/// Closing in on a player who then walks off, it is on an ordinary walk again: a clear line
+/// from beyond its talking distance does not stop it.
+#[test]
+fn a_greeter_closing_in_on_a_player_who_walks_off_goes_up_to_its_talking_distance() {
+    let f = fixture();
+    let mut s = sim(&f, R_COME, [1100.0, 1100.0, 0.0]);
+    line_to_player(&mut s, R_COME, false);
+    let set_off = |s: &Sim<'_>| s.events().iter().filter(|e| matches!(e, AiEvent::Approach { .. })).count();
+    for _ in 0..200 {
+        s.run(0.25);
+        if set_off(&s) == 2 {
+            break;
+        }
+    }
+    assert_eq!(set_off(&s), 2, "{:?}", s.events());
+    let player = [1100.0, 100.0, 0.0];
+    s.player_to(player);
+    line_to_player(&mut s, R_COME, true);
+    s.run(0.5);
+    assert_eq!(s.talks(), 0, "from afar: {:?}", s.events());
+    s.run(5.0);
+    assert_eq!(s.talks(), 1, "{:?}", s.events());
+    let off = flat(s.agent(R_COME).walker.feet, player);
+    assert!(off > 50.0 && off <= fnv_ai::goal::STANDARD_TALK_DISTANCE, "{off} units off");
+}
+
+/// #10422 and #10491 together: the player steps out of the trigger box while an actor whose
+/// talk is due only there closes in for want of a clear line. The line clearing then is no
+/// reason to talk: it goes back to its spot, and greets once the player is in the box
+/// again. The player on the floor, and on a ledge so high that the actor is beyond its
+/// talking distance of where the player steps to; the line clearing before the step out, and after it.
+#[test]
+fn a_greeter_closing_in_does_not_talk_to_a_player_out_of_its_trigger_box_when_the_line_clears() {
+    let f = fixture();
+    let out_of_trigger = |s: &Sim<'_>| s.events().iter().filter(|e| matches!(e, AiEvent::TalkTargetOutOfTrigger { .. })).count();
+    for height in [0.0f32, 205.0] {
+        for clears_first in [true, false] {
+            let case = format!("ledge {height}, clears first {clears_first}");
+            // The box ends at x 900, and the player's body counts, not the point it stands
+            // on. The step out of it is too short for a new plan.
+            let (inside, outside) = ([885.0, 300.0, height], [940.0, 300.0, height]);
+            let mut s = sim(&f, R_HOLD, inside);
+            line_to_player(&mut s, R_HOLD, false);
+            let set_off = |s: &Sim<'_>| s.events().iter().filter(|e| matches!(e, AiEvent::Approach { .. })).count();
+            for _ in 0..200 {
+                s.run(0.25);
+                if set_off(&s) == 2 {
+                    break;
+                }
+            }
+            assert_eq!(set_off(&s), 2, "{case}: up to the player, then closer: {:?}", s.events());
+            assert_eq!(s.talks(), 0, "{case}");
+            while flat(s.agent(R_HOLD).walker.feet, inside) > 155.0 {
+                s.run(0.25);
+            }
+            let away = fnv_ai::goal::dist(s.agent(R_HOLD).walker.feet, outside);
+            assert_eq!(away > 256.0, height > 0.0, "{case}: {away} units off");
+            if clears_first {
+                // Both between two updates.
+                line_to_player(&mut s, R_HOLD, true);
+                s.player_to(outside);
+            } else {
+                s.player_to(outside);
+                s.run(0.25);
+                line_to_player(&mut s, R_HOLD, true);
+            }
+            s.run(0.25);
+            assert_eq!((s.talks(), out_of_trigger(&s)), (0, 1), "{case}: {:?}", s.events());
+            s.run(12.0);
+            assert_eq!(s.talks(), 0, "{case}: {:?}", s.events());
+            assert_eq!(s.agent(R_HOLD).talk, Some(Talking::Waiting), "{case}: {:?}", s.events());
+            assert!(flat(s.agent(R_HOLD).walker.feet, GREETER) < 20.0, "{case}: back on its spot");
+            s.player_to([885.0, 300.0, 0.0]);
+            s.run(8.0);
+            assert_eq!(s.talks(), 1, "{case}: {:?}", s.events());
+        }
+    }
+}
+
+/// As near as the navmesh lets it get, a greeter may stand a little beyond its talking
+/// distance (a player on a ledge). It would talk from there, so once it closes in for want
+/// of a clear line it talks from anywhere no farther off, not only inside that distance.
+#[test]
+fn a_greeter_closing_in_from_beyond_its_talking_distance_stops_where_the_line_clears() {
+    let f = fixture();
+    let ledge = [1100.0, 1100.0, 155.0];
+    let away = |s: &Sim<'_>| fnv_ai::goal::dist(s.agent(R_COME).walker.feet, ledge);
+    let mut s = sim(&f, R_COME, ledge);
+    line_to_player(&mut s, R_COME, false);
+    let set_off = |s: &Sim<'_>| s.events().iter().filter(|e| matches!(e, AiEvent::Approach { .. })).count();
+    for _ in 0..200 {
+        s.run(0.25);
+        if set_off(&s) == 2 {
+            break;
+        }
+    }
+    assert_eq!(set_off(&s), 2, "up to the player, then closer: {:?}", s.events());
+    s.run(0.25);
+    let (clears, off) = (s.agent(R_COME).walker.feet, away(&s));
+    assert!(off > fnv_ai::goal::STANDARD_TALK_DISTANCE, "{off} units off");
+    line_to_player(&mut s, R_COME, true);
+    s.run(0.25);
+    assert_eq!(s.talks(), 1, "{off} units off: {:?}", s.events());
+    assert_eq!(s.agent(R_COME).walker.feet, clears);
 }
 
 /// A greeter held back by a wall from a player the navmesh does not reach (on a ledge
@@ -2283,4 +2611,89 @@ fn a_dialogue_trigger_box_greets_when_player_capsule_grazes_outer_edge() {
     near.run(1.0);
     assert_eq!(near.talks(), 1, "near target grazing outer edge must greet immediately: {:?}", near.events());
     assert_eq!(near.game.dialogue.as_ref().map(|c| c.actor), Some(FormId(R_HOLD)));
+}
+
+/// Who says a line to someone while it stands at an xMarkerHeading turns to that one, and
+/// takes the marker's heading again afterwards (#10468: the two turns undid each other, so
+/// the speaker kept its back turned). `settled`: whether it had reached the heading before
+/// the line, or was still turning to it.
+fn speaks_at_a_heading_marker(settled: bool) {
+    use fnv_nav::follow::heading_delta;
+    let mut f = fixture();
+    let marker = f.refs.refs.get_mut(&FormId(MARK_WAIT)).unwrap();
+    marker.base = FormId(0x34);
+    marker.rot[2] = MARKED;
+    let at = marker.pos;
+    const MARKED: f32 = 2.0;
+    f.data.package_defs.get_mut(&FormId(P_STAND)).unwrap().location.as_mut().unwrap().kind = fnv_game::package::LocationKind::NearReference(Some(FormId(MARK_WAIT)));
+    // The player stands behind it, seen from the marker's heading.
+    let ahead = fnv_nav::follow::dir_of(MARKED);
+    let player = [at[0] - 150.0 * ahead[0], at[1] - 150.0 * ahead[1], at[2]];
+    let mut s = sim(&f, R_STAND, player);
+    let actor = FormId(R_STAND);
+    let heading = |s: &Sim| s.agent(R_STAND).walker.heading;
+    for _ in 0..240 {
+        s.run_social(0.25);
+        if s.agent(R_STAND).face_to == Some(MARKED) {
+            break;
+        }
+    }
+    assert_eq!(s.agent(R_STAND).face_to, Some(MARKED), "it arrives and turns to the marker's heading");
+    if settled {
+        s.run_social(5.0);
+        assert!(heading_delta(heading(&s), MARKED).abs() < 1e-3);
+        assert_eq!(s.agent(R_STAND).face_to, None);
+    }
+    let feet = s.agent(R_STAND).walker.feet;
+    let want = fnv_nav::follow::heading_of([player[0] - feet[0], player[1] - feet[1]]);
+    assert!(heading_delta(want, MARKED).abs() > 2.0, "the player is behind it");
+
+    let mut nearest = f32::MAX;
+    s.game.say(actor, Some(FormId(PLAYER)), FormId(T_SAY), true).expect("a line");
+    for _ in 0..200 {
+        if !s.game.is_talking(actor) {
+            break;
+        }
+        s.run_social(0.25);
+        nearest = nearest.min(heading_delta(heading(&s), want).abs());
+    }
+    assert!(!s.game.is_talking(actor));
+    assert!(nearest < 0.05, "it turns to whom it speaks to: {nearest} off");
+    s.run_social(5.0);
+    assert!(heading_delta(heading(&s), MARKED).abs() < 1e-3, "and back to the marker's heading: {}", heading(&s));
+    assert_eq!(s.agent(R_STAND).walker.feet, feet);
+}
+
+#[test]
+fn a_speaker_at_a_heading_marker_turns_to_its_listener_and_back() {
+    speaks_at_a_heading_marker(true);
+}
+
+#[test]
+fn a_line_said_while_turning_to_the_markers_heading_turns_the_speaker_first() {
+    speaks_at_a_heading_marker(false);
+}
+
+/// A script's Look that turns the body wins over the heading of the marker the actor
+/// stands at, for as long as it lasts (#10468).
+#[test]
+fn a_look_at_a_heading_marker_keeps_the_body_on_its_target() {
+    use fnv_game::functions::senses::Look;
+    use fnv_nav::follow::heading_delta;
+    let f = fixture();
+    let mut s = sim(&f, R_STAND, [CORNER[0] + 300.0, CORNER[1], 0.0]);
+    s.run_social(1.0);
+    let feet = s.agent(R_STAND).walker.feet;
+    let want = fnv_nav::follow::heading_of([CORNER[0] + 300.0 - feet[0], CORNER[1] - feet[1]]);
+    s.game.senses.looks.insert(FormId(R_STAND), Look { target: FormId(PLAYER), rotate_body: true });
+    s.ai.agents.get_mut(&FormId(R_STAND)).unwrap().face_to = Some(want + 2.5);
+    // Frame by frame, as in the game: the two turns are of like size there.
+    let frame = 1.0 / 60.0;
+    for _ in 0..300 {
+        s.ai.update(&mut s.game, &s.nav, frame);
+        s.ai.social(&mut s.game, &s.nav, frame);
+    }
+    s.ai.update(&mut s.game, &s.nav, frame);
+    let heading = s.agent(R_STAND).walker.heading;
+    assert!(heading_delta(heading, want).abs() < 0.03, "{heading} against {want}");
 }

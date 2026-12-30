@@ -32,6 +32,12 @@ const CREA_MUTANT_LVLC: u32 = 0x80D;
 const CREA_GRANDCHILD: u32 = 0x80E;
 const CREA_SCREEN: u32 = 0x80F;
 const CREA_LISTED_BASE: u32 = 0x810;
+const CREA_DISPLAY: u32 = 0x811;
+const CREA_TURNING: u32 = 0x812;
+const CREA_ANGRY_DISPLAY: u32 = 0x813;
+const CREA_WALKING_DISPLAY: u32 = 0x814;
+const CREA_ARMED_DISPLAY: u32 = 0x815;
+const GUN: u32 = 0x900;
 
 const NPC_REF: FormId = FormId(0x300);
 const CREA_REF: FormId = FormId(0x301);
@@ -133,6 +139,16 @@ fn crea_typed(fid: u32, edid: &str, kind: u8, template: Option<(u32, u16)>) -> V
     record(b"CREA", 0, fid, &subs)
 }
 
+/// A creature with a Turning Speed (TNAM), an Aggression and perhaps an item (CNTO).
+fn crea_turning(fid: u32, edid: &str, flags: u32, turning: f32, aggression: u8, item: Option<u32>) -> Vec<u8> {
+    let mut subs = vec![sub(b"EDID", z(edid)), sub(b"FULL", z(edid)), acbs_full(flags, 5, 1, 20, 0)];
+    if let Some(i) = item {
+        subs.push(sub(b"CNTO", [i.to_le_bytes(), 1i32.to_le_bytes()].concat()));
+    }
+    subs.extend([aidt(aggression, 0, 0), sub(b"TNAM", turning.to_le_bytes().to_vec())]);
+    record(b"CREA", 0, fid, &subs)
+}
+
 fn placed(sig: &[u8; 4], fid: FormId, base: u32, x: f32) -> Vec<u8> {
     let data = [x, 0.0, 0.0, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
     record(sig, 0, fid.0, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)])
@@ -158,6 +174,11 @@ fn plugin_bytes() -> Vec<u8> {
         // base data from the list that picks the Immobile flyer.
         crea(CREA_SCREEN, "TestCreaScreen", IMMOBILE, 5, Some((CREA_BASE, TMPL_BASE))),
         crea(CREA_LISTED_BASE, "TestCreaListedBase", 0, 5, Some((CREA_FLYER_LVLC, TMPL_BASE))),
+        crea_turning(CREA_DISPLAY, "TestCreaDisplay", IMMOBILE, 0.0, 0, None),
+        crea_turning(CREA_TURNING, "TestCreaTurning", IMMOBILE, 12.0, 0, None),
+        crea_turning(CREA_ANGRY_DISPLAY, "TestCreaAngryDisplay", IMMOBILE, 0.0, 1, None),
+        crea_turning(CREA_WALKING_DISPLAY, "TestCreaWalkingDisplay", 0, 0.0, 0, None),
+        crea_turning(CREA_ARMED_DISPLAY, "TestCreaArmedDisplay", IMMOBILE, 0.0, 0, Some(GUN)),
     ]
     .concat();
     let lvlo = [1i16.to_le_bytes().to_vec(), vec![0; 2], CREA_LEVELED_MEMBER.to_le_bytes().to_vec(), 1i16.to_le_bytes().to_vec(), vec![0; 2]].concat();
@@ -190,6 +211,7 @@ fn plugin_bytes() -> Vec<u8> {
         top(b"CLAS", &classes),
         top(b"NPC_", &npcs),
         top(b"CREA", &creas),
+        top(b"WEAP", &record(b"WEAP", 0, GUN, &[sub(b"EDID", z("TestDisplayGun"))])),
         top(b"LVLC", &[lvlc, flyer_lvlc, mutant_lvlc].concat()),
         top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cells))),
     ]
@@ -578,4 +600,18 @@ fn creature_type_follows_the_traits_template_everywhere() {
     assert_eq!(q(&mut g, "SetFunctionValue (GetCreatureType TestCreaStatsChild)"), XVal::Num(0.0));
     assert_eq!(q(&mut g, "SetFunctionValue (GetCreatureType TestNpcBase)"), XVal::Num(-1.0));
     assert_eq!(g.creature_type(NPC_REF), None);
+}
+
+/// #10555: a machine's screen, by its base alone: a fixture that never turns.
+#[test]
+fn a_fixture_that_never_turns_is_a_screen() {
+    let f = fixture();
+    let g = game(&f);
+    let screen = |base: u32| g.is_screen_base(FormId(base), SCREEN_REF, g.leveled_at(SCREEN_REF));
+    assert!(screen(CREA_DISPLAY), "Immobile, calm, unarmed, Turning Speed 0");
+    assert!(!screen(CREA_TURNING), "a fixture that turns: a person in a machine, a robot switched off");
+    assert!(!screen(CREA_ANGRY_DISPLAY), "it fights");
+    assert!(!screen(CREA_WALKING_DISPLAY), "it can move");
+    assert!(!screen(CREA_ARMED_DISPLAY), "a turret");
+    assert!(!screen(NPC_BASE) && !screen(CREA_BASE), "people and other creatures");
 }

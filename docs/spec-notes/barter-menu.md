@@ -723,7 +723,8 @@ What the tile path does with these, and where it differs:
   - DPS a card above DAM, no fade [owner]; the original's DPS stands in DAM's place, as the shots
     show.
   - Words: the hints, as above.
-  - DAM/DPS's fade, `_wheelmoved` and the marker's own drag traits are not built. The tile path's
+  - DAM/DPS's fade and `_wheelmoved` are not built. The pointer supplies marker drag traits
+    (menu-xml.md §3.2). The list model still sets the scroll value. The tile path's
     `ConditionMeter` and `CNDArrows` follow the numbers read (meter 104.67 wide, image the
     condition's part, arrows x 140.5 or 114.33, y 15, 16 x 20) and are not yet compared by eye:
     `tiles-container`'s `card_*` shots hold them (a weapon, armour, an aid item).

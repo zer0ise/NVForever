@@ -13,12 +13,18 @@
 //! What a script asks for outright is obeyed at once, as before: EvaluatePackage drops
 //! even a Must Complete package [documented: GECK wiki, EvaluatePackage].
 //!
+//! The end script of the talk's last line may ask for it too. The talk is over then, so the
+//! package is done first and its end script runs, as after a talk with the player
+//! ([`Game::let_go_talked_package`]) [hypothesis; before, the package was dropped with its
+//! end script never run; observer check 9508-package-talk-outlasts-its-condition].
+//!
 //! Nobody is held for longer than the lines are said: whether the talk goes on is read
 //! from the lines themselves ([`Game::speech`]), so whatever ends or cuts them (a side
 //! dead or disabled, the player's talk with either) ends the hold too. A side that fights
 //! or that a script moved is not held at all.
 
-use crate::game::Game;
+use crate::data::InfoDef;
+use crate::game::{Game, Speech};
 use fnv_sim::FormId;
 
 /// A talk an actor's Dialogue package carries ([`Game::begin_package_talk`]).
@@ -29,6 +35,13 @@ pub(crate) struct PackageTalk {
     pub(crate) target: FormId,
     /// The topic of a Say To package's one line, which opens the talk.
     pub(crate) say_to: Option<FormId>,
+}
+
+/// Whether the talk between two actors that `s`'s line belongs to is over with it: a Goodbye
+/// line that leads nowhere ([`Game::next_conversation_line`]). What other lines lead to is
+/// known only once their end script has run.
+pub(crate) fn ends_the_talk(s: &Speech, line: &InfoDef) -> bool {
+    (s.conversation.is_some() || s.leads_on) && line.goodbye && line.choices.is_empty() && line.follow_ups.is_empty()
 }
 
 impl Game<'_> {

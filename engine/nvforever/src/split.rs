@@ -180,7 +180,7 @@ pub fn halves(pos: IVec2, size: UVec2, layout: Layout) -> [(IVec2, UVec2); 2] {
 
 /// Set in player 2's game (and kept by its restarts, `crate::handoff`): its window never
 /// takes the focus.
-pub const P2_ENV: &str = "NVF_SPLIT_P2";
+pub use nvf_platform::seams::P2_ENV;
 /// Set in player 1's game while split screen is on (kept by a load's restart): the secret of
 /// the lobby opened for player 2, so the new run opens it with the same one.
 const SECRET_ENV: &str = "NVF_SPLIT_SECRET";

@@ -131,7 +131,8 @@ The peer's save-set and save-read sets, one save made and loaded in the original
 - SetGameMainLoopCallback: runtime-compiled lambdas did not run after the load, flag 8 or
   not. NVForever keeps a function script's callback without flag 8 over a load
   (`Game::take_session`) [documented: flag 8 "auto-remove on load game"] and drops
-  lambdas.
+  lambdas. A SetEventHandler registration is another matter: a loaded script's lambda is
+  kept with it (ext-events.md §3, #10828).
 - AssignKeyword's keywords on loaded plugin forms are kept over a load in the same session
   (`Session::keywords`) and are not in the save; a runtime clone's go [hypothesis, from how
   mods use it: Titans of the New West tags its armour once a run, in a MenuMode block under

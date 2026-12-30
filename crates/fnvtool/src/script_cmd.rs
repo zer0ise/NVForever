@@ -76,6 +76,13 @@ pub enum ScriptCmd {
         #[command(flatten)]
         a: ScriptArgs,
     },
+    /// The quest scripts' calls on a variable of their own on a line of their own: where the
+    /// variable is empty, the original stops the script there (fnv.script.empty-refs/1;
+    /// #10586). `bare` calls, whose variable the script neither set before nor tests, first.
+    EmptyRefs {
+        #[command(flatten)]
+        a: ScriptArgs,
+    },
     /// Run scripts headless from the new-game state through a fnv.script.actions/1 file
     /// and print the trace (fnv.script.trace/1; docs/spec-notes/layer5-captures.md §4,
     /// scripts.md §8).
@@ -229,6 +236,13 @@ pub fn run(cmd: ScriptCmd) -> anyhow::Result<Value> {
             let fjson = functions_json(&a)?;
             with_load_order(&a, |l, lo, schema| Ok(uses(l, lo, schema, &fjson)))
         }
+        ScriptCmd::EmptyRefs { a } => {
+            let fjson = functions_json(&a)?;
+            with_load_order(&a, |l, lo, schema| {
+                let refs = fnv_sim::RefTable::build(lo, schema);
+                Ok(crate::script_empty_refs::report(&fnv_game::GameData::build(lo, schema, l.table.clone(), &fjson, &refs)))
+            })
+        }
         ScriptCmd::Run { a, actions, no_voice_lengths, ini, config, coverage } => {
             // Mods' files: the Data folder (and its archives) read-only, `--config` before
             // it; nothing is written to disk.
@@ -241,7 +255,7 @@ pub fn run(cmd: ScriptCmd) -> anyhow::Result<Value> {
                 _ => 0,
             });
             let reader: fnv_game::mod_files::Reader = std::sync::Arc::new(move |p: &str| v2.as_ref().as_ref().and_then(|v| v.read(p)).and_then(Result::ok));
-            fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: vec![a.lo.data_dir.clone()], config: config.clone(), write: None, lookup: Some(lookup), reader: Some(reader), archives, list: None });
+            fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots { hosted_from: None, read: vec![a.lo.data_dir.clone()], config: config.clone(), write: None, legacy: None, lookup: Some(lookup), reader: Some(reader), archives, list: None });
             weather_hook(&a);
             run_actions(&a, &actions, !no_voice_lengths, &ini, coverage.as_deref())
         }

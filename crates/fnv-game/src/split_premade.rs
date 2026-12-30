@@ -189,9 +189,17 @@ pub fn resolve(p: &Premade, edid: impl Fn(&str) -> Option<FormId>, forms: &FormS
     };
     let trait_perk = p.trait_edid.as_deref().and_then(&mut find);
     let note = find(COURIER_NOTE);
+    let items = roll_kit(&start_kit(&p.tags), find, forms, seed);
+    Resolved { trait_perk, items, note, missing }
+}
+
+/// The items of `lines` (`find`: editor ID to form; a line it has none for is left out),
+/// their leveled lists rolled against `forms`, seeded by `seed`: item, count and extra
+/// data, `equipped` for the lines put on as they are given.
+pub(crate) fn roll_kit(lines: &[KitLine], mut find: impl FnMut(&str) -> Option<FormId>, forms: &FormStore, seed: u64) -> Vec<(FormId, i32, Extra)> {
     let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
     let mut items = Vec::new();
-    for l in start_kit(&p.tags) {
+    for l in lines {
         let Some(id) = find(l.edid) else { continue };
         let mut out = Vec::new();
         if fnv_sim::leveled::resolve(forms, id, l.count, LEVEL, &mut rng, &mut out).is_err() {
@@ -203,7 +211,7 @@ pub fn resolve(p: &Premade, edid: impl Fn(&str) -> Option<FormId>, forms: &FormS
             items.push((e.item, e.count, Extra { condition, equipped: l.equip, ..e.extra }));
         }
     }
-    Resolved { trait_perk, items, note, missing }
+    items
 }
 
 /// Doc Mitchell's opening quest [observed: FalloutNV.esm QUST "Ain't That a

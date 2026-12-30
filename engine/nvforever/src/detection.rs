@@ -133,6 +133,7 @@ use bevy::prelude::*;
 use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_combat::data::WeaponStats;
 use fnv_game::awareness::{Change, DetectionEvent, EventType, State, SHOT_LANDS_BESIDE};
+use fnv_game::holding::{Hold, HoldChange};
 use fnv_game::detection::{Band, Settings, Situation, SoundLevel};
 use fnv_game::sight::in_view;
 use fnv_phys::{layers, Filter, Owner, Queries};
@@ -267,6 +268,8 @@ pub struct DetectionState {
     meter: Option<Band>,
     /// Who kept the player in combat at the last measurement, and in which state.
     combat_holders: Vec<(FormId, State)>,
+    /// Which fighters knew of a foe without detecting it at the last measurement.
+    holding: fnv_game::holding::Holding,
     /// Landscape heights of the exterior cells, for sight out of the collision world.
     land: LandCache,
     /// The pairs' lines of sight at the last measurement, for still pairs.
@@ -1216,7 +1219,8 @@ fn measure(
     let mut player_cover = 0.0;
     let first_fighter = &mut state.first_fighter;
     let combat_holders = &mut state.combat_holders;
-    let (alert_changes, barks, held, companions) = with_world(rt, sim, |rt| {
+    let holding = &mut state.holding;
+    let (alert_changes, holds, barks, held, companions) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1510,6 +1514,7 @@ fn measure(
             info!("player combat: {}", combat_holders_text(g));
             *combat_holders = holders;
         }
+        let holds = g.holding_changes(holding);
         let changes = g.awareness.take_changes();
         if let Some(after) = kill_first_after() {
             if first_fighter.is_none() {
@@ -1528,7 +1533,7 @@ fn measure(
         // The detectors with the player (teammates, followers: `Game::with_player`), left
         // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
         let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), companions)
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), holds, std::mem::take(&mut g.awareness.barks), held.len(), companions)
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1595,6 +1600,14 @@ fn measure(
         }
     }
     log_alerts(st, &people, &alert_changes, &barks, &heard, events, hurt);
+    for h in &holds {
+        // About the player at info, as the detection lines above.
+        if h.target == FormId::PLAYER_REF {
+            info!("{}", hold_line(&people, h));
+        } else {
+            debug!("{}", hold_line(&people, h));
+        }
+    }
     for (n, r) in st.raised.iter_mut().zip(raised) {
         *n += r;
     }
@@ -1644,6 +1657,17 @@ fn combat_holders_text(g: &fnv_game::Game) -> String {
         })
         .collect();
     if who.is_empty() { "over, nobody holds it".into() } else { format!("held by {}", who.join("; ")) }
+}
+
+/// The log line of a fighter's knowledge of a foe it does not detect (#9215).
+fn hold_line(people: &[Person], h: &HoldChange) -> String {
+    let label = |id: FormId| people.iter().find(|p| p.id == id.0).map_or_else(|| format!("{:08X}", id.0), |p| p.label.clone());
+    let (who, foe, after) = (label(h.actor), label(h.target), h.after);
+    match h.hold {
+        Hold::Keeps => format!("alert: {who} does not detect {foe} now, but knows of it"),
+        Hold::Regains => format!("alert: {who} detects {foe} again, {after:.1} s after it last did"),
+        Hold::Forgets => format!("alert: {who} knows of {foe} no longer, {after:.1} s after it last detected it"),
+    }
 }
 
 type Bark = (&'static str, FormId, Option<FormId>);

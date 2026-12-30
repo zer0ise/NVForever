@@ -50,3 +50,27 @@ fn itr_jump_start_dispatches_actor_and_does_not_replay_on_restore() {
         assert_eq!(restored.console_out, ["00000014|00000014"]);
     });
 }
+
+#[test]
+fn showoff_player_jump_drops_inline_listener_on_restore() {
+    with_game(|mut game| {
+        let handler = r#"SetEventHandler "ShowOff:OnPlayerJump" (Begin Function {}
+ref caller
+let caller := GetSelfAlt
+PrintC "%i" caller
+End)"#;
+        assert!(!game.has_showoff_player_jump_handlers());
+        game.run_source(handler, Default::default()).unwrap();
+        assert!(game.has_showoff_player_jump_handlers());
+        game.showoff_player_jump();
+        assert_eq!(game.console_out, ["00000014"]);
+
+        let snapshot = game.snapshot();
+        let world = World::restore(game.world.forms, game.world.placed, &snapshot.sim).unwrap();
+        let mut restored = fnv_extender::restore(game.data, world, game.cfg, &snapshot).unwrap();
+        restored.put_session(game.take_session());
+        assert!(!restored.has_showoff_player_jump_handlers());
+        restored.showoff_player_jump();
+        assert!(restored.console_out.is_empty());
+    });
+}

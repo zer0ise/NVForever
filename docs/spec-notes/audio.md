@@ -417,7 +417,9 @@ surface's impact material, and plays that IPCT's sounds (combat-rules.md §16).
   (the last two by default, not by name). Terrain has no code and counts as dirt
   [design].
 - **Actors** take their base's Impact Material Type (NPC_ and CREA `NAM4`, the same
-  twelve in the same order [documented: xEdit]), organic without one [design]. Read
+  twelve in the same order [documented: xEdit]), organic without one [design]; Mr.
+  House's and Yes Man's screens, organic by it, count as glass [design, #10555:
+  actor-flags.md §11]. Read
   [observed, load order]: organic 5,565, metal 487, organic bug 318, hollow metal 40,
   organic glow 34, stone 8, grass 3. Before this every actor counted as organic.
 - Destructible and loose objects go through the same path as walls: the impact is
@@ -1735,3 +1737,10 @@ Clean-room native support for the `BulletSnap.ini` configuration schema (`fnv_co
 ## Wave 6D-10 Live Clean-Room Sound Playback & Stop Timing Baselines
 
 - **`PlaySound` / `PlaySound3D` / `IsSoundPlaying` / `StopSound` / `StopSoundAlt` timing:** at tick 0 (`t0(lp=0,bp=0,ok=0)`), `IsSoundPlaying` reads `0` for `rLoop` (`15511B`), `rBeep` (`174325` via `PlaySound3D`), and `rOk` (`014BF7`, where tick 0 ran `PlaySound rOk 0; StopSound rOk`); at +2 ticks (`t2(lp=0,bpAll=1,bpPC=1,bpDoc=0,ok=1)`), `rLoop` was already `lp=0` before `StopSound rLoop`, `rBeep` was active for omitted source (`bpAll=1`) and `Player` (`bpPC=1`) but not `DocMitchellREF` (`bpDoc=0`), and `rOk` still reported `ok=1`; `StopSoundAlt rBeep Player` returned `r=0` and left `IsSoundPlaying rBeep Player` at `aft=1` (`alt(r=0,aft=1)`), while `StopSound rLoop` left `lp` at `stopSame=0` [observed: Fallout: New Vegas 1.4.0.525 (040020D0) + xNVSE 6.4.9 + JIP LN NVSE 57.30 (5730) + JohnnyGuitarNVSE 528, 2026-11-25, `GSDocMitchellHouse` (`0x00103DF9`), 10 official base masters, read-only console probe `w6d10_33_sound_play_play3d_isplaying_and_stop_timing` (`tools/capture/nvse/catalogs/wave6d10_world_weather_water_map.json`): `PROBE|w6d10_33_sound_play_play3d_isplaying_and_stop_timing|t0(lp=0,bp=0,ok=0)|t2(lp=0,bpAll=1,bpPC=1,bpDoc=0,ok=1)|alt(r=0,aft=1)|stopSame=0`; zero DLL, PDB, or third-party source consulted].
+- **Per-reference `StopSoundAlt` and `Loop`-flagged `SOUN` reconciliation:** `StopSoundAlt sound source [fadeTime]` stopped only the targeted reference (`Player` `1 -> 0` by +3 ticks while sibling `0x104C0F` stayed `1`, idle before playback returned `0`, and `fadeTime = 0.05` on `0x104C0F` returned `1` and stopped `0x104C0F` `1 -> 0`) on `0xA538B` (a `SOUN` record whose `SNDD` `Loop` flag is clear, read via `fnv_esm`), while on `0x174325` (the `SOUN` record used in `w6d10_33` above and `sound1`, whose `SNDD` `Loop` flag is set, read via `fnv_esm`) `StopSoundAlt` returned `0` and left `IsSoundPlaying == 1` until JIP `StopSound` stopped it (`1 -> 0`) [observed: Fallout: New Vegas 1.4.0.525 (`040020D0`) + xNVSE 6.4.9 + JIP LN NVSE 57.30 + JohnnyGuitarNVSE 5.28, 2026-12-28, isolated clean-room staging, `harness.py emit` run of `sa_03_stop_sound_alt_per_ref` (`tools/capture/nvse/catalogs/stubs_a_stop_sound_alt.json`); zero DLL, PDB, or third-party source consulted]. Generalising the refusal to any `SOUN` whose `SNDD` `Loop` flag (`0x0010`, bit 4) is set — including session changes via `SetSoundFlag` — is `[hypothesis: only 0xA538B (non-Loop) and 0x174325 (Loop) were compared directly; no SetSoundFlag flip control was run on the same SOUN record]`.
+  ```text
+  PROBE|sa_03_stop_sound_alt_per_ref|start(idle=0)
+  PROBE|sa_03_stop_sound_alt_per_ref|pre(p=1,d=1,l=1)|ret(sP=1,sP2=1,sL=0)
+  PROBE|sa_03_stop_sound_alt_per_ref|mid(p=0,d=1,l=1)|fadeD=1
+  PROBE|sa_03_stop_sound_alt_per_ref|end(p=0,d=0,l=0)
+  ```

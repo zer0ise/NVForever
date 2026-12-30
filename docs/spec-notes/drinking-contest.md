@@ -38,7 +38,7 @@ or off is followed while the game runs.
   its Endurance and the tick, never another slot's input, so every game runs the same contest
   and agrees with the deciding one [design].
 
-## The stake and the invitation (`engine/nvf-play/src/drink_coop.rs`)
+## The stake and the invitation (`engine/nvf-minigames/src/drink_coop.rs`)
 
 - **The stake** starts at 0 [design: nobody has to bet]; W raises it by a tenth of the player's
   caps, S lowers it. Each game takes its own player's stake when the contest starts and pays its

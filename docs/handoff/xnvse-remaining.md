@@ -312,3 +312,10 @@ Probed first in the original game (set nvse-sixth of tools/capture/jip_probes.py
   DumpCommandWikiDoc: owner decision J9), CompileScript, PrintVar/DebugPrintVar (need the
   variable's name from the compiler).
 - **Quaternion Ex forms** (vm/quat.rs): the nine, writing the variables given.
+
+### JohnnyGuitar accuracy overrides
+
+[design] GetExtraAccuracyPenaltyMult, SetExtraAccuracyPenaltyMult and
+RemoveExtraAccuracyPenaltyMult use per-actor session values. Only the unnamed
+value affects NPC gun spread. Named keys are stored only. See
+`docs/spec-notes/ext-unlisted-rest.md` for probe limits and return values.

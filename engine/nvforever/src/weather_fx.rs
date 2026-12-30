@@ -161,7 +161,7 @@ impl Plugin for WeatherFxPlugin {
                 .after(crate::codemod_weather::sync_and_fold)
                 .before(crate::sky::update_sky)
                 .before(nvf_play::sfx::SfxSet)
-                .run_if(nvf_play::photo_mode::view_live),
+                .run_if(nvf_play_photo::photo_mode::view_live),
         );
     }
 }
@@ -198,7 +198,7 @@ fn weather_fx(
     mut models: ModelCtx,
     mut loops: MessageWriter<LoopSound>,
     mut plays: MessageWriter<PlaySound>,
-    p3b: Option<Res<nvf_play::codemod_p3b::Phase3bBridge>>,
+    p3b: Option<Res<nvf_codemods::codemod_p3b::Phase3bBridge>>,
     location: Option<Res<nvf_play::Location>>,
 ) {
     let fx = &mut *fx;
@@ -215,7 +215,7 @@ fn weather_fx(
         .as_deref()
         .zip(location.as_deref().and_then(|l| l.interior))
         .is_some_and(|(b, id)| {
-            b.environment_of(id).kind == nvf_play::codemod_p3b::EnvironmentKind::ShelteredExterior
+            b.environment_of(id).kind == nvf_codemods::codemod_p3b::EnvironmentKind::ShelteredExterior
         });
     let outdoors = sky.interior.is_none();
     let current = sky.weather.clone();

@@ -336,6 +336,35 @@ fn best_protection_is_worn_and_covers_race_parts() {
 }
 
 #[test]
+fn session_addons_replace_loaded_hands_and_mask_competing_gloves() {
+    use fnv_actor::{first_person, resolve::BipedModels};
+
+    let mut f = fixture();
+    let suit = FormId(VAULT_SUIT);
+    // With a left-hand addon the suit delegates that slot. Clearing the list
+    // makes the suit itself cover the slot and mask the separately worn glove.
+    f.actors.armors.get_mut(&suit).unwrap().slots |= slot::LEFT_HAND;
+    let r = Resolver { actors: &f.actors, forms: &f.forms };
+    let worn = [suit, FormId(PIPBOY_GLOVE)];
+    let resolve = |models: &BipedModels| {
+        let a = r.resolve_with_biped_models(
+            FormId(DWELLER), FormId(0x904), Some(&worn), None,
+            (Default::default(), fnv_sim::zones::LevelAt::plain(1)), models,
+        ).unwrap();
+        let (arms, _) = first_person::appearance(&f.actors, &a, |_| false);
+        let addons = first_person::worn_addons_with_biped_models(&f.actors, &worn, &arms, models);
+        let glove = a.parts.iter().any(|p| p.form == FormId(PIPBOY_GLOVE));
+        (addons, glove)
+    };
+    let mut models = BipedModels::default();
+    assert_eq!(resolve(&models), (vec![FormId(HAND_R)], true));
+    models.addons.insert(suit, vec![FormId(GLOVE_L)]);
+    assert_eq!(resolve(&models), (vec![FormId(GLOVE_L)], false));
+    models.addons.insert(suit, vec![]);
+    assert_eq!(resolve(&models), (vec![], false));
+}
+
+#[test]
 fn an_addon_gives_way_to_a_worn_item_in_its_slot() {
     // The vault suits' BIPL names the bare hands as addons; the Pip-Boy Glove takes the
     // left hand itself, so only the right bare hand is drawn with the suit (#1067).

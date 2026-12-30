@@ -1958,6 +1958,14 @@ fn an_item_s_changed_effects_apply() {
     assert!(g.effects_edited(FormId(BUFF)) && !g.effects_edited(FormId(STIM)));
 }
 
+#[test]
+fn usage_monitor_is_a_script_form_without_a_plugin_record() {
+    let f = fixture();
+    let mut g = game(&f);
+    let source = "Begin Function {}\nSetFunctionValue ((GetNthEffectBase Buff 1) == UMON)\nEnd";
+    assert_eq!(g.run_query(source, Default::default()).unwrap(), fnv_script::vm::XVal::Num(1.0));
+}
+
 /// #10288: an NPC's stimpak heals once its idle is over and its clip has played to the end;
 /// cut short, or with its user dead by then, nothing is used.
 #[test]

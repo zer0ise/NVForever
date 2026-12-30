@@ -309,6 +309,34 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
         / vec2<f32>(textureDimensions(view_transmission_texture));
 }
 
+// [hypothesis] Fixed-pixel approximation to the raised menu's background response
+// (refraction.md section 5). Filter the scene at the bent coordinate, never the silhouette
+// or menu glyphs. Symmetric pairs approximate sigma 6.46 px without temporal noise.
+@if(!PREPASS_PIPELINE && (REFRACT || (PIPBOY_SCREEN && VIEW_TRANSMISSION_TEXTURE)))
+fn field_background(uv: vec2<f32>, sharp: vec3<f32>) -> vec3<f32> {
+    let taps = array<vec2<f32>, 12>(
+        vec2<f32>(2.327, 0.838),
+        vec2<f32>(-2.492, 2.272),
+        vec2<f32>(-0.757, -4.299),
+        vec2<f32>(5.710, 3.923),
+        vec2<f32>(-7.343, -0.011),
+        vec2<f32>(6.546, -3.806),
+        vec2<f32>(-3.213, 6.844),
+        vec2<f32>(-2.657, -7.720),
+        vec2<f32>(11.042, 3.252),
+        vec2<f32>(-11.773, 3.771),
+        vec2<f32>(6.813, -10.518),
+        vec2<f32>(5.906, 14.307)
+    );
+    var blurred = vec3(0.0);
+    for (var i = 0u; i < 12u; i += 1u) {
+        let offset = taps[i] / view.main_pass_viewport.zw;
+        blurred += textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(uv + offset), 0.0).rgb;
+        blurred += textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(uv - offset), 0.0).rgb;
+    }
+    return mix(blurred / 24.0, sharp, 0.307);
+}
+
 // The FaceGen offset at texture coordinate `uv` (CPU: fnv_actor::facegen::add_offset):
 // the offset image stretched over the texture, flipped vertically (its first row is the
 // texture's bottom row) and read bilinearly between texel centres, held at its edges. A
@@ -1055,6 +1083,26 @@ fn fragment(
     return nif_fragment(in, is_front);
 }
 
+// The colour of a shape at a fragment on its edge, for a texture that is black where it is
+// clear (nif_material.rs `NifSurface::clear_black`, #10198). The filtered texel there is part
+// black, and all black at most of what a soft edge adds past the cutoff: it drew a dark ring
+// round every cut-out. The colour is `colour`'s divided by the texel's alpha; where the texel
+// holds little or none of the shape, that of the shape's texels around it, from coarser and
+// coarser mip levels, each blurred over more of them. Those weigh so little that a texel
+// above the cutoff keeps its own sharp colour.
+// `colour`: the base colour, `factor` x texel (material colour x vertex colour); its alpha
+// the texel's. `width`: how far `uv` moves in a pixel.
+@if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A)
+fn edge_own_colour(instance_index: u32, colour: vec4<f32>, factor: vec3<f32>, uv: vec2<f32>, width: vec2<f32>) -> vec3<f32> {
+    let texels = width * vec2<f32>(base_color_size(instance_index));
+    let level = max(log2(max(max(texels.x, texels.y), 0.0001)), 0.0);
+    var around = 0.05 * base_color_texel_level(instance_index, uv, level + 1.0);
+    around += 0.01 * base_color_texel_level(instance_index, uv, level + 2.0);
+    around += 0.002 * base_color_texel_level(instance_index, uv, level + 4.0);
+    let sum = colour + vec4(factor * around.rgb, around.a);
+    return sum.rgb / max(sum.a, 0.00001);
+}
+
 fn nif_fragment(
     in: VertexOutput,
     is_front: bool,
@@ -1501,9 +1549,50 @@ fn nif_fragment(
     @if(REFRACT && NIF_MAY_DISCARD) if pbr_input.material.base_color.a < surface.alpha_cut {
         discard;
     }
+    @if(REFRACT) let field_active = surface.pipboy_a.x < 0.0;
+    @if(REFRACT) if field_active {
+        let broad = (view.view_from_world * vec4(pbr_input.world_normal, 0.0)).xy;
+        let relief = tilt - broad;
+        // Expand fine surface detail while limiting the shift across steep
+        // ridges. A flat background remains uniform even at grazing angles.
+        let relief_gain = 3.65 * inverseSqrt(1.0 + 18.0 * dot(relief, relief));
+        tilt = broad * 0.70 + relief * relief_gain;
+        tilt.x *= view.main_pass_viewport.w / view.main_pass_viewport.z;
+    }
     @if(REFRACT) let shifted = clamp(frag_coord_to_uv(in.position.xy) + vec2(tilt.x, -tilt.y) * surface.refraction, vec2(0.0), vec2(1.0));
     @if(REFRACT) var refracted: FragmentOutput;
-    @if(REFRACT) refracted.color = vec4(textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(shifted), 0.0).rgb, 1.0);
+    @if(REFRACT && !NVF_CLOAK_VECTOR) refracted.color = vec4(textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(shifted), 0.0).rgb, 1.0);
+    @if(REFRACT) if field_active {
+        @if(!NVF_CLOAK_VECTOR) let scene = refracted.color.rgb * surface.pipboy_a.z;
+        @if(NVF_CLOAK_VECTOR) var energy = 0.0;
+        @if(NVF_CLOAK_VECTOR) var transmission = surface.pipboy_a.z;
+        @if(NVF_CLOAK_VECTOR) if globals.cloak_lamp.w > 0.0 {
+            let lamp = globals.cloak_lamp;
+            let delta = (lamp.xyz - in.world_position.xyz) / lamp.w;
+            // Finite emitter just forward of the posed button. The rim shields
+            // the socket, while nearby lips catch the light at different angles.
+            let local = (view.view_from_world * vec4(delta, 0.0)).xyz;
+            let radial = length(local.xy);
+            let to_light = delta + pbr_input.V * 0.39;
+            let d2 = max(dot(to_light, to_light), 0.001);
+            let cosine = max(dot(pbr_input.N, to_light) * inverseSqrt(d2), 0.0);
+            let rim = smoothstep(0.42, 0.63, radial);
+            let aperture = local.y * local.y / max(radial * radial, 0.001);
+            let reach = 1.0 - smoothstep(0.78, 1.65, sqrt(d2));
+            let housing = rim * aperture * reach * cosine / (0.16 + d2);
+            // Preserve direct glints on the neighbouring metal rims.
+            let distance_to_lamp = max(length(delta), 0.001);
+            let incidence = max(dot(pbr_input.N, delta / distance_to_lamp), 0.0);
+            let glint = incidence * (1.0 - smoothstep(0.8, 2.7, distance_to_lamp));
+            let shielding = smoothstep(0.32, 0.47, radial) * (1.0 - rim);
+            energy = glint + 0.82 * housing;
+            transmission = mix(1.0, surface.pipboy_a.z * (1.0 - 0.55 * shielding), smoothstep(0.2, 0.39, radial));
+        }
+        @if(!NVF_CLOAK_VECTOR) refracted.color = vec4(scene, 1.0);
+        // Signed displacement as a fraction of view height. Blue is local lamp
+        // energy, alpha is transmission. Zero alpha reserves untouched pixels.
+        @if(NVF_CLOAK_VECTOR) refracted.color = vec4((vec2(128.0) + vec2(tilt.x * view.main_pass_viewport.z / view.main_pass_viewport.w, -tilt.y) * surface.refraction * 1536.0) / 255.0, energy * 0.5, transmission);
+    }
     @if(REFRACT) return refracted;
     // |N·V|: the normal is already flipped towards the viewer on back faces of double-sided
     // shapes; abs() also covers single-sided ones seen edge-on.
@@ -1514,6 +1603,8 @@ fn nif_fragment(
     // the view-angle falloff out): the PREPASS_COVERAGE drop below must agree with the
     // samples the prepass wrote.
     @if(PREPASS_COVERAGE) let prepass_alpha = pbr_input.material.base_color.a;
+    // The texel's own alpha, for `edge_own_colour` (its shapes have no vertex alpha).
+    @if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A) let edge_texel_alpha = pbr_input.material.base_color.a / max(standard_material(in.instance_index).base_color.a, 0.001);
     // A blended particle system that tests alpha as well: its whole alpha counts twice
     // (NifSurface::emissive_rule.y below 0; particles.md §2, #10052).
     @if(!PREPASS_PIPELINE) if surface.emissive_rule.y < 0.0 {
@@ -1528,6 +1619,13 @@ fn nif_fragment(
     {
         discard;
     }
+    // For `edge_own_colour`: where the base colour was read, how far that moves in a pixel,
+    // and what the texel is multiplied by (material colour x vertex colour). Taken here, in
+    // front of the branches, for the derivatives.
+    @if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A) let edge_uv = (standard_material(in.instance_index).uv_transform * vec3(vin.uv, 1.0)).xy;
+    @if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A) let edge_width = fwidth(edge_uv);
+    @if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A) var edge_factor = standard_material(in.instance_index).base_color.rgb;
+    @if((SOFT_EDGES || PREPASS_COVERAGE) && VERTEX_UVS_A && VERTEX_COLORS) edge_factor *= vin.color.rgb;
     // Alpha-tested shape in a multisampled view (nif_material.rs `soft_edges`): the share
     // of the pixel's samples the shape covers, 1 at the cutoff and above, falling to 0
     // within a pixel outside it.
@@ -1535,6 +1633,10 @@ fn nif_fragment(
     @if(SOFT_EDGES) let edge = saturate((edge_alpha - pbr_input.material.alpha_cutoff) / max(fwidth(edge_alpha), 0.0001) + 1.0);
     @if(SOFT_EDGES) if edge <= 0.0 {
         discard;
+    }
+    // Black clear texels (`NifSurface::clear_black`, soft.w): see `edge_own_colour`.
+    @if(SOFT_EDGES && VERTEX_UVS_A) if surface.soft.w > 0.0 && edge_texel_alpha < 1.0 {
+        pbr_input.material.base_color = vec4(edge_own_colour(in.instance_index, vec4(pbr_input.material.base_color.rgb, edge_texel_alpha), edge_factor, edge_uv, edge_width), 1.0);
     }
     @if(SOFT_EDGES) pbr_input.material.base_color.a = 1.0;
     // PREPASS_COVERAGE (nif_material.rs `soft_edges`): the depth prepass has written the
@@ -1546,6 +1648,9 @@ fn nif_fragment(
     // tested is the one before the falloff, as in the prepass.
     @if(PREPASS_COVERAGE) if sample_mask(edge_share(prepass_alpha, pbr_input.material.alpha_cutoff), in.position.xy) == 0u {
         discard;
+    }
+    @if(PREPASS_COVERAGE && VERTEX_UVS_A) if surface.soft.w > 0.0 && edge_texel_alpha < 1.0 {
+        pbr_input.material.base_color = vec4(edge_own_colour(in.instance_index, vec4(pbr_input.material.base_color.rgb, edge_texel_alpha), edge_factor, edge_uv, edge_width), 1.0);
     }
     @if(PREPASS_COVERAGE) pbr_input.material.base_color.a = 1.0;
     @if(!SOFT_EDGES && !PREPASS_COVERAGE) pbr_input.material.base_color = alpha_discard(pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
@@ -1984,6 +2089,21 @@ fn nif_fragment(
     // original's 206 (nvf-play pipboy/device_screen.rs). Before the post-lighting step, which
     // tone maps here when the view has no HDR (the Glow setting off).
     @if(PIPBOY_SCREEN) out.color.r = min(out.color.r, 0.67);
+    // Stealth Boy semi-transparent Pip-Boy screen (pipboy_arm.rs `put_stealth_screen`):
+    // gently refracted world darkened behind the CRT glass with crisp menu UI on top
+    @if(NVF_CLOAK_MENU) out.color = vec4(out.color.rgb, 1.0);
+    @if(!NVF_CLOAK_MENU && !PREPASS_PIPELINE && PIPBOY_SCREEN && VIEW_TRANSMISSION_TEXTURE) if surface.refraction > 0.0 {
+        let s_tilt = (view.view_from_world * vec4(pbr_input.N, 0.0)).xy;
+        let s_uv = clamp(frag_coord_to_uv(in.position.xy) + vec2(s_tilt.x, -s_tilt.y) * surface.refraction, vec2(0.0), vec2(1.0));
+        let s_sharp = textureSampleLevel(view_transmission_texture, view_transmission_sampler, transmission_uv(s_uv), 0.0).rgb;
+        let s_behind = field_background(s_uv, s_sharp);
+        // Desaturate and warm-tint the refracted world behind the CRT glass (suppressing
+        // cool blue sky bleed) with subtle CRT scanline modulation.
+        let s_luma = dot(s_behind, vec3(0.2126, 0.7152, 0.0722));
+        let s_warm = mix(s_behind, vec3(s_luma) * vec3(1.00, 0.98, 0.66), 0.76);
+        let s_scan = 0.84 + 0.16 * sin(in.position.y * 1.5707963);
+        out.color = vec4(s_warm * (0.36 * s_scan) + out.color.rgb, out.color.a);
+    }
     @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA && (!NVF_SKIN_SSS || !NVF_SKIN_SPLIT)) out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // [design, #6854] The screen-space skin split (nvforever sss/hook.rs `SKIN_MARK_TEXT`, the
     // mark alpha -1 that only its lighting writes): the colour here is the skin's diffuse

@@ -27,6 +27,10 @@ pub struct OtherState {
     /// The loaded save kept `last_current_objective` (`GameSnapshot::current_objective`,
     /// #9930), so [`crate::game::Game::refresh_current_objective`] leaves it alone. Not saved.
     pub current_objective_saved: bool,
+    /// The console's coc or cow (or a test runner's coc) is moving the player: the next
+    /// cell entered does not lift a script's fast-travel ban ([`crate::Game::player_entered`],
+    /// #10423). Not saved.
+    pub console_cell_move: bool,
     /// The plugin and the script whose code made the extender call now running
     /// (`Exec::ext_call`); "" and `None` for the console, a query or a runtime script.
     pub plugin: String,

@@ -242,54 +242,53 @@ pub fn closed_line(c: Closed, casino: &str) -> String {
     }
 }
 
-/// Luck at which the casino games play straight: no tilt either way (casino-luck.md §3)
-/// [design: the middle of the 1-10 range, so an average character sees the plain odds].
-pub const LUCK_NEUTRAL: f64 = 5.0;
-/// How much each point of Luck away from [`LUCK_NEUTRAL`] tilts a casino game: the chance
-/// that an outcome on the wrong side for the player's Luck is drawn once more
-/// (casino-luck.md §3). The data says only that Luck has a small effect on how gambling
-/// games turn out [observed: `fnvtool esm decode --edid LuckLoadScreen09`, FalloutNV.esm
-/// LSCR 0x0002B39D, its DESC]; how much is not in the data. 0 until the observer check
-/// docs/handoff/observer-checks/6600-luck-at-the-casino-games.md answers (the owner's
-/// ruling, 2026-12-11): Luck is read and logged, nothing is tilted.
-pub const LUCK_TILT_PER_POINT: f64 = 0.0;
+/// Luck when it cannot be read: a level at which blackjack plays straight (casino-luck.md §3).
+pub const LUCK_DEFAULT: f64 = 5.0;
 
-/// A step made up for the tests (not the game's): the mechanism's tests tilt with it.
-#[cfg(test)]
-pub(crate) const TEST_STEP: f64 = 0.02;
-
-/// The tilt for a Luck: positive helps the player (a losing outcome may be drawn again),
-/// negative helps the house (a winning one may be). Luck is held to 1-10 (S.P.E.C.I.A.L.'s
-/// range the game calculates with [documented: GECK wiki GetThresholdedActorValue]).
-pub fn luck_tilt(luck: f64) -> f64 {
-    luck_tilt_by(luck, LUCK_TILT_PER_POINT)
-}
-
-/// [`luck_tilt`] with `per_point` for the step instead of [`LUCK_TILT_PER_POINT`].
-pub fn luck_tilt_by(luck: f64, per_point: f64) -> f64 {
+/// The Luck level the casino games play by, 1 to 10: Luck above 10 counts as 10 [observed:
+/// casino-luck.md §2], and the range is S.P.E.C.I.A.L.'s, as the game calculates with it
+/// [documented: GECK wiki GetThresholdedActorValue]; a part of a point does not count
+/// [design].
+pub fn luck_level(luck: f64) -> u8 {
     if !luck.is_finite() {
-        return 0.0;
+        return LUCK_DEFAULT as u8;
     }
-    (luck.clamp(1.0, 10.0) - LUCK_NEUTRAL) * per_point
+    luck.clamp(1.0, 10.0) as u8
 }
 
-/// The player's Luck tilt now (the current value, buffs and drugs included [hypothesis]).
+/// The player's Luck level now (the current value: a trait's bonus counts [observed: casino-luck.md §2], drugs and apparel
+/// likewise [hypothesis]).
 /// Reads the player from `g.world`: the engine calls it with the play world swapped in.
-pub fn player_luck_tilt(g: &mut Game) -> f64 {
-    let luck = crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(LUCK_NEUTRAL);
-    luck_tilt(luck)
+pub fn player_luck_level(g: &mut Game) -> u8 {
+    luck_level(crate::functions::actor::actor_value(g, FormId::PLAYER_REF, crate::actor_values::LUCK).unwrap_or(LUCK_DEFAULT))
 }
 
-/// Whether an outcome is drawn once more for Luck: a loss (`good` false) with a positive
-/// tilt, or a win (`good` true) with a negative one, each with the tilt's chance. Rolls
-/// the generator only then, so at neutral Luck a game draws exactly as it did before.
-pub fn luck_redraws(tilt: f64, good: bool, rng: &mut rand_chacha::ChaCha8Rng) -> bool {
-    use rand_core::RngCore;
-    let chance = if good { -tilt } else { tilt };
-    if chance <= 0.0 {
-        return false;
+/// How the status line of a round can open (casino-luck.md §2, #10500).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feel {
+    /// Before a win.
+    Lucky,
+    /// Before a loss.
+    Unlucky,
+}
+
+impl Feel {
+    /// The words, a key of the language files [observed: the status line of the original's
+    /// slots, blackjack and roulette menus in the running game, 2026-12-28].
+    pub fn words(self) -> &'static str {
+        match self {
+            Feel::Lucky => "You feel lucky.",
+            Feel::Unlucky => "You feel unlucky.",
+        }
     }
-    (rng.next_u32() as f64 / (u32::MAX as f64 + 1.0)) < chance
+}
+
+/// A round's line on the screen, opened with how the player feels, if anything is said.
+pub fn with_feel(feel: Option<Feel>, line: String) -> String {
+    match feel {
+        Some(f) => format!("{} {line}", fnv_util::words::tr(f.words())),
+        None => line,
+    }
 }
 
 #[cfg(test)]
@@ -297,34 +296,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn luck_tilts_the_games_slightly_and_not_at_five() {
-        use rand_core::SeedableRng;
-        // Until the observer check answers, no Luck tilts the games.
-        for luck in [1.0, 5.0, 10.0] {
-            assert_eq!(luck_tilt(luck), 0.0, "{luck}");
-        }
-        // The mechanism, with the tests' made-up step.
-        let tilt = |luck: f64| luck_tilt_by(luck, TEST_STEP);
-        assert_eq!(tilt(5.0), 0.0);
-        assert!((tilt(10.0) - 0.10).abs() < 1e-9);
-        assert!((tilt(1.0) + 0.08).abs() < 1e-9);
-        // Held to the 1-10 range; nonsense plays straight.
-        assert_eq!(tilt(25.0), tilt(10.0));
-        assert_eq!(tilt(-3.0), tilt(1.0));
-        assert_eq!(tilt(f64::NAN), 0.0);
-        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(9);
-        let before = rng.clone();
-        // No tilt, or a tilt on the outcome's own side: nothing drawn, the generator untouched.
-        assert!(!luck_redraws(0.0, false, &mut rng));
-        assert!(!luck_redraws(0.1, true, &mut rng));
-        assert!(!luck_redraws(-0.1, false, &mut rng));
-        assert_eq!(rng, before);
-        // A high Luck redraws about a tenth of the losses, a low one 8% of the wins.
-        let n = 100_000;
-        let high = (0..n).filter(|_| luck_redraws(tilt(10.0), false, &mut rng)).count() as f64 / n as f64;
-        let low = (0..n).filter(|_| luck_redraws(tilt(1.0), true, &mut rng)).count() as f64 / n as f64;
-        assert!((high - 0.10).abs() < 0.005, "{high}");
-        assert!((low - 0.08).abs() < 0.005, "{low}");
+    fn luck_is_held_to_ten_levels() {
+        assert_eq!([1.0, 5.0, 10.0].map(luck_level), [1, 5, 10]);
+        assert_eq!([-3.0, 0.0, 25.0].map(luck_level), [1, 1, 10]);
+        assert_eq!(luck_level(6.9), 6);
+        assert_eq!(luck_level(f64::NAN), 5);
     }
 
     #[test]

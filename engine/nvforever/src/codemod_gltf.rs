@@ -18,8 +18,8 @@ use crate::codemod_gltf_pbr::{
     CachedGltfPrimitive, CodemodAssetCache, CodemodPbrExt, CodemodPbrMaterial, CodemodPbrUniform,
     DecodedRawRgba, GltfSamplerKey, ImageRoleKey, MipKind,
 };
-use nvf_play::codemod_p2a::fnv_codemod::phase2a::Rgb;
-use nvf_play::codemod_p2a::{Phase2aBridge, MAX_MOD_ASSET_BYTES};
+use nvf_codemods::codemod_p2a::fnv_codemod::phase2a::Rgb;
+use nvf_codemods::codemod_p2a::{Phase2aBridge, MAX_MOD_ASSET_BYTES};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 pub(crate) mod budget;
@@ -4837,7 +4837,7 @@ mod tests {
     fn dev_reload_evicts_only_the_reloaded_packages_assets() {
         use bevy::ecs::system::RunSystemOnce;
         use crate::codemod_devtools::evict_reloaded_assets;
-        use nvf_play::codemod_p3g::Phase3gBridge;
+        use nvf_codemods::codemod_p3g::Phase3gBridge;
 
         let bridge = Phase3gBridge::default();
         let mut cache = CodemodAssetCache::default();

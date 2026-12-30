@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .expect import Outcome, check_forbid, check_one, check_order, clean, reason_on
 from .front import Front
-from . import esp, player
+from . import dataview, esp, player
 from .plan import Launch, fmt
 from .scenarios import GAME, Scenario
 from .stacks import dump as dump_stacks
@@ -132,7 +132,7 @@ def write_owner(lock: Path, text: str) -> None:
 
 def child_pids(pid: int, born: tuple[int, int] | None, exe: str) -> list[int]:
     """The processes `pid` started that are still running (a load's new run, which goes on
-    after the run that started it ends: engine/nvforever/src/handoff.rs). Windows keeps a
+    after the run that started it ends: engine/nvf-platform/src/handoff.rs). Windows keeps a
     process's parent id after the parent ends and reuses ids, so only a process running
     `exe` (its file name) created while `pid` ran (`born`: its times from
     [`process_times`], read while it was still open) counts. None elsewhere."""
@@ -214,7 +214,7 @@ def group_alive(pgid: int) -> bool:
 
 def wait_for_group(pgid: int, deadline: float) -> str:
     """POSIX: wait for the rest of a launch's process group (a load's new run is started
-    into it: engine/nvforever/src/handoff.rs sets no group of its own) until `deadline`;
+    into it: engine/nvf-platform/src/handoff.rs sets no group of its own) until `deadline`;
     past it, end the group. An error text when it had to be ended."""
     while group_alive(pgid) and time.monotonic() < deadline:
         time.sleep(0.2)
@@ -860,26 +860,7 @@ def missing_data_files(s: Scenario, data: str | Path | None) -> list[str]:
     (nothing is launched then)."""
     if not s.data_files or not data:
         return []
-    listed: dict[Path, dict[str, str]] = {}
-
-    def names(folder: Path) -> dict[str, str]:
-        if folder not in listed:
-            try:
-                listed[folder] = {n.lower(): n for n in os.listdir(folder)}
-            except OSError:
-                listed[folder] = {}
-        return listed[folder]
-
-    def held(f: str) -> bool:
-        folder = Path(data)
-        for part in [p for p in f.replace("\\", "/").split("/") if p]:
-            match = names(folder).get(part.lower())
-            if match is None:
-                return False
-            folder = folder / match
-        return True
-
-    return [f for f in s.data_files if not held(f)]
+    return [f for f in s.data_files if dataview.find(data, f) is None]
 
 
 def platform_name() -> str:

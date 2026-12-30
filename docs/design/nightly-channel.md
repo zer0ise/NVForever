@@ -77,7 +77,7 @@ moves to it (all found on `main`, 2026-12-10):
 | `crates/fnv-save` `SaveHeader` | add an optional `build` field next to `nvforever_version` (optional fields keep the format version) so a save says it came from a nightly (§6) |
 | `engine/nvf-coop/src/online.rs` `build` | **must** include the build id: a guest checks only the co-op protocol number, which a day's changes need not bump. A nightly joins only the very same nightly; two stable builds go by the protocol number as before |
 | `engine/nvforever/src/reports/` (`mod.rs`, `summary.rs`, `form.rs`) | dashboard per build and per channel (§8) |
-| `engine/nvforever/src/crash.rs` | crash reports name the build |
+| `engine/nvf-platform/src/crash.rs` | crash reports name the build |
 | `engine/nvf-play/src/pause.rs` version line | the player sees which build runs |
 | `engine/nvf-play/src/settings_menu.rs` / launcher `catalog.rs` | the catalogue is keyed by version + layout stamp; add the build id so two builds of "0.9.2" never share one |
 | `benchmark` `engine_version` | benchmark results tell builds apart |
@@ -222,8 +222,9 @@ who finds it can still download a nightly zip by hand and unpack it into its own
   INI and restarts into the other install's launcher (`update::restart` already does this
   for updates). Both launchers read the same `Channel` key, so either one opens the right
   build next time.
-- **Look.** On Nightly the launcher shows a clear "NIGHTLY" badge and the build's date; the
-  game's pause-menu version line says the same (§3).
+- **Look.** On Nightly the launcher highlights the "Nightly <date>" version line in the
+  theme's accent colour with a hover tooltip explaining what a nightly is (instead of a
+  separate "NIGHTLY" badge); the game's pause-menu version line says the same (§3).
 - **Updates on Nightly.** The nightly launcher reads
   `api.github.com/repos/LootJunkieAzza/NVForever-Nightly/releases/latest` (one request, with
   the news fetch, the same 60-an-hour budget) and offers "Update to Nightly 11 Dec" when its

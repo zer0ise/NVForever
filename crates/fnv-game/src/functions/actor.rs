@@ -27,7 +27,7 @@
 
 use super::{base_of, none, yes, Args, Ctx};
 use crate::game::Game;
-use fnv_script::vm::Value;
+use fnv_script::vm::{ArgValue, Value, XVal};
 use fnv_sim::forms::SPECIAL;
 use fnv_sim::FormId;
 
@@ -979,6 +979,62 @@ pub fn add_to_faction(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String
     none()
 }
 
+pub(crate) fn handles_source(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ModFactionRank")
+}
+
+/// Vanilla source calls without a function catalogue opcode reach Exec::ext_call.
+pub(crate) fn call_source(
+    g: &mut Game,
+    ctx: &Ctx,
+    receiver: Option<Value>,
+    name: &str,
+    values: &[XVal],
+) -> Option<Result<XVal, String>> {
+    if !handles_source(name) {
+        return None;
+    }
+    Some((|| {
+        let r = match receiver {
+            Some(value) => value.as_form().map(FormId).ok_or("invalid calling reference")?,
+            None => ctx.self_ref.ok_or("ModFactionRank requires a calling reference")?,
+        };
+        let [XVal::Ref(faction), XVal::Num(delta)] = values else {
+            return Err("ModFactionRank expects a faction and a numeric delta".into());
+        };
+        if g.data.sig(g.unclone(FormId(*faction))) != Some(*b"FACT") || !delta.is_finite() {
+            return Err("ModFactionRank expects a faction and a finite delta".into());
+        }
+        let call_ctx = Ctx { on: Some(r), ..ctx.clone() };
+        let args = [ArgValue::Value(Value::Ref(*faction)), ArgValue::Value(Value::Num(*delta))];
+        mod_faction_rank(g, &call_ctx, &Args(&args))?;
+        Ok(XVal::Num(0.0))
+    })())
+}
+
+/// Apply the signed delta to the effective rank, including -1 for a nonmember.
+/// See docs/spec-notes/factions.md for the FNV observation and storage bounds.
+fn mod_faction_rank(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let r = ctx.subject()?;
+    let f = a.form(0)?;
+    let delta = a.int(1)?;
+    let base = base_of(g, r).ok_or("unknown calling reference")?;
+    if !is_actor_base(g, base) {
+        return none();
+    }
+    let old = faction_rank(g, r, f);
+    let updated = old.saturating_add(delta);
+    if old < 0 && updated < 0 {
+        return none();
+    }
+    let rank = updated.clamp(0, i32::from(i8::MAX));
+    if rank != old {
+        g.extra.entry(r).or_default().factions.insert(f, rank as i8);
+        forget_factions(g, r);
+    }
+    none()
+}
+
 /// `SetFactionRank`: sets the calling actor's rank in the faction on both the reference
 /// (when called on a reference) and its base factions source (`FormChanges::base_faction_ranks`),
 /// so later actors spawned from that base inherit the rank across saves [documented:
@@ -1137,6 +1193,23 @@ pub fn get_is_class(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
 /// GetPCInFaction (#9047); the class as GetIsClass reads it, SetClass's included.
 pub fn get_pc_is_class(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     yes(g.traits_class(FormId::PLAYER_REF) == Some(a.form(0)?))
+}
+
+/// Like SetClass, write the calling base, leaving its templates alone (§7).
+pub(crate) fn duplicate_npc_stats(g: &mut Game, receiver: FormId, source: FormId) {
+    let npc = |r| g.source_following(r, |_| false).is_some_and(|(_, d)| &d.sig == b"NPC_");
+    if !npc(receiver) || !npc(source) {
+        return;
+    }
+    let Some(base) = base_of(g, receiver) else { return };
+    let Some(class) = g.traits_class(source).filter(|&c| g.data.sig(c) == Some(*b"CLAS")) else { return };
+    let Some((id, def)) = g.stats_source(receiver) else { return };
+    // A copied NPC snapshot would mask player SPECIAL, tags and spent points (actor-flags.md section 7).
+    if base != FormId::PLAYER_BASE && g.acbs_flag(id, def, crate::actor_values::acbs::AUTOCALC, |d| d.autocalc) {
+        let Some(stats) = g.npc_stats_for_duplication(source) else { return };
+        g.forms.duplicated_npc_stats.insert(base, stats);
+    }
+    g.forms.classes.insert(base, class);
 }
 
 macro_rules! flag {

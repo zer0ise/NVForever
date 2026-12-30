@@ -226,7 +226,7 @@ groups FalloutNV.esm's scripts play on which objects.
 - Not built: activation of a non-receiver activator playing a group other than Open or
   Close (which group the "simple objects that play animations when activated" play is
   not documented; Open/Close: §3);
-  `LoopGroup` (§5); the slot machines' "Off"; `NiAlphaController`, `NiVisController`,
+  the slot machines' "Off"; `NiAlphaController`, `NiVisController`,
   `SPEC` colour, texture scale and rotate, morph and particle controllers in sequences;
   controllers outside sequences; the Open/Close sound keys (none on the receivers).
 - Capture questions for the owner: the saloon jukebox switched off in game — answered:
@@ -273,9 +273,24 @@ script), and whether that base's model has a sequence named like the group.
   p118a_montgomery_leaves_9793, p118b_montgomery_early_cave_9793; packages.md §3.1, Use Item
   At]. Ours ran it on arrival until 0.10.2, and he was gone for good (#9793); a load brings
   him back (`fnv_game::save_repairs`).
-- `LoopGroup <group> [flags]` loops a group a number of times on an actor, with the same
-  flags [documented: GECK wiki LoopGroup]; no opcode is known for it and no shipped
-  script calls it [observed: script-functions-catalogue.md has no opcode for it].
+- [documented: GECK wiki LoopGroup, https://geckwiki.com/index.php/LoopGroup]
+  The actor returns to idle after a specified number of loops. The syntax lists
+  only Idle and flags, as does functions.json. Neither gives a count position.
+  command_opcodes.json assigns 4116 (0x1014). No shipped call in the survey.
+- [hypothesis] LoopGroup group count [flags] uses PlayGroup's bare animation
+  group code, then a tagged integer count and optional tagged flag. Two inputs
+  mean group and count. Check against a GECK-compiled plugin before claiming
+  bytecode parity.
+- [design] Positive counts include the first pass. Missing or nonpositive counts,
+  unknown codes and non-actors queue nothing. Flag 0 waits for the current cycle,
+  1 starts at once, 2 skips the intro. Repeat the marked interval (whole clip
+  without markers), then finish the tail once and release the actor slot (§7).
+  Walking interrupts even the last pass of a finite group. Skipping the intro
+  changes the initial clip position only. The fade still starts at age zero.
+  Like other actor slots, progress is transient. The saved last group is for
+  object redraw only. Idle retains PlayGroup's return-to-normal behavior.
+  The co-op animation message has no count, so finite playback stays local.
+  No original-game probe of count limits or missing markers.
 - The group is compiled as a bare code [observed: crates/fnv-script/data/encodings.json
   `anim_group`]; the names shipped source uses for the codes it uses: 0 Idle, 2
   SpecialIdle, 3 Forward, 4 Backward, 5 Left, 6 Right, 7 FastForward, 8 FastBackward,
@@ -446,7 +461,7 @@ Not checked: flag 2, a loop asked for again while it plays, and actors (§7). On
 
 ### 5.4 Not built, and questions for captures
 
-- Not built: `LoopGroup` (no opcode); particle, refraction and morph controllers in the
+- Not built: particle, refraction and morph controllers in the
   groups (§6); IsAnimPlaying's "sequence type" grouping, if it is broader than the
   group. PlayGroup on actors is §7; alpha and visibility tracks §6; the bear trap's sound
   §8.

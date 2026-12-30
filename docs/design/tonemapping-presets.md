@@ -371,7 +371,7 @@ longer on disk falls back to Default.
 
 An in-game preset editor (live sliders over the game, duplicate/save/cancel) together with
 single-file preset import and export is a later, separate piece, not part of these stages.
-The editor now exists (`engine/nvforever/src/preset_editor/`, #5831), drawn with the tool
+The editor now exists (`engine/nvf-platform/src/preset_editor/`, #5831), drawn with the tool
 kit (docs/design/live-tools.md), including an outdoor **Preview Hour** override (#7524)
 that temporarily scrubs the sky and time-of-day lighting without mutating the game
 simulation clock or rolling weather and restores the saved clock on reset, interior entry,

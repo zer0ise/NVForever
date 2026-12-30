@@ -24,8 +24,12 @@ mod sonic_emitter_scene;
 mod chosen_topic_chain;
 #[path = "dialogue/pilot_voice.rs"]
 mod pilot_voice;
+#[path = "dialogue/response_pause.rs"]
+mod response_pause;
 #[path = "dialogue/unsaid_say_to.rs"]
 mod unsaid_say_to;
+#[path = "dialogue/topic_without_lines.rs"]
+mod topic_without_lines;
 
 const G_OUT: u32 = 0x800;
 const G_GATE: u32 = 0x801;
@@ -1084,13 +1088,15 @@ fn a_line_runs_its_begin_script_says_its_responses_in_order_and_runs_its_end_scr
     // ("Second.", number 1, emotion 5): stored order, not number order (#6461).
     assert_eq!(g.dialogue_emotion(actor()), 3);
     let f0 = g.frame;
-    let first = fnv_game::game::fitted_seconds(5);
+    // The second begins after the first and the pause after it (#9017).
+    let first = fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS;
     g.frames((first * 60.0) as u64 + 2);
     assert_eq!(g.dialogue_emotion(actor()), 5);
     assert_eq!(out(&g), 1.0);
     listen(&mut g);
-    // The line lasted as long as its two responses (1.1 s + 1/16 s per character each).
-    let want = (fnv_game::game::fitted_seconds(5) + fnv_game::game::fitted_seconds(7)) * 60.0;
+    // The line lasted as long as its two responses (1.1 s + 1/16 s per character each)
+    // and the pause between them (#9017).
+    let want = (fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS + fnv_game::game::fitted_seconds(7)) * 60.0;
     assert_eq!(g.line_seconds(actor(), FormId(A_FIRST)) * 60.0, want);
     assert!(((g.frame - f0) as f64 - want).abs() <= 2.0, "{} frames for {want}", g.frame - f0);
     assert_eq!(out(&g), 2.0);
@@ -1990,6 +1996,33 @@ fn added_topics_follow_ups_and_the_topic_list() {
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::TopicAdded { topic, by: Some(by) } if topic == FormId(T_ADDED) && by == FormId(B_ASK))));
 }
 
+/// Issue #10550: a topic an answer added is offered again in the next conversation, with the
+/// game saved and loaded in between, and the known topics keep their order (newest first).
+#[test]
+fn a_topic_an_answer_added_is_offered_again_after_a_save_and_a_load() {
+    let f = fixture();
+    let mut g = game(&f);
+    g.start_dialogue(actor(), None).unwrap();
+    listen(&mut g);
+    pick(&mut g, T_ASK);
+    listen(&mut g);
+    assert!(g.player.topics.contains(&FormId(T_ADDED)));
+    pick(&mut g, GOODBYE);
+    listen(&mut g);
+    assert!(g.dialogue.is_none(), "the conversation is over");
+    let text = serde_json::to_string(&g.snapshot()).unwrap();
+    let back: GameSnapshot = serde_json::from_str(&text).unwrap();
+    let world = World::restore(&f.forms, &f.refs, &back.sim).unwrap();
+    let mut h = fnv_extender::restore(&f.data, world, g.cfg, &back).unwrap();
+    assert_eq!(h.player.topics, g.player.topics);
+    for game in [&mut g, &mut h] {
+        game.start_dialogue(actor(), None).unwrap();
+        listen(game);
+    }
+    assert!(offered(&h).contains(&T_ADDED), "{:X?}", offered(&h));
+    assert_eq!(offered(&h), offered(&g), "the same choices as without the save");
+}
+
 /// A follow-up whose first responses repeat, word for word, one the line before it said
 /// passes them over (Ranger Ghost's question to the player, INFO 0015E605 → 0015E608): only the
 /// rest is said; with nothing left it is said silently, its end script still runs and the
@@ -2725,8 +2758,8 @@ fn a_goodbye_whose_begin_script_makes_its_speaker_say_a_line_stays_in_the_conver
     assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::LineEnded { info, cut: true, .. } if info == FormId(B_ASK))));
 }
 
-/// A farewell of two responses lasts as long as both together, as the line would have
-/// in the conversation.
+/// A farewell of two responses lasts as long as both together and the pause between
+/// them (#9017), as the line would have in the conversation.
 #[test]
 fn a_two_response_farewell_lasts_as_long_as_both_responses() {
     let mut f = fixture();
@@ -2738,7 +2771,7 @@ fn a_two_response_farewell_lasts_as_long_as_both_responses() {
     listen(&mut g);
     pick(&mut g, T_BYE);
     let s = g.speech.iter().find(|s| s.farewell).unwrap();
-    let whole = fnv_game::game::fitted_seconds(5) + fnv_game::game::fitted_seconds(7);
+    let whole = fnv_game::game::fitted_seconds(5) + fnv_game::voice::RESPONSE_PAUSE_SECONDS + fnv_game::game::fitted_seconds(7);
     assert!((s.remaining - whole).abs() < 1e-9, "{} for {whole}", s.remaining);
     assert_eq!(s.response, 0);
     let f0 = g.frame;
@@ -4574,6 +4607,141 @@ fn finish_speech(g: &mut Game) {
     panic!("speech never ended");
 }
 
+mod say_to_done_event {
+    use super::*;
+    use fnv_script::vm::XVal;
+
+    fn query(g: &mut Game, body: &str) -> XVal {
+        g.run_query(&format!("ref cb\nBegin Function {{}}\n{body}\nEnd"), Default::default()).unwrap()
+    }
+
+    fn watch(g: &mut Game) {
+        assert_eq!(query(g, r#"SetFunctionValue (ar_Size (GetEventHandlers "SayToDone"))"#), XVal::Num(0.0));
+        query(g, r#"SetEventHandler "SayToDone" (Begin Function {ref rWho, ref rTopic}
+            let TestGate := TestGate + 1
+            SetModLocalData "done.actor" rWho
+            SetModLocalData "done.topic" rTopic
+            SetModLocalData "done.self" (GetSelfAlt == 0)
+        End)"#);
+    }
+
+    fn check(g: &mut Game, calls: f32, speaker: u32, topic: u32) {
+        assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), calls);
+        assert_eq!(query(g, r#"SetFunctionValue (GetModLocalData "done.self")"#), XVal::Num(1.0));
+        assert_eq!(query(g, r#"SetFunctionValue (GetModLocalData "done.actor")"#), XVal::Ref(speaker));
+        assert_eq!(query(g, r#"SetFunctionValue (GetModLocalData "done.topic")"#), XVal::Ref(topic));
+        assert!(!g.events.iter().any(|e| matches!(e.kind, EventKind::ScriptError { .. })));
+    }
+
+    #[test]
+    fn ccc_say_to_starts_the_selected_line_and_reports_completion() {
+        let f = fixture();
+        let mut g = game(&f);
+        watch(&mut g);
+        query(&mut g, "TalkerREF.CCCSayTo Player TopicAsk");
+        assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::LineStarted { info, .. } if info == FormId(B_ASK))));
+        finish_speech(&mut g);
+        check(&mut g, 1.0, NPC1_REF, T_ASK);
+    }
+
+    #[test]
+    fn spoken_say_to_and_say_report_the_requested_topic_once() {
+        let f = fixture();
+        let mut g = game(&f);
+        watch(&mut g);
+        let cb = query(&mut g, r#"let cb := (Begin Function {ref rWho, ref rTopic}
+            let TestCount := TestCount + 1
+        End)
+        SetEventHandler "SayToDone" cb "first"::TalkerREF
+        SetEventHandler "SayToDone" (Begin Function {ref rWho, ref rTopic}
+            let TestCount := TestCount + 10
+        End) "second"::TopicAsk
+        SetFunctionValue cb"#);
+        for filter in [r#""first"::ChatterREF"#, r#""second"::LineB01"#, r#""second"::TopicHidden"#] {
+            let body = format!(r#"SetFunctionValue (SetEventHandler "SayToDone" (Begin Function {{ref rWho, ref rTopic}}
+                let TestOut := TestOut + 1
+            End) {filter})"#);
+            assert_eq!(query(&mut g, &body), XVal::Num(1.0));
+        }
+        assert_eq!(query(&mut g, r#"SetFunctionValue (SetEventHandler "SayToDone" (Begin Function {ref rWho}
+            let TestOut := TestOut + 1
+        End))"#), XVal::Num(1.0));
+
+        let topic = FormId(T_ASK);
+        assert_eq!(g.say_by_script(actor(), Some(FormId::PLAYER_REF), topic, true), Some(FormId(B_ASK)));
+        assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 0.0);
+        finish_speech(&mut g);
+        check(&mut g, 1.0, NPC1_REF, T_ASK);
+        assert_eq!(g.world.global(FormId(G_COUNT)).unwrap(), 11.0);
+        assert_eq!(out(&g), 0.0);
+
+        let remove = "ref cb\nBegin Function {cb}\nSetFunctionValue (RemoveEventHandler \"SayToDone\" cb)\nEnd";
+        assert_eq!(g.run_query_cached(remove, Default::default(), vec![cb]).unwrap(), XVal::Num(1.0));
+        assert_eq!(g.say_by_script(actor(), None, topic, false), Some(FormId(B_ASK)));
+        check(&mut g, 1.0, NPC1_REF, T_ASK);
+        finish_speech(&mut g);
+        g.tick();
+        check(&mut g, 2.0, NPC1_REF, T_ASK);
+        assert_eq!(g.world.global(FormId(G_COUNT)).unwrap(), 21.0);
+        assert_eq!(out(&g), 0.0);
+    }
+
+    #[test]
+    fn unsaid_say_to_reports_the_gated_topic_next_frame() {
+        let f = fixture();
+        let mut g = game(&f);
+        watch(&mut g);
+        query(&mut g, r#"SetEventHandler "SayToDone" (Begin Function {ref rWho, ref rTopic}
+            let TestCount := TestCount + 1
+        End) "second"::TopicHidden"#);
+        assert_eq!(g.say_by_script(actor(), Some(FormId::PLAYER_REF), FormId(T_HIDDEN), true), None);
+        assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 0.0);
+        g.tick();
+        check(&mut g, 1.0, NPC1_REF, T_HIDDEN);
+        g.tick();
+        check(&mut g, 1.0, NPC1_REF, T_HIDDEN);
+        assert_eq!(g.world.global(FormId(G_COUNT)).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_menu_choice_does_not_complete_a_scripted_line() {
+        let f = fixture();
+        let mut g = game(&f);
+        watch(&mut g);
+        g.start_dialogue(actor(), None).unwrap();
+        listen(&mut g);
+        assert_eq!(pick(&mut g, T_ASK), FormId(B_ASK));
+        listen(&mut g);
+        assert_eq!(g.world.global(FormId(G_GATE)).unwrap(), 0.0);
+        // The same topic still produces the event when requested by script.
+        g.end_dialogue();
+        assert_eq!(g.say_by_script(actor(), None, FormId(T_ASK), false), Some(FormId(B_ASK)));
+        finish_speech(&mut g);
+        check(&mut g, 1.0, NPC1_REF, T_ASK);
+    }
+
+    #[test]
+    fn renamed_and_remapped_speakers_and_topics_follow_the_loaded_forms() {
+        for (speaker, base, actor_name, dial, name) in [
+            (NPC1_REF, NPC1, "TalkerREF", 0x4100, "TestSignal"),
+            (NPC2_REF, NPC2, "ChatterREF", 0x5200, "TestZeichen"),
+        ] {
+            let line = L { id: dial + 1, quest: QA, speaker: Some(base), responses: vec![(1, "Ready", 0)], ..L::default() };
+            let extra = topic(dial, name, name, topic_type::TOPIC, 0, 50.0, vec![line]);
+            let f = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &extra)].concat());
+            let mut g = game(&f);
+            watch(&mut g);
+            query(&mut g, &format!(r#"SetEventHandler "SayToDone" (Begin Function {{ref rWho, ref rTopic}}
+                let TestCount := TestCount + 1
+            End) "first"::{actor_name} "second"::{name}"#));
+            assert_eq!(g.say_by_script(FormId(speaker), None, FormId(dial), false), Some(FormId(dial + 1)));
+            finish_speech(&mut g);
+            check(&mut g, 1.0, speaker, dial);
+            assert_eq!(g.world.global(FormId(G_COUNT)).unwrap(), 1.0);
+        }
+    }
+}
+
 fn closing_say_to_fixture(target: FormId, topic_id: u32, begin: bool, immediate: bool) -> Fixture {
     // Count the result, then say the requested line and reevaluate the listener's package.
     let count = set(var(b'G', 1), ex(&[var(b'G', 1), a("1"), a("+")]));
@@ -5544,4 +5712,80 @@ fn a_line_that_links_from_its_own_topic_does_not_answer_itself() {
     let lines: Vec<u32> = g.events.iter().filter_map(|e| if let EventKind::LineStarted { info, .. } = e.kind { Some(info.0) } else { None }).collect();
     assert_eq!(lines, vec![0xF83, 0xF84], "the chain runs to its last line, said once");
     assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "no_links", lines: 2, .. })));
+}
+
+/// At the end of a conversation between two actors both choose their package at once, not
+/// at their next turn [observed: job p150a_random_package_beside_10408] (#10481).
+#[test]
+fn the_sides_of_an_actor_conversation_choose_again_as_it_ends() {
+    let f = leaving_speaker_fixture();
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let mut g = game(&f);
+    // No turn of the periodic choice comes in between.
+    g.cfg.package_interval = Some(10_000.0);
+    g.evaluate_package(a);
+    g.frames(60);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    g.start_actor_conversation(a, b, Some(FormId(T_ARGUE))).unwrap();
+    g.extra.entry(a).or_default().script_package = Some(FormId(P_LEAVE));
+    for _ in 0..20_000 {
+        g.tick();
+        if !g.in_actor_conversation(a) {
+            break;
+        }
+        assert_eq!(current_package(&g), Some(FormId(P_STAY)), "while they talk");
+    }
+    assert!(!g.in_actor_conversation(a));
+    g.frames(2);
+    assert_eq!(current_package(&g), Some(FormId(P_LEAVE)));
+}
+
+/// The talk of [`leaving_speaker_fixture`]'s NPC1 with NPC2, carried by its package P_STAY
+/// (its end script counts); the end script of `line` asks NPC1 for a new package. Returns
+/// how often P_STAY's end script had run by the time the package changed, and in all.
+fn package_ends_asked_by(line: u32) -> (f32, f32) {
+    let mut f = leaving_speaker_fixture();
+    let evp = f.data.infos[&FormId(0xFB2)].begin;
+    let count = f.data.infos[&FormId(B_BYE)].end;
+    assert!(evp.is_some() && count.is_some());
+    f.data.infos.get_mut(&FormId(line)).unwrap().end = evp;
+    f.data.packages.insert(FormId(P_STAY), [None, count, None]);
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let mut g = game(&f);
+    // No periodic choice comes in between.
+    g.cfg.package_interval = Some(10_000.0);
+    g.evaluate_package(a);
+    assert_eq!(current_package(&g), Some(FormId(P_STAY)));
+    g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))).unwrap();
+    g.begin_package_talk(a, FormId(P_STAY), b, None);
+    g.extra.entry(a).or_default().script_package = Some(FormId(P_LEAVE));
+    let ends = |g: &Game| g.world.global(FormId(G_COUNT)).unwrap();
+    let mut at_change = None;
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+        if at_change.is_none() && current_package(&g) == Some(FormId(P_LEAVE)) {
+            at_change = Some(ends(&g));
+        }
+    }
+    g.frames(3);
+    assert!(g.events.iter().any(|e| matches!(e.kind, EventKind::ActorConversationEnded { reason: "goodbye", lines: 3, .. })), "the talk goes to its end");
+    (at_change.expect("the script's choice is obeyed"), ends(&g))
+}
+
+/// The end script of a package's talk's last line asks for a new choice: the talk is over,
+/// so the package is done first, its end script run once. Before, the choice dropped the
+/// package and its end script never ran.
+#[test]
+fn a_choice_asked_for_by_the_talks_last_line_comes_after_the_packages_end() {
+    assert_eq!(package_ends_asked_by(K_LAST), (1.0, 1.0));
+}
+
+/// Asked for by an earlier line, the talk still going on, the choice drops the package at
+/// once, without its end (GECK wiki: EvaluatePackage drops even a Must Complete package).
+#[test]
+fn a_choice_asked_for_in_the_middle_of_the_talk_drops_the_package() {
+    assert_eq!(package_ends_asked_by(K_REPLY), (0.0, 0.0));
 }

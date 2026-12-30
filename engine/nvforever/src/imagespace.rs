@@ -98,7 +98,7 @@ pub struct ImageSpaceGrade {
     pub motion: Vec4,
     /// Clip space of this frame to clip space of the last one (`update_motion`).
     pub reproject: Mat4,
-    /// Photo mode's look (`nvf_play::photo_mode::PhotoLook`): warmth (-1 cool to 1 warm),
+    /// Photo mode's look (`nvf_play_photo::photo_mode::PhotoLook`): warmth (-1 cool to 1 warm),
     /// vignette (0 to 1), film grain (0 to 1), letterbox aspect (width over height, 0 none).
     pub photo: Vec4,
     /// Photo mode's lens blur (`crate::bokeh`): the aperture (0 off, to 1), the focus
@@ -670,7 +670,7 @@ const WAIT_MENU_BLUR: f32 = 3.0;
 /// The blur behind a menu drawn from its tiles, in the same units, on and off at once as the
 /// wait menu's [design: the original's shots show the world blurred behind the tutorial and
 /// container menus (docs/spec-notes/tutorial-menu.md §5), not how strongly or how fast].
-const TILE_MENU_BLUR: f32 = 3.0;
+pub(crate) const TILE_MENU_BLUR: f32 = 3.0;
 /// The blur behind the pause menu: a third of a tile menu's [design: owner 2026-11-15, "the
 /// bluring of the box behind the whole menu is way too strong" at 3].
 const PAUSE_MENU_BLUR: f32 = 1.0;
@@ -838,7 +838,7 @@ pub(crate) fn update_grade(
         Option<Res<nvf_play::weapon_wheel::WeaponWheel>>,
         Option<Res<nvf_play::dialogue_zoom::DialogueZoom>>,
         Option<Res<nvf_play::creator::CreatorMenu>>,
-        Option<Res<nvf_play::photo_mode::PhotoMode>>,
+        Option<Res<nvf_play_photo::photo_mode::PhotoMode>>,
         Option<Res<crate::tone_presets::TonePresets>>,
         Option<Res<crate::codemod_vfx::CodemodVfxState>>,
     ),
@@ -947,7 +947,7 @@ pub(crate) fn update_grade(
         modifier_sounds(&mut mods, w, game, &forms, sounds);
     }
     let r = &effect.radial;
-    // Photo mode's sliders on top of the grade (`nvf_play::photo_mode`), and no motion blur
+    // Photo mode's sliders on top of the grade (`nvf_play_photo::photo_mode`), and no motion blur
     // while its camera moves for the shot [design].
     let (photo_b, photo_s, photo_c) = photo.as_deref().and_then(|p| p.look()).unwrap_or((1.0, 1.0, 1.0));
     let motion = if photo.as_deref().is_some_and(|p| p.on) { 0.0 } else { motion };

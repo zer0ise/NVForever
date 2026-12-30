@@ -160,7 +160,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<Image>>().init_resource::<Assets<CloudVolumeMaterial>>()
             .init_resource::<ReflectedClouds>().init_resource::<MediumOutput>()
-            .init_resource::<CloudVolumeShown>().insert_resource(ReflectionGate { plane: Some((7, 100.0)), last_in_view: None })
+            .init_resource::<CloudVolumeShown>().insert_resource(ReflectionGate { plane: Some((7, 100.0)), last_in_view: None, ..default() })
             .insert_resource(MediumRequest { trace: Some(SourceFrame {
                 clouds: default(), composer: None, composer_entity: None, distance_scale: 1.0, noise: None, weather: None,
             }), ..default() })

@@ -51,6 +51,6 @@ fn nothing_under_nvf_base_is_the_game_above_it_or_wasmtime() {
     assert!(under.contains("fnv-game") && under.contains("bevy"), "the dependencies were not read: {under:?}");
     let above: Vec<&String> = under.iter().filter(|n| matches!(n.as_str(), "nvf-play" | "nvforever" | "fnv-codemod") || n.starts_with("wasmtime")).collect();
     assert!(above.is_empty(), "nvf-base depends on {above:?}");
-    // The reader does see such a dependency where there is one.
-    assert!(reachable(&packages, "nvf-play").contains("fnv-codemod"));
+    // The reader does see such a dependency where there is one (`nvf-codemods` sits above `nvf-play`).
+    assert!(reachable(&packages, "nvf-codemods").contains("fnv-codemod"));
 }

@@ -293,7 +293,7 @@ impl Gen<'_> {
                     if !matches!(left, XExpr::Var { .. } | XExpr::Binary { op: XOp::Subscript, .. } | XExpr::Member { .. }) {
                         self.diag("assignment_to_a_value", false, t.text.clone());
                     }
-                    XExpr::Assign { op, target: Box::new(left), value: Box::new(right) }
+                    XExpr::Assign { op, target: Box::new(left), value: Box::new(right), classic: self.set_line }
                 }
             };
         }

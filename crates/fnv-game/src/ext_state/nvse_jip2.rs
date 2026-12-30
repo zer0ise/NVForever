@@ -47,7 +47,7 @@ pub struct PlayerTold {
     /// or jam holding them down (the engine's `Combat::player_sights_up`); false while a
     /// melee weapon blocks. For SUP's HUD bars' aiming condition (`crate::ui_hudbar`).
     pub sights_up: bool,
-    /// A kill camera (`nvf_play::kill_cam::KillCam::kill_playing`) currently has the view.
+    /// A kill camera (`nvf_play_photo::kill_cam::KillCam::kill_playing`) currently has the view.
     pub kill_cam: bool,
     pub pad: Pad,
 }

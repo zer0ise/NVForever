@@ -70,7 +70,8 @@
 //! - any other edit (emissive, gloss) is written to the core's material, a frame late, which the
 //!   blended draw over it covers.
 //!
-//! Left out whole: skinned and morphing meshes, a mesh under a `MaterialOverride`, everything under an actor's rig or a body fading at a door. Under the
+//! Left out whole: skinned and morphing meshes, a mesh under a `MaterialOverride`, everything under an actor's rig or a body fading at a door
+//! (an actor's blended shapes get a core of their own when they are put on: actors.rs `worn_cores`). Under the
 //! mesh terrain blend a shape is drawn by a clone with the landscape's colours near the ground and
 //! the same alpha: its core is the plain material's, under the clone's draw, and it has none while
 //! the clone is another source's ([`drawn_source`]).
@@ -125,6 +126,11 @@ impl Aid {
         let id = v.strip_prefix("ref:").map(|id| id.trim().trim_start_matches("0x")).and_then(|id| u32::from_str_radix(id, 16).ok());
         id.map_or(Aid::None, Aid::Reference)
     }
+}
+
+/// Whether the aid asks for no cores, an actor's own (actors.rs `worn_cores`) included.
+pub fn aid_off() -> bool {
+    Aid::parse(crate::dev_aids::var(AID).as_deref()) == Aid::Off
 }
 
 /// On a core's entity: the shape it is the core of, and whether it was made with a visibility

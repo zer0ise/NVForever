@@ -674,6 +674,15 @@ impl Playing {
     }
 }
 
+/// What of a hit reaction's sideways movement [`BoundClip::drift`] adds to its
+/// accumulation root's.
+#[derive(Debug, Clone, Default)]
+pub struct Drift {
+    /// The track of the root's child that carries the body (`Bip01 NonAccum`), if the clip
+    /// moves it along the ground: many creatures' reactions do, with the root still.
+    pub body: Option<Arc<TransformTrack>>,
+}
+
 /// A clip's tracks bound to a skeleton's node indices, shared by every actor of that
 /// skeleton, with the accumulation-root rule of docs/spec-notes/actors.md §8.2.
 #[derive(Debug)]
@@ -704,6 +713,10 @@ pub struct BoundClip {
     /// [hypothesis, #2352] A darting move's drawn root stays at this starting x/y;
     /// [design] unlike `carried`, this gives no travel to the actor. See actors.md §8.2.
     pub hold_xy: Option<Vec2>,
+    /// A hit reaction (#10463): sampling keeps the body over the place it starts at, and
+    /// whoever plays the clip moves the actor by [`BoundClip::drift`] instead, so a wall
+    /// stops the stagger. Set by [`BoundClip::drifting`]; see actors.md §8.13.
+    pub drifts: Option<Drift>,
     /// The tracks whose node the skeleton lacks: (node name, track, priority). A player
     /// with nodes of its own beyond the skeleton's drives those it has by name
     /// ([`BlendPlayer::add_part_node`]: a creature part's `Buzzsawblad`, which Mister
@@ -758,7 +771,7 @@ impl BoundClip {
             .filter(|(_, (n, _))| node(n).is_none())
             .map(|(k, (n, t))| (n.clone(), t.clone(), clip.priorities.get(k).copied().unwrap_or(0)))
             .collect();
-        BoundClip { clip, tracks, root, root_track, carried: None, hold_xy: None, unbound: Arc::new(unbound) }
+        BoundClip { clip, tracks, root, root_track, carried: None, hold_xy: None, drifts: None, unbound: Arc::new(unbound) }
     }
 
     /// [hypothesis, #2352] Remove a back-and-forth move's full horizontal excursion
@@ -806,6 +819,48 @@ impl BoundClip {
             return Vec2::ZERO;
         }
         self.clip.root_travel(from, to)
+    }
+
+    /// This clip handing its body's sideways movement to its actor ([`BoundClip::drifts`]).
+    pub fn drifting(mut self) -> BoundClip {
+        if self.root.is_some() {
+            let body = self.clip.accum_root.as_deref().and_then(|r| self.clip.tracks.iter().find(|(n, _)| n.strip_prefix(r) == Some(" NonAccum")));
+            self.drifts = Some(Drift { body: body.map(|(_, t)| t.clone()) });
+        }
+        self
+    }
+
+    /// How far a [`BoundClip::drifting`] clip has moved the body along the ground `secs`
+    /// into it (clamped to its length) from where it starts: x and y in the actor's axes
+    /// (+y forward, +x right), unscaled. It is the movement the pose would show by §8.2's
+    /// rule, so in the open the stagger looks the same either way. Zero for any other clip.
+    pub fn drift(&self, secs: f32) -> Vec2 {
+        let (root, body, turn) = self.drift_parts(secs);
+        root + (turn * body).truncate()
+    }
+
+    /// [`BoundClip::drift`]'s two parts, which sampling takes out of the two tracks: the
+    /// accumulation root's movement along the ground, and the body track's as a vector in
+    /// the root's axes; and the root's turn then, which takes that into the actor's axes.
+    fn drift_parts(&self, secs: f32) -> (Vec2, Vec3, Quat) {
+        let none = (Vec2::ZERO, Vec3::ZERO, Quat::IDENTITY);
+        let Some(d) = &self.drifts else { return none };
+        let len = self.clip.length();
+        let secs = secs.clamp(0.0, len);
+        let time = self.clip.start + secs;
+        let (mut root, mut turn) = (Vec2::ZERO, Quat::IDENTITY);
+        if let Some((j, per_cycle, _, start_rot)) = self.root_track {
+            let phase = if len > 0.0 { secs / len } else { 0.0 };
+            root = self.clip.root_travel(0.0, secs) - per_cycle.truncate() * phase;
+            if let Some([w, x, y, z]) = self.tracks[j].1.rotation_at(time) {
+                turn = (start_rot.inverse() * Quat::from_xyzw(x, y, z, w)).normalize();
+            }
+        }
+        let body = d.body.as_ref().and_then(|t| Some(Vec3::from_array(t.translation.sample(time)?) - Vec3::from_array(t.translation.sample(self.clip.start)?))).map_or(Vec3::ZERO, |by| {
+            // Only along the ground: how far it sinks or rises stays in the pose.
+            turn.inverse() * (turn * by).truncate().extend(0.0)
+        });
+        if root.is_finite() && body.is_finite() && turn.is_finite() { (root, body, turn) } else { none }
     }
 
     /// Sequence time at `phase` (0–1 of the cycle).
@@ -1222,6 +1277,7 @@ impl BlendPlayer {
             let phase = if bc.clip.stop > bc.clip.start { (time - bc.clip.start) / (bc.clip.stop - bc.clip.start) } else { 0.0 };
             // Whole cycles count only for a looping clip (cycle type 0).
             let cycles = if bc.clip.cycle_type == 0 { self.loops[k].cycles } else { 0 };
+            let drift = bc.drifts.is_some().then(|| bc.drift_parts(time - bc.clip.start));
             for (j, (i, track, p)) in bc.tracks.iter().enumerate() {
                 if k == MAX_LAYERS && self.pose_only_mask.as_ref().is_some_and(|m| m.tracks.get(j) != Some(&true)) {
                     continue;
@@ -1245,6 +1301,14 @@ impl BlendPlayer {
                             }
                         }
                         t.z -= start_z;
+                    }
+                }
+                // A hit reaction's movement is its actor's too (#10463).
+                if let Some((d, (root, body, _))) = bc.drifts.as_ref().zip(drift) {
+                    if turn_out.is_some() {
+                        t -= root.extend(0.0);
+                    } else if d.body.as_ref().is_some_and(|b| Arc::ptr_eq(b, track)) {
+                        t -= body;
                     }
                 }
                 let r = track.rotation_after(time, cycles).map_or(b.rotation, |[w, x, y, z]| Quat::from_xyzw(x, y, z, w).normalize());
@@ -2480,6 +2544,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_hit_reaction_hands_its_movement_to_its_actor() {
+        let xy = |keys: &[(f32, [f32; 3])]| Channel::Keys(Keys { kind: KeyKind::Linear, keys: keys.iter().map(|&(time, value)| Key { time, value, forward: [0.0; 3], backward: [0.0; 3], tbc: [0.0; 3] }).collect() });
+        let still = || Channel::Static(Some([1.0, 0.0, 0.0, 0.0]));
+        let ix = player().1;
+        let at = |bc: &Arc<BoundClip>, phase: f32| {
+            let mut player = player().0;
+            player.layers[0] = Some(Layer { clip: bc.clone(), phase, weight: 1.0 });
+            let mut out = Vec::new();
+            player.sample(&mut out);
+            let of = |i: usize| out.iter().find(|(k, _)| *k == i).map_or(Vec3::ZERO, |(_, t)| t.translation);
+            of(1) + of(2)
+        };
+        // The root goes back 50 and ends 20 back; the body under it sinks and leans right.
+        let root = track(xy(&[(0.0, [1.0, -6.0, 0.0]), (1.0, [1.0, -56.0, 0.0]), (2.0, [1.0, -26.0, 0.0])]), still());
+        let body = track(xy(&[(0.0, [0.0, 0.0, 70.0]), (1.0, [12.0, 0.0, 50.0]), (2.0, [0.0, 0.0, 70.0])]), still());
+        let c = clip(2.0, vec![("Bip01", root), ("Bip01 NonAccum", body.clone())]);
+        let plain = Arc::new(BoundClip::bind(c.clone(), &ix));
+        let drifting = Arc::new(BoundClip::bind(c, &ix).drifting());
+        assert_eq!(plain.drift(1.0), Vec2::ZERO);
+        assert!((drifting.drift(1.0) - Vec2::new(12.0, -40.0)).length() < 1e-3, "{}", drifting.drift(1.0));
+        assert!(drifting.drift(2.0).length() < 1e-3 && drifting.drift(-1.0).length() < 1e-3);
+        for phase in [0.0, 0.25, 0.5, 0.8] {
+            // Pose and movement together are what the pose alone showed before.
+            let (p, d) = (at(&drifting, phase), drifting.drift(2.0 * phase));
+            assert!((p + d.extend(0.0) - at(&plain, phase)).length() < 1e-3, "phase {phase}");
+            assert!((p.truncate() - Vec2::new(1.0, -6.0)).length() < 1e-3, "the body stays over its actor");
+        }
+        // A creature's, with no root track: the body's movement alone.
+        let c = Arc::new(Clip { accum_root: Some("Bip01".into()), ..Arc::unwrap_or_clone(clip(2.0, vec![("Bip01 NonAccum", body)])) });
+        let legs = Arc::new(BoundClip::bind(c, &ix).drifting());
+        assert!((legs.drift(1.0) - Vec2::new(12.0, 0.0)).length() < 1e-3);
+        assert!((at(&legs, 0.5) - Vec3::new(0.0, 0.0, 50.0)).length() < 1e-3);
     }
 
     #[test]

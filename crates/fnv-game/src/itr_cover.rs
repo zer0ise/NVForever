@@ -162,3 +162,19 @@ fn height_at(point: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
         .all(|&w| w >= -1e-6)
         .then_some(weights[0] * a[2] + weights[1] * b[2] + weights[2] * c[2])
 }
+
+/// Return an actor's ITR cover state without building the lazy NAVM index.
+///
+/// Outside cover `-1` is confirmed by the committed live probe
+/// (`tools/capture/nvse/catalogs/itr_actor_cover_state.json`). Positive in-cover state
+/// numbers and the distinction between `GetActorCoverInfo`'s `hasCover` and
+/// `hasProcedure` fields have no public documentation and have not yet been probed in a
+/// live gunfight near cover in the original game, so this honestly keeps `-1` until a
+/// combat-cover probe establishes them [design; observed: -1 outside cover].
+///
+/// Note: NVForever's combat AI removes tactical posts (`Game::awareness.tactics.posts`)
+/// when an actor stops fighting, flees, or dies; any future in-cover mapping will rely
+/// on that cleanup rather than checking an in-combat flag here.
+pub fn actor_cover_state(_g: &Game, _actor: FormId) -> i32 {
+    -1
+}

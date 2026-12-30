@@ -1,7 +1,7 @@
 # Graphics quality presets (#1966)
 
 What the original's install holds for its quality presets, and how NVForever's settings
-page reads them. Implemented in `engine/nvforever/src/quality.rs`; the page's layout in
+page reads them. Implemented in `engine/nvf-platform/src/quality.rs`; the page's layout in
 `engine/nvf-play/src/settings_layout.rs` (docs/design/settings-page.md).
 
 ## The files
@@ -56,7 +56,7 @@ A key that is 0 in every file found sets nothing (no 100% to scale by) and the l
 
 The shadow distance row follows `fShadowLODStartFade` as the nearest counterpart: NVForever's
 sun shadows have no other quality key, and the original casts no sun shadows from the world (the Sun shadows row's
-note, `engine/nvforever/src/settings.rs`) [design].
+note, `engine/nvf-platform/src/settings.rs`) [design].
 
 ## Keys not used [design: #1966]
 
@@ -249,7 +249,7 @@ SMAA, Steam Deck gave 61.0, 58.8 and 58.4.
 
 ## Main-menu edit measurement (#2248)
 
-[design, #2248: engine/nvforever/src/quality_probe.rs;
+[design, #2248: engine/nvf-platform/src/quality_probe.rs;
 engine/nvf-play/src/settings.rs] While the main menu is open, each effective
 Quality choice or mapped row edit logs `quality measure begin:` and then one
 `quality measure:` line. A preset's nested row setters are one measurement. No-op

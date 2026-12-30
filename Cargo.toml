@@ -2,7 +2,7 @@
 resolver = "2"
 # tools/capture/nvf_capture: the capture plugin is a workspace of its own (a 32-bit Windows
 # DLL); fnv-game links its job runner only (no default features).
-exclude = ["vendor/rapier3d", "tools/capture/nvf_capture"]
+exclude = ["vendor/rapier3d", "vendor/wasmtime-internal-fiber", "tools/capture/nvf_capture"]
 members = ["crates/fnv-util", "crates/fnv-install", "crates/fnv-save", "crates/fnv-save-convert", "crates/fnv-inflate", "crates/fnv-bsa", "crates/fnv-esm", "crates/fnv-nif", "crates/fnv-dds", "crates/fnv-spt", "crates/fnv-font", "crates/fnv-vfs", "crates/fnv-pbr", "crates/fnv-world", "crates/fnv-sim", "crates/fnv-actor", "crates/fnv-combat", "crates/fnv-collide", "crates/fnv-phys", "crates/fnv-script", "crates/fnv-extender", "crates/fnv-game", "crates/fnv-nav", "crates/fnv-ai", "crates/fnv-voice", "crates/fnv-ui", "crates/fnv-codemod", "crates/fnv-codemod-wit", "crates/nvforever-codemod", "crates/fnvtool", "crates/nvf-launcher", "crates/nvf-dlss-files", "crates/nvf-settings-layout", "crates/nvf-build", "crates/nvf-nat", "crates/nvf-signal", "crates/nvf-relay", "crates/nvf-signal-server", "crates/nvf-test-data"]
 
 [workspace.package]
@@ -22,12 +22,23 @@ thiserror = "2"
 wasmtime = { version = "=51.0.2", default-features = false, features = ["anyhow", "std", "runtime", "cranelift", "component-model", "gc-drc", "backtrace", "demangle"] }
 wasmtime-wasi = { version = "=51.0.2", default-features = false, features = ["p2"] }
 
-# Same bounded no-time collision refresh correction in both workspaces.
 [patch.crates-io]
+# Same bounded no-time collision refresh correction in both workspaces.
 rapier3d = { path = "vendor/rapier3d" }
+# Free the fiber entry box on Windows in both workspaces.
+wasmtime-internal-fiber = { path = "vendor/wasmtime-internal-fiber" }
 
 [profile.release]
 debug = 1
+# Integer overflow panics in the project's own crates instead of wrapping (#7913): CI tests
+# them with --release, which otherwise leaves overflow unchecked wherever tests run. Every
+# root test passed with it on (2026-12-14). Only this workspace's builds (its tests,
+# fnvtool, the launcher); the engine's release profile is unchanged until it is measured.
+overflow-checks = true
+
+# Dependencies keep the release default (unchecked).
+[profile.release.package."*"]
+overflow-checks = false
 
 # For iterating (#1956): release with incremental compilation, in target/release-quick, so it never
 # invalidates target/release (engine/Cargo.toml has the same profile and the numbers).

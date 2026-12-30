@@ -3,7 +3,7 @@
 //!
 //! Lengths are interface units, and one egui point is one unit (`super::theme::keep` sets
 //! egui's pixels per point so), so the values below are Photo Mode's own constants where it
-//! has one (`nvf_play::photo_mode`'s panel) [design]. Colours are the HUD colour
+//! has one (`nvf_play_photo::photo_mode`'s panel) [design]. Colours are the HUD colour
 //! ([`nvf_ui::interface::hud_rgb`]) at a brightness, worked out as
 //! [`nvf_ui::interface::tint`] does, never a fixed amber [design].
 

@@ -2,14 +2,19 @@
 //! GetMoonAngle), the reference 3D refresh helpers (QueueRefClone, StampRef,
 //! DeferRefUpdate3D, DetachRef3D, QueueRef3D …), the queued console command and Stewie's
 //! Tweaks' stored ammunition [documented: each page in the wiki export;
-//! docs/spec-notes/ext-vheyes.md]. vheyes-nvse is not installed in the probe game, so
-//! nothing here is observed.
+//! docs/spec-notes/ext-vheyes.md; observed: `vheyes-nvse.dll` 2.2 (22) with
+//! `jip_nvse.dll` 57.30 (5730) on Fallout: New Vegas 1.4.0.525 (`040020D0`) +
+//! xNVSE 6.4.9 with the 10 canonical base masters].
 //!
-//! NVForever loads a reference's 3D without the original's background clone queue, so
-//! the queue is always settled (GetRefCloneQueueCount 0, no reference mid-clone)
-//! [decision]. The moon's look and the 3D rebuilds are kept for the engine
-//! ([`Game::moon_look`], [`Game::take_rebuild_3d`]); the engine's sky and model loader do
-//! not read them yet (follow-up, ext-vheyes.md §3).
+//! NVForever tracks pending VHeyes `QueueRef3D` clone requests in `vheyes.clone_queue`
+//! alongside `vheyes.rebuild`, which the renderer drains via [`Game::take_rebuild_3d`]
+//! (`nvf-play` `script_draw::collect_refreshes`). `GetRefCloneQueueCount` and
+//! `IsRefMidClone` report `vheyes.clone_queue` (leaving ordinary `Update3D` refreshes
+//! separate), and `DetachRef3D` / `DeferRefUpdate3D` refuse mid-clone references
+//! [observed: `tools/capture/nvse/catalogs/vheyes_clone_queue_20261229.json`,
+//! `vh_cq_01_queue_and_midclone`]. The moon's look is kept for the engine
+//! ([`Game::moon_look`]); the engine's sky does not read it yet (follow-up,
+//! ext-vheyes.md §3).
 
 use crate::traits::*;
 use fnv_game::game::{Game, RunCtx};
@@ -36,8 +41,7 @@ pub const DEFER_LIMIT: usize = 4096;
 /// The most requests a queue the engine takes ([`Game::take_rebuild_3d`],
 /// `take_clamp_requests`, `take_allow_attack`) holds: a reference asked twice before
 /// the engine takes the queue is in it once, and past the limit the oldest goes, so a
-/// script asking every frame cannot grow it while nothing takes it [decision: the
-/// engine does not take `take_rebuild_3d` yet, follow-up in ext-vheyes.md §3].
+/// script asking every frame cannot grow it while nothing takes it [decision, ext-vheyes.md §3].
 pub const QUEUE_LIMIT: usize = 1024;
 
 /// Put `r` in an engine queue once, keeping it under [`QUEUE_LIMIT`].
@@ -80,8 +84,10 @@ impl NvseVheyesGame for Game<'_> {
         self.vheyes.moon_angle = angle;
     }
 
-    /// The engine takes the references whose 3D is to be built again.
+    /// The engine takes the references whose 3D is to be built again, settling any
+    /// pending VHeyes `QueueRef3D` clone-queue entries at the same handoff.
     fn take_rebuild_3d(&mut self) -> Vec<FormId> {
+        self.vheyes.clone_queue.clear();
         std::mem::take(&mut self.vheyes.rebuild)
     }
 }
@@ -110,10 +116,20 @@ impl NvseVheyesOwn for Game<'_> {
     /// console command. Called from [`Game::tick`].
     fn vheyes_tick(&mut self) {
         self.moon_fade_step();
-        // The queue is always settled here, so the waiting references go every frame:
-        // still valid ones are rebuilt and, with the flag, stamped [documented:
-        // DeferRefUpdate3D; "dropped/invalid entries are never stamped"].
-        for (r, stamp) in std::mem::take(&mut self.vheyes.deferred) {
+        // DeferRefUpdate3D holds any entry whose reference is currently mid-clone in
+        // `clone_queue` and flushes non-mid-clone entries into `rebuild` (and stamps
+        // when requested) [documented: DeferRefUpdate3D; "dropped/invalid entries are
+        // never stamped"; design: documented vheyes-nvse waits until the whole clone
+        // queue settles (`GetRefCloneQueueCount == 0`) before processing waiting
+        // references, whereas NVForever has no clone thread to race with and gates
+        // per-reference on `clone_queue` so unrelated references and ordinary
+        // `Update3D` traffic proceed].
+        let pending = std::mem::take(&mut self.vheyes.deferred);
+        for (r, stamp) in pending {
+            if self.vheyes.clone_queue.contains(&r) {
+                self.vheyes.deferred.push((r, stamp));
+                continue;
+            }
             if fnv_game::functions::base_of(self, r).is_none() {
                 continue;
             }
@@ -196,27 +212,38 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // engine's sky told, 0 before it tells (follow-up: it does not tell yet).
         "getmoonangle" => XVal::Num(g.vheyes.moon_angle),
         // ---- the 3D refresh helpers ----
-        "getrefclonequeuecount" | "isrefmidclone" => zero,
+        // Pending VHeyes `QueueRef3D` clone-queue count and per-reference mid-clone check
+        // (kept separate from ordinary `Update3D` refreshes)
+        // [observed: `vheyes_clone_queue_20261229.json`, `vh_cq_01_queue_and_midclone`].
+        "getrefclonequeuecount" => XVal::Num(g.vheyes.clone_queue.len() as f64),
+        "isrefmidclone" => yes(subject.is_some_and(|r| g.vheyes.clone_queue.contains(&r))),
         // The 3D torn down [documented: DetachRef3D]: the scene mirror forgets it.
+        // Refused (0) while the reference is mid-clone [observed: `vh_cq_01_queue_and_midclone`].
         "detachref3d" => match valid(g, subject) {
-            Some(r) => {
+            Some(r) if !g.vheyes.clone_queue.contains(&r) => {
                 g.scene.forget(r);
                 XVal::Num(1.0)
             }
-            None => zero,
+            _ => zero,
         },
         // [documented: QueueRef3D, "Queues the calling reference for background 3D
-        // rebuild"].
+        // rebuild"]. Deduplicates while queued [observed: `vh_cq_01_queue_and_midclone`].
         "queueref3d" => match valid(g, subject) {
             Some(r) => {
                 queue_once(&mut g.vheyes.rebuild, r);
+                queue_once(&mut g.vheyes.clone_queue, r);
                 XVal::Num(1.0)
             }
             None => zero,
         },
-        // `[stampFlag]`: waits for the settled queue (the next frame here) [documented].
+        // `[stampFlag]`: waits for the settled clone queue (`clone_queue` drained);
+        // refused (0) while the reference is mid-clone [documented; observed:
+        // `vh_cq_01_queue_and_midclone`].
         "deferrefupdate3d" => match valid(g, subject) {
-            Some(r) if g.vheyes.deferred.len() < DEFER_LIMIT || g.vheyes.deferred.iter().any(|(d, _)| *d == r) => {
+            Some(r)
+                if !g.vheyes.clone_queue.contains(&r)
+                    && (g.vheyes.deferred.len() < DEFER_LIMIT || g.vheyes.deferred.iter().any(|(d, _)| *d == r)) =>
+            {
                 let stamp = num(args, 0, 0.0) != 0.0;
                 g.vheyes.deferred.retain(|(d, _)| *d != r);
                 g.vheyes.deferred.push((r, stamp));
@@ -264,10 +291,32 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             g.vheyes.armed = Some(g.frame + delay);
             XVal::Num(1.0)
         }
-        // [decision: NVForever keeps no Stewie's Tweaks "Remember Weapon Ammos" data]:
-        // the pages' "no stored data" values, -1 and 0.
-        "getstoredammorounds" | "getstoredclip" => XVal::Num(-1.0),
-        "getstoredammotype" | "getstoredammoform" => XVal::Ref(0),
+        // Stewie's Tweaks `bRememberWeaponAmmos` (+ `[Remember Weapon Ammos]
+        // bIncludeCount` for counts) stored clip rounds and ammo form on a player weapon
+        // inventory reference [observed: 2026-12-29,
+        // `tools/capture/nvse/catalogs/vheyes_stored_ammo_20261229.json`,
+        // `vh_sa_01_stored_ammo_lifecycle`; documented: GECK wiki `GetStoredAmmoRounds`
+        // requires both `bRememberWeaponAmmos` and `bIncludeCount`]. Returns -1 / 0 when
+        // disabled, non-player, non-inventory, or no engine-published data exists for that
+        // weapon.
+        "getstoredammorounds" | "getstoredclip" => {
+            let rounds = subject
+                .and_then(|r| g.temp_item(r))
+                .filter(|&(owner, _)| {
+                    owner == FormId::PLAYER_REF
+                        && g.remember_weapon_ammos_enabled()
+                        && g.remember_weapon_ammo_count_enabled()
+                })
+                .and_then(|(_, item)| g.stored_ammo_rounds_of(item));
+            XVal::Num(f64::from(rounds.unwrap_or(-1)))
+        }
+        "getstoredammotype" | "getstoredammoform" | "getstoredammo" => {
+            let ammo = subject
+                .and_then(|r| g.temp_item(r))
+                .filter(|&(owner, _)| owner == FormId::PLAYER_REF && g.remember_weapon_ammos_enabled())
+                .and_then(|(_, item)| g.stored_ammo_type_of(item).map(|ammo| ammo.0));
+            XVal::Ref(ammo.unwrap_or(0))
+        }
         _ => return None,
     };
     Some(Ok(v))

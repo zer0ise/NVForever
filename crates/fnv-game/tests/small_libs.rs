@@ -234,6 +234,45 @@ fn s(v: &str) -> XVal {
     XVal::Str(v.into())
 }
 
+/// What scripts ask of clips the engine plays by itself is kept for the engine: times from
+/// the next frame, weights at once; the player's and the others' apart; not for a sequence a
+/// script started, which has its own clock.
+#[test]
+fn knvse_asks_of_the_engines_own_clips_wait_for_the_engine() {
+    use fnv_extender::nvse_knvse::{ClipChange, SequenceInfo};
+    files();
+    let f = fixture();
+    let mut g = game(&f);
+    g.tick();
+    q(&mut g, "PlayerREF.SetAnimWeight \"test\\a.kf\" 0.25\nPlayerREF.SetAnimCurrentTime \"Test/A.kf\" 0.5");
+    let asks = g.take_clip_asks(true);
+    assert_eq!(asks.iter().map(|a| (a.path.as_str(), a.change)).collect::<Vec<_>>(), vec![("test\\a.kf", ClipChange::Weight(0.25))]);
+    g.tick();
+    assert!(g.take_clip_asks(false).is_empty(), "the player's");
+    let asks = g.take_clip_asks(true);
+    assert_eq!(asks.iter().map(|a| (a.path.as_str(), a.change)).collect::<Vec<_>>(), vec![("test\\a.kf", ClipChange::Time(0.5))]);
+    assert!(g.take_clip_asks(true).is_empty(), "taken once");
+    q(&mut g, "PlayerREF.ActivateAnim \"test\\b.kf\"");
+    q(&mut g, "PlayerREF.SetAnimWeight \"test\\b.kf\" 0.25\nPlayerREF.SetAnimCurrentTime \"test\\b.kf\" 0.5");
+    g.tick();
+    assert!(g.take_clip_asks(true).is_empty(), "a script's own sequence");
+
+    // An added key goes beside the file's, read before or after; each change is a new number.
+    let none = g.knvse.text_key_changes;
+    q(&mut g, "AddAnimTextKey \"test\\a.kf\" 0.5 \"Hit\"");
+    let added = g.knvse.text_key_changes;
+    assert_ne!(added, none);
+    let file = vec![(0.0, "start".to_string()), (1.0, "end".to_string())];
+    g.set_sequence_info("test\\a.kf", SequenceInfo { name: "A".into(), accum_root: String::new(), frequency: 1.0, begin: 0.0, end: 1.0, cycle: 2, text_keys: file });
+    let second = |g: &mut Game| q(g, "array_var a\nlet a := GetAnimationAttributes \"test\\a.kf\"\nlet a := a[\"textKeyValues\"]\nSetFunctionValue a[1]");
+    assert_eq!(second(&mut g), s("Hit"), "between the file's start and end");
+    q(&mut g, "PlayerREF.SetAnimTextKeys \"test\\a.kf\" (ar_List 0, 1) (ar_List \"S\", \"E\")");
+    assert_ne!(g.knvse.text_key_changes, added);
+    let edits = g.knvse.key_edits();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0].set.is_none() && edits[0].added == vec![(0.5, "Hit".to_string())] && edits[0].own.len() == 1, "{edits:?}");
+}
+
 #[test]
 fn knvse_clock_weights_text_keys_and_attributes() {
     files();
@@ -298,9 +337,16 @@ fn jippp_runtime_nodes_effects_and_wear() {
     assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Weapon\\BarrelDevice|Second_Barrel\" 1)"), n(1.0));
     assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Weapon\\BarrelDevice|Second_Barrel\" 2)"), n(0.0));
     assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Weapon|test\\scope.nif\" 2)"), n(1.0));
-    // Mode 0 reads the target path only, not the new node's name [observed: jipppln].
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"BarrelDevice\" 0)"), n(1.0));
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Second_Barrel\" 0)"), n(0.0));
+    // Explicit mode 0 matches the exact inserted node name (RHS after `|`, caret stripped),
+    // not substrings, target path, or AttachModel; omitting mode returns 0 [observed:
+    // 2026-12-28 JIP PP LN 57.54, `jippp_5754_opcodes_observed.json` (`jippp_01`) & `jipppln`].
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Second_Barrel\")"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Second_Barrel\" 0)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Second\" 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"second_barrel\" 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"BarrelDevice\" 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Weapon\\BarrelDevice|Second_Barrel\" 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"weapon\\barreldevice|second_barrel\" 1)"), n(0.0));
     // A query belongs to no plugin: it copies and clears nothing [observed: jipppln].
     assert_eq!(q(&mut g, "SetFunctionValue (CopyRuntimeNodes TestGun TestBox 0)"), n(0.0));
     assert_eq!(q(&mut g, "SetFunctionValue (ClearRuntimeNodes TestBox)"), n(0.0));
@@ -309,21 +355,36 @@ fn jippp_runtime_nodes_effects_and_wear() {
     let (gun, box_, light) = (Some(FormId(WEAPON)), XVal::Ref(BOX), XVal::Ref(LIGHT));
     let as_mod = |g: &mut Game, name: &str, args: &[XVal]| fnv_extender::nvse_jippp::call_as(g, "small.esp", name, None, args).unwrap().unwrap();
     assert_eq!(as_mod(&mut g, "CopyRuntimeNodes", &[XVal::Ref(WEAPON), box_.clone(), n(0.0)]), n(1.0));
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"BarrelDevice\")"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"Second_Barrel\" 0)"), n(1.0));
     assert_eq!(as_mod(&mut g, "InsertNode", &[XVal::Ref(WEAPON), n(1.0), s("Bip01|Mine")]), n(0.0));
+    let _ = g.scene.take_attachment_changes();
     assert_eq!(as_mod(&mut g, "AttachFormModel", &[light.clone(), box_.clone(), n(1.0), s("Root|*_X*")]), n(1.0));
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|Test\\Box.nif\" 2)"), n(1.0));
+    assert!(g.scene.take_attachment_changes().is_empty(), "AttachFormModel must not enroll reference-side attachment_changes");
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*_X*Test\\Box.nif\" 2)"), n(1.0));
     assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Weapon\\BarrelDevice|Second_Barrel*_X*\" 1)"), n(1.0));
     // A remove succeeds again with nothing left to remove [observed: jipppln].
+    assert_eq!(as_mod(&mut g, "AttachFormModel", &[light.clone(), box_.clone(), n(0.0), s("Root|*_X*")]), n(1.0));
+    assert!(g.scene.take_attachment_changes().is_empty());
     assert_eq!(as_mod(&mut g, "AttachFormModel", &[light.clone(), box_.clone(), n(0.0), s("Root")]), n(1.0));
-    assert_eq!(as_mod(&mut g, "AttachFormModel", &[light, box_, n(0.0), s("Root")]), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*_X*Test\\Box.nif\" 2)"), n(0.0));
+    // ClearRuntimeNodes drops attached models owned by the calling plugin without enrolling per-reference attachment_changes.
+    assert_eq!(as_mod(&mut g, "AttachFormModel", &[light.clone(), box_, n(1.0), s("Root")]), n(1.0));
+    let _ = g.scene.take_attachment_changes();
+    assert!(matches!(as_mod(&mut g, "ClearRuntimeNodes", &[light]), XVal::Num(v) if v >= 1.0));
+    assert!(g.scene.take_attachment_changes().is_empty());
     assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|Test\\Box.nif\" 2)"), n(0.0));
     // The copied entries are the query's (no plugin), so only the mod's own one goes.
     assert_eq!(fnv_extender::nvse_jippp::call_as(&mut g, "small.esp", "ClearRuntimeNodes", gun, &[XVal::Ref(WEAPON)]).unwrap().unwrap(), n(1.0));
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"Bip01\")"), n(0.0));
-    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"BarrelDevice\")"), n(1.0));
-    // Wear per shot: the record's override 0.5, times the ammunition's 3.
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"Mine\" 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestGun \"Second_Barrel\" 0)"), n(1.0));
+    // Wear per shot: the record's override 0.5, times the ammunition's 3; explicit non-WEAP
+    // falls back to equipped weapon (0 when unequipped), explicit null ammo (0) returns 0,
+    // and non-zero non-AMMO falls back to weapon wear [observed: 2026-12-28 JIP PP LN 57.54,
+    // `jippp_5754_opcodes_observed.json` (`jippp_04`)].
     assert_eq!(q(&mut g, "SetFunctionValue (GetCalculatedWeaponDegradation TestGun TestAmmo)"), n(1.5));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetCalculatedWeaponDegradation TestBox)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetCalculatedWeaponDegradation TestGun TestBox)"), n(0.5));
+    assert_eq!(q(&mut g, "ref rNull\nSetFunctionValue (GetCalculatedWeaponDegradation TestGun rNull)"), n(0.0));
     // Active effects as maps, filtered and written back.
     g.effects.push(ActiveEffect {
         id: 77,
@@ -342,18 +403,324 @@ fn jippp_runtime_nodes_effects_and_wear() {
         worn: None,
         inactive: false,
         scripted: false,
+        flags: 14,
         aid_state: Default::default(),
     });
     let info = "array_var a\narray_var e\nlet a := PlayerREF.GetActiveEffectsInfo";
     assert_eq!(q(&mut g, &format!("{info}\nSetFunctionValue (ar_Size a)")), n(1.0));
     assert_eq!(q(&mut g, &format!("{info} 2\nlet e := a[0]\nSetFunctionValue e[\"TimeLeft\"]")), n(20.0));
+    assert_eq!(q(&mut g, &format!("{info} 2\nlet e := a[0]\nSetFunctionValue e[\"Flags\"]")), n(14.0));
     // None to list: no array [observed: jipppln].
     assert_eq!(q(&mut g, &format!("{info} 3\nSetFunctionValue (ar_Size a)")), n(-1.0));
     assert_eq!(q(&mut g, &format!("{info} 0 0\nSetFunctionValue (ar_Size a)")), n(-1.0));
     assert_eq!(q(&mut g, &format!("{info} TestEffect\nlet e := a[0]\nSetFunctionValue e[\"MetaData\"]")), n(77.0));
-    q(&mut g, &format!("{info}\nlet e := a[0]\nlet e[\"Magnitude\"] := 20\nlet e[\"TimeLeft\"] := 99\nPlayerREF.SetActiveEffectsInfo a"));
+    q(&mut g, &format!("{info}\nlet e := a[0]\nlet e[\"Magnitude\"] := 20\nlet e[\"TimeLeft\"] := 99\nlet e[\"Flags\"] := 6\nPlayerREF.SetActiveEffectsInfo a"));
     let e = g.effects.iter().find(|e| e.id == 77).unwrap();
-    assert_eq!((e.magnitude, e.elapsed), (20, 0.0));
+    assert_eq!((e.magnitude, e.elapsed, e.flags), (20, 0.0, 6));
+    assert_eq!(q(&mut g, &format!("{info} 2\nlet e := a[0]\nSetFunctionValue e[\"Flags\"]")), n(6.0));
+    // JIP PP LN sparse node paths + SetNifBlockTranslation mode 0/1/2 on published scene tree
+    // [observed: 2026-12-28 FNV 1.4.0.525 + JIP PP LN 57.54, `jippp_5754_opcodes_observed.json` (`jippp_03`)].
+    let mk = |name: &str, parent: Option<usize>, translation: [f32; 3]| fnv_game::nif_blocks::SceneNode {
+        name: name.into(),
+        parent,
+        translation,
+        rotation: [0.0; 3],
+        scale: 1.0,
+        flags: 0,
+        material: None,
+        info: None,
+    };
+    g.scene.set_tree(
+        FormId::PLAYER_REF,
+        vec![mk("Bip01", None, [0.0, 0.0, 0.0]), mk("Bip01 Spine", Some(0), [10.0, 0.0, 0.0]), mk("Bip01 Head", Some(1), [0.0, 0.0, 0.0])],
+    );
+    assert_eq!(q(&mut g, "SetFunctionValue (ModelHasBlock PlayerREF \"Bip01\\Bip01 Head\")"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (ModelHasBlock PlayerREF \"NoSuchParent\\Bip01 Head\")"), n(0.0));
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01\\Bip01 Head\" 10 0 0 0 0");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"Bip01\\Bip01 Head\" \"x\")"), n(10.0));
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01\\Bip01 Head\" 5 0 0 0 1");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"Bip01 Head\" \"x\")"), n(15.0));
+    // Mode 2 (world): parent Bip01 Spine is at +10 X (player at origin), so world X=30 -> local X=20.
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"Bip01\\Bip01 Head\" 30 0 0 0 2");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"Bip01 Head\" \"x\")"), n(20.0));
+    // Remaining 8 JIP PP LN 57.54 opcodes (0x2947, 0x294B-0x294E, 0x2951-0x2952, 0x2954).
+    // 1. GetRuntimeNodes: empty -> ar_Null (-1); InsertNode -> 3, AttachModel -> 2.
+    assert_eq!(q(&mut g, "SetFunctionValue (ar_Size (GetRuntimeNodes TestAmmo))"), n(-1.0));
+    q(&mut g, "InsertNode TestAmmo 1 \"Bip01 Spine|TestGRN\"");
+    q(&mut g, "AttachModel TestAmmo 1 \"Bip01 Spine|Test\\Box.nif\"");
+    let grn = "array_var rn\nlet rn := GetRuntimeNodes TestAmmo";
+    assert_eq!(q(&mut g, &format!("{grn}\nSetFunctionValue (ar_Size rn)")), n(2.0));
+    assert_eq!(q(&mut g, &format!("{grn}\nSetFunctionValue rn[\"\\Bip01 SpineTestGRN\"]")), n(3.0));
+    assert_eq!(q(&mut g, &format!("{grn}\nSetFunctionValue rn[\"\\Bip01 SpineTest\\Box.nif\"]")), n(2.0));
+    q(&mut g, "InsertNode TestAmmo 0 \"Bip01 Spine|TestGRN\"");
+    q(&mut g, "AttachModel TestAmmo 0 \"Bip01 Spine|Test\\Box.nif\"");
+    assert_eq!(q(&mut g, "SetFunctionValue (ar_Size (GetRuntimeNodes TestAmmo))"), n(-1.0));
+    // 2. SynchronizePositionAlt / SyncPosAlt, IsSynchronized / IsSynced,
+    //    GetSynchronizedChildren / GetSyncedChildren, ModSynchronizedPosition / ModSyncedPos.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetSynchronizedChildren)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 4 PlayerREF \"Bip01 Head\" 5)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynced)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetSyncedChildren)"), n(0.0));
+    // 0-arg SyncPosAlt detaches and returns 1 when synced, then 0 when already detached.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    // mode == 0 detaches and returns 1 when synced, then 0 when already detached.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 1 PlayerREF \"Bip01 Head\" 0)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SynchronizePositionAlt 0 PlayerREF)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SynchronizePositionAlt 0 PlayerREF)"), n(0.0));
+    // Non-zero mode with null target returns 0 without detaching an existing sync.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 4 PlayerREF \"Bip01 Head\" 0)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SynchronizePositionAlt 4 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt)"), n(1.0));
+    // ModSyncedPos (mode != 1) moves immediately to target node world pos + (dx, dy, dz)
+    // in world axes (replacing any prior classic z offset) and clears IsSynchronized.
+    q(&mut g, "TestBoxRef.SynchronizePosition PlayerREF 1 5 \"Bip01 Head\"");
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynced)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.ModSyncedPos 100 0 25 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)"), n(130.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetPos Z)"), n(25.0));
+    // ModSyncedPos with mode == 1 clears IsSynchronized without changing position.
+    // SyncPosAlt snaps immediately to target root (X=0) on the same tick, then tracks
+    // Bip01 Head (X=30) on the next tick; mode == 1 detaches without moving from X=30.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 4 PlayerREF \"Bip01 Head\" 0)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)"), n(0.0));
+    g.jip13_tick();
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)"), n(30.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.ModSyncedPos 50 0 0 1)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)"), n(30.0));
+    // 3. UpdateNifBlock / ReloadNifBlock and UpdatePlayerScopeModel / UpdatePCScope.
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.UpdateNifBlock \"Bip01 Head\" 1 0)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.ReloadNifBlock \"Bip01 Head\")"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (UpdatePlayerScopeModel)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (UpdatePCScope)"), n(0.0));
+    // 4. GetCalculatedWeaponDegradationCOND (0-arg condition-callable form on actor):
+    //    matches equipped GetCalculatedWeaponDegradation and non-WEAP fallback (0.5 equipped, 0.0 unequipped).
+    q(&mut g, "PlayerREF.AddItem TestGun 1 1\nPlayerREF.EquipItem TestGun 0 1");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetCalculatedWeaponDegradationCOND)"), n(0.5));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetCalculatedWeaponDegradation)"), n(0.5));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetCalculatedWeaponDegradation TestBox)"), n(0.5));
+    // 5. Equipped-weapon inserted node symmetric removal on ClearRuntimeNodes (both player
+    //    views when separate player models are active, plus re-insert after clear):
+    //    - Child helper (`WeapHelper`) is removed from both views of PLAYER_REF
+    //    - Parent-inserted `^WeapParent` is unwrapped cleanly (removed while restoring
+    //      `Bip01 Head` to its original parent without destroying the subtree)
+    //    - Pre-existing model node `Bip01 Head` is never removed by ClearRuntimeNodes
+    g.scene.use_separate_player_models();
+    g.scene.set_tree_for(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::ThirdPerson, vec![
+        mk("Root", None, [0.0, 0.0, 0.0]),
+        mk("Bip01 Head", Some(0), [0.0, 0.0, 120.0]),
+    ]);
+    g.scene.set_tree_for(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson, vec![
+        mk("Root", None, [0.0, 0.0, 0.0]),
+        mk("Bip01 Head", Some(0), [0.0, 0.0, 120.0]),
+    ]);
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        gun,
+        &[XVal::Ref(WEAPON), XVal::Num(1.0), XVal::Str("Bip01 Head|WeapHelper".into())],
+    ).unwrap().unwrap();
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        gun,
+        &[XVal::Ref(WEAPON), XVal::Num(1.0), XVal::Str("Bip01 Head|^WeapParent".into())],
+    ).unwrap().unwrap();
+    // Registering a runtime node whose name collides with a pre-existing model node must
+    // never delete that pre-existing node on ClearRuntimeNodes.
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        gun,
+        &[XVal::Ref(WEAPON), XVal::Num(1.0), XVal::Str("Root|Bip01 Head".into())],
+    ).unwrap().unwrap();
+    g.insert_runtime_nodes();
+    for view in [fnv_game::nif_blocks::ModelView::ThirdPerson, fnv_game::nif_blocks::ModelView::FirstPerson] {
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "WeapHelper").is_some());
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "WeapParent").is_some());
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "Bip01 Head").is_some());
+    }
+    fnv_extender::nvse_jippp::call_as(&mut g, "wmod.esp", "ClearRuntimeNodes", gun, &[XVal::Ref(WEAPON)]).unwrap().unwrap();
+    for view in [fnv_game::nif_blocks::ModelView::ThirdPerson, fnv_game::nif_blocks::ModelView::FirstPerson] {
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "WeapHelper").is_none());
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "WeapParent").is_none());
+        let head = g.scene.node_for_model(FormId::PLAYER_REF, view, "Bip01 Head").expect("Bip01 Head preserved");
+        assert_eq!(head.parent, Some(0), "Bip01 Head restored to Root after ^WeapParent unwrap");
+    }
+    // Re-inserting after ClearRuntimeNodes succeeds on the same live model.
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        gun,
+        &[XVal::Ref(WEAPON), XVal::Num(1.0), XVal::Str("Bip01 Head|^WeapParent".into())],
+    ).unwrap().unwrap();
+    g.insert_runtime_nodes();
+    assert!(g.scene.node_for_model(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson, "WeapParent").is_some());
+    fnv_extender::nvse_jippp::call_as(&mut g, "wmod.esp", "ClearRuntimeNodes", gun, &[XVal::Ref(WEAPON)]).unwrap().unwrap();
+    assert!(g.scene.node_for_model(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson, "WeapParent").is_none());
+    // Direct InsertNode on PlayerREF with separate player models leaves BOTH 3rd-person
+    // and 1st-person views on ClearRuntimeNodes (not just 3rd-person Reference view).
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        None,
+        &[XVal::Ref(FormId::PLAYER_REF.0), XVal::Num(1.0), XVal::Str("Bip01 Head|PlayerDirectNode".into())],
+    ).unwrap().unwrap();
+    g.insert_runtime_nodes();
+    for view in [fnv_game::nif_blocks::ModelView::ThirdPerson, fnv_game::nif_blocks::ModelView::FirstPerson] {
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "PlayerDirectNode").is_some());
+    }
+    fnv_extender::nvse_jippp::call_as(&mut g, "wmod.esp", "ClearRuntimeNodes", None, &[XVal::Ref(FormId::PLAYER_REF.0)]).unwrap().unwrap();
+    for view in [fnv_game::nif_blocks::ModelView::ThirdPerson, fnv_game::nif_blocks::ModelView::FirstPerson] {
+        assert!(g.scene.node_for_model(FormId::PLAYER_REF, view, "PlayerDirectNode").is_none());
+    }
+    // Model-replacement safety: inserting on identified model 100 then replacing with
+    // identified model 200 that natively owns a same-name node must never delete model 200's node.
+    g.scene.set_identified_model_for(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::ThirdPerson, 100, vec![
+        mk("Root", None, [0.0, 0.0, 0.0]),
+        mk("Bip01 Head", Some(0), [0.0, 0.0, 120.0]),
+    ]);
+    fnv_extender::nvse_jippp::call_as(
+        &mut g,
+        "wmod.esp",
+        "InsertNode",
+        gun,
+        &[XVal::Ref(WEAPON), XVal::Num(1.0), XVal::Str("Bip01 Head|NativeMatch".into())],
+    ).unwrap().unwrap();
+    g.insert_runtime_nodes();
+    assert!(g.scene.node_for_model(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::ThirdPerson, "NativeMatch").is_some());
+    g.scene.set_identified_model_for(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::ThirdPerson, 200, vec![
+        mk("Root", None, [0.0, 0.0, 0.0]),
+        mk("Bip01 Head", Some(0), [0.0, 0.0, 120.0]),
+        mk("NativeMatch", Some(0), [0.0, 0.0, 0.0]),
+    ]);
+    fnv_extender::nvse_jippp::call_as(&mut g, "wmod.esp", "ClearRuntimeNodes", gun, &[XVal::Ref(WEAPON)]).unwrap().unwrap();
+    assert!(g.scene.node_for_model(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::ThirdPerson, "NativeMatch").is_some());
+    q(&mut g, "PlayerREF.UnequipItem TestGun 0 1");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetCalculatedWeaponDegradationCOND)"), n(0.0));
+    // 6. AttachFormModel with two distinct suffixes on the same target preserves both
+    //    through attach, CopyRuntimeNodes, and ClearRuntimeNodes without colliding, and
+    //    nested suffixed attachments compose into a single valid `*InnerOuter*path` prefix.
+    let _ = g.scene.take_attachment_changes();
+    fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "AttachFormModel", None, &[XVal::Ref(AMMO), XVal::Ref(BOX), XVal::Num(1.0), XVal::Str("Root|SfxA".into())]).unwrap().unwrap();
+    fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "AttachFormModel", None, &[XVal::Ref(AMMO), XVal::Ref(BOX), XVal::Num(1.0), XVal::Str("Root|SfxB".into())]).unwrap().unwrap();
+    // BOX has 2 runtime nodes of its own, so two suffixed AttachFormModel calls produce
+    // 2*(1 model + 2 child entries) = 6 distinct suffixed entries without colliding.
+    assert_eq!(q(&mut g, "SetFunctionValue (ar_Size (GetRuntimeNodes TestAmmo))"), n(6.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestAmmo \"Root|*SfxA*Test\\Box.nif\" 2)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestAmmo \"Root|*SfxB*Test\\Box.nif\" 2)"), n(1.0));
+    let _ = g.scene.take_attachment_changes();
+    fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "CopyRuntimeNodes", None, &[XVal::Ref(LIGHT), XVal::Ref(AMMO), XVal::Num(0.0)]).unwrap().unwrap();
+    assert!(g.scene.take_attachment_changes().is_empty());
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*SfxA*Test\\Box.nif\" 2)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*SfxB*Test\\Box.nif\" 2)"), n(1.0));
+    // Nested AttachFormModel: BOX already has a suffixed attachment `*SfxA*Test\Box.nif`,
+    // then AttachFormModel attaches BOX onto LIGHT with outer suffix `Out` -> composes
+    // `*SfxAOut*Test\Box.nif` (never malformed `*Out**SfxA*Test\Box.nif`).
+    let _ = fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "AttachModel", None, &[XVal::Ref(BOX), XVal::Num(1.0), XVal::Str("Root|*SfxA*Test\\Box.nif".into())]).unwrap().unwrap();
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestBox \"Root|*SfxA*Test\\Box.nif\" 2)"), n(1.0));
+    assert_eq!(fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "AttachFormModel", None, &[XVal::Ref(LIGHT), XVal::Ref(BOX), XVal::Num(1.0), XVal::Str("Root|Out".into())]).unwrap().unwrap(), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*SfxAOut*Test\\Box.nif\" 2)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (HasRuntimeNode TestLight \"Root|*Out**SfxA*Test\\Box.nif\" 2)"), n(0.0));
+    assert_eq!(fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "ClearRuntimeNodes", None, &[XVal::Ref(BOX)]).unwrap().unwrap(), n(1.0));
+    assert!(matches!(fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "ClearRuntimeNodes", None, &[XVal::Ref(LIGHT)]).unwrap().unwrap(), XVal::Num(v) if v >= 4.0));
+    assert_eq!(fnv_extender::nvse_jippp::call_as(&mut g, "sfx.esp", "ClearRuntimeNodes", None, &[XVal::Ref(AMMO)]).unwrap().unwrap(), n(6.0));
+    // 7. Sparse path identity on duplicate leaf names under two branches + mode 2
+    //    rotated/scaled world transform + singular zero-scale rejection.
+    // Step 5 enabled separate 1st/3rd-person player models; switch to 3rd-person camera so
+    // ModelHasBlock and omitted-pcModel NIF queries read the 3rd-person tree published below.
+    g.senses.first_person = false;
+    let mut branch_a = mk("BranchA", Some(0), [0.0, 0.0, 0.0]);
+    branch_a.scale = 2.0;
+    branch_a.rotation = [0.0, 0.0, 90.0];
+    let mut branch_zero = mk("BranchZero", Some(0), [0.0, 0.0, 0.0]);
+    branch_zero.scale = 0.0;
+    g.scene.set_tree(
+        FormId::PLAYER_REF,
+        vec![
+            mk("Root", None, [0.0, 0.0, 0.0]),
+            branch_a,
+            mk("SharedLeaf", Some(1), [1.0, 0.0, 0.0]),
+            mk("BranchB", Some(0), [10.0, 0.0, 0.0]),
+            mk("SharedLeaf", Some(3), [2.0, 0.0, 0.0]),
+            branch_zero,
+            mk("SharedLeaf", Some(5), [3.0, 0.0, 0.0]),
+            mk("Foo\\Bar", Some(0), [4.0, 0.0, 0.0]),
+        ],
+    );
+    let _ = g.scene.take_edits();
+    // Literal backslash node name is matched directly before sparse-path fallback.
+    assert_eq!(q(&mut g, "SetFunctionValue (ModelHasBlock PlayerREF \"Foo\\Bar\")"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"Foo\\Bar\" \"x\")"), n(4.0));
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"BranchB\\SharedLeaf\" 7 0 0 0 0");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"BranchA\\SharedLeaf\" \"x\")"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"BranchB\\SharedLeaf\" \"x\")"), n(7.0));
+    let edits = g.scene.take_edits();
+    assert!(edits.iter().any(|e| matches!(e.clone().into_model().1, fnv_game::nif_blocks::SceneEdit::Translation { node, .. } if node == "BranchB\\SharedLeaf")), "{edits:?}");
+    // Mode 2 under zero-scale parent must not mutate or queue an edit.
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"BranchZero\\SharedLeaf\" 50 0 0 0 2");
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"BranchZero\\SharedLeaf\" \"x\")"), n(3.0));
+    assert!(g.scene.take_edits().is_empty());
+    // Mode 2 under rotated (90 deg Z) + scaled (2x) parent: world (0, 20, 0) -> local (10, 0, 0) or (-10, 0, 0), check round-trip world pos!
+    q(&mut g, "PlayerREF.SetNifBlockTranslation \"BranchA\\SharedLeaf\" 0 20 0 0 2");
+    let wx = match q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"BranchA\\SharedLeaf\" \"x\" 1)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let wy = match q(&mut g, "SetFunctionValue (PlayerREF.GetNifBlockTranslation \"BranchA\\SharedLeaf\" \"y\" 1)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!((wx - 0.0).abs() < 1e-3 && (wy - 20.0).abs() < 1e-3, "world=({wx}, {wy})");
+    // 8. Two-tick SyncPosAlt contract (jippp_05 static XMarker capture):
+    //    - Same tick: snaps immediately to target root pos (X=0, Z=0), preserving angle (33).
+    //    - Next tick: tracks named node (BranchB at X=10), ignores arg4 (Z=0), preserves angle (33).
+    //    - ModSyncedPos displaces from node in world axes, preserves angle, clears IsSynchronized;
+    //      a second ModSyncedPos without reattaching is a no-op.
+    //    - Unknown node ("NoSuchNodeXYZ") stays at target root pos (X=0) preserving angle on
+    //      SyncPosAlt, while classic SynchronizePosition keeps main's no-fallback behavior.
+    q(&mut g, "PlayerREF.SetAngleEx 0 0 0\nTestBoxRef.SetPos X 200\nTestBoxRef.SetAngleEx 0 0 33");
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 4 PlayerREF \"BranchB\" 5)"), n(1.0));
+    let x_same = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let az_same = match q(&mut g, "SetFunctionValue (TestBoxRef.GetAngle Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!(x_same.abs() < 1e-3 && (az_same - 33.0).abs() < 1e-2, "same-tick root snap & preserved angle: x={x_same} az={az_same}");
+    g.jip13_tick();
+    let x0 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let z0 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let az0 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetAngle Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!((x0 - 10.0).abs() < 1e-3 && z0.abs() < 1e-3, "next-tick BranchB & arg4 ignored: x0={x0} z0={z0}");
+    assert!((az0 - 33.0).abs() < 1e-2, "angle preserved on next tick: az0={az0}");
+    q(&mut g, "TestBoxRef.ModSyncedPos 10 0 0 0");
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsSynchronized)"), n(0.0));
+    let x1 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let y1 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos Y)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let z1 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let az1 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetAngle Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!((x1 - 20.0).abs() < 1e-3 && y1.abs() < 1e-3 && z1.abs() < 1e-3, "world-axis offset from BranchB: ({x1}, {y1}, {z1})");
+    assert!((az1 - 33.0).abs() < 1e-2, "rotation preserved: az1={az1}");
+    // Second ModSyncedPos without reattaching is a no-op.
+    q(&mut g, "TestBoxRef.ModSyncedPos 20 0 0 0");
+    let x2 = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!((x2 - 20.0).abs() < 1e-3, "second ModSyncedPos must be no-op: x2={x2}");
+    // Unknown node name ("NoSuchNodeXYZ") falls back to target root pos & preserves angle.
+    q(&mut g, "PlayerREF.SetAngleEx 0 0 75\nTestBoxRef.SetPos X 50\nTestBoxRef.SetAngleEx 0 0 33");
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt 4 PlayerREF \"NoSuchNodeXYZ\" 0)"), n(1.0));
+    g.jip13_tick();
+    let x_unk = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    let az_unk = match q(&mut g, "SetFunctionValue (TestBoxRef.GetAngle Z)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!(x_unk.abs() < 1e-3 && (az_unk - 33.0).abs() < 1e-2, "unknown node root fallback: x={x_unk} az={az_unk}");
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SyncPosAlt)"), n(1.0));
+    // Classic SynchronizePosition does NOT fall back to target root when the node is absent.
+    q(&mut g, "TestBoxRef.SetPos X 50\nTestBoxRef.SynchronizePosition PlayerREF 1 0 \"NoSuchNodeXYZ\"");
+    g.jip13_tick();
+    let x_cl = match q(&mut g, "SetFunctionValue (TestBoxRef.GetPos X)") { XVal::Num(v) => v, o => panic!("{o:?}") };
+    assert!((x_cl - 50.0).abs() < 1e-3, "classic SynchronizePosition preserves no-fallback: x_cl={x_cl}");
+    q(&mut g, "TestBoxRef.SynchronizePosition");
     // A control's key and mouse button; a pad's is unbound.
     assert_eq!(q(&mut g, "SetFunctionValue (GetControlCodeByID 7 0)"), q(&mut g, "SetFunctionValue (GetControl 7 0)"));
     assert_eq!(q(&mut g, "SetFunctionValue (GetControlCodeByID 7 2)"), n(-1.0));
@@ -459,6 +826,80 @@ fn clocks_add_up_frames_of_changing_length() {
 }
 
 #[test]
+fn update3d_uses_the_calling_reference_and_coalesces_the_shared_queue() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "PlayerREF.Update3D");
+    assert!(g.take_rebuild_3d().is_empty());
+    q(&mut g, "TestBoxRef.Update3D\nTestBoxRef.Update3D");
+    assert_eq!(g.take_rebuild_3d(), [FormId(BOX_REF)]);
+    q(&mut g, "TestBoxRef2.QueueRef3D\nTestBoxRef2.Update3D\nTestBoxRef.DeferRefUpdate3D 1");
+    g.tick();
+    assert_eq!(g.take_rebuild_3d(), [FormId(BOX_REF2), FormId(BOX_REF)]);
+    g.tick();
+    assert!(g.take_rebuild_3d().is_empty());
+}
+
+#[test]
+fn update3d_preserves_model_overrides_and_skips_disabled_references() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, r#"TestBoxRef.SetRefrModelPath "Test\Other.nif""#);
+    q(&mut g, "TestBoxRef.Update3D");
+    assert_eq!(g.take_rebuild_3d(), [FormId(BOX_REF)]);
+    assert_eq!(g.ref_model(FormId(BOX_REF)), Some(Some(r"Test\Other.nif")));
+    assert_eq!(g.ref_model(FormId(BOX_REF2)), None);
+    q(&mut g, "TestBoxRef.Disable\nTestBoxRef.Update3D");
+    assert!(g.take_rebuild_3d().is_empty());
+}
+
+#[test]
+fn setrefrmodelpath_updates_getmodelpath_immediately_and_restores_on_empty_or_omitted() {
+    let f = fixture();
+    let mut g = game(&f);
+
+    // Baseline base and reference paths.
+    assert_eq!(q(&mut g, "SetFunctionValue (GetModelPath TestBox)"), s(r"Test\Box.nif"));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"Test\Box.nif"));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.GetModelPath)"), s(r"Test\Box.nif"));
+
+    // SetRefrModelPath returns 0 and immediately updates GetModelPath before Update3D,
+    // preserving the verbatim string while keeping base and sibling refs isolated.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (TestBoxRef.SetRefrModelPath "meshes\nvf_test\probe_a.nif")"#), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"meshes\nvf_test\probe_a.nif"));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetModelPath TestBoxRef)"), s(r"meshes\nvf_test\probe_a.nif"));
+    assert_eq!(g.ref_model(FormId(BOX_REF)), Some(Some(r"nvf_test\probe_a.nif")));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetModelPath TestBox)"), s(r"Test\Box.nif"));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.GetModelPath)"), s(r"Test\Box.nif"));
+
+    // Updating without leading meshes\ stores verbatim string for GetModelPath too.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (TestBoxRef.SetRefrModelPath "nvf_test\probe_b.nif")"#), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"nvf_test\probe_b.nif"));
+
+    // Empty string returns 0 and restores GetModelPath to the base model path.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (TestBoxRef.SetRefrModelPath "")"#), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"Test\Box.nif"));
+    assert_eq!(g.ref_model(FormId(BOX_REF)), Some(None));
+
+    // Omitted argument returns 0 and restores GetModelPath to the base model path.
+    q(&mut g, r#"TestBoxRef.SetRefrModelPath "nvf_test\probe_c.nif""#);
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"nvf_test\probe_c.nif"));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.SetRefrModelPath)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"Test\Box.nif"));
+    assert_eq!(g.ref_model(FormId(BOX_REF)), Some(None));
+
+    // Post-Update3D empty-string clear: currently clears immediately in NVForever
+    // (open post-Update3D question documented in jip-last-14.md).
+    q(&mut g, r#"TestBoxRef.SetRefrModelPath "nvf_test\probe_d.nif""#);
+    q(&mut g, "TestBoxRef.Update3D");
+    assert_eq!(g.take_rebuild_3d(), [FormId(BOX_REF)]);
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"nvf_test\probe_d.nif"));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (TestBoxRef.SetRefrModelPath "")"#), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetModelPath)"), s(r"Test\Box.nif"));
+    assert_eq!(g.ref_model(FormId(BOX_REF)), Some(None));
+}
+
+#[test]
 fn vheyes_moon_stamps_and_queued_command() {
     files();
     let f = fixture();
@@ -502,6 +943,215 @@ fn vheyes_moon_stamps_and_queued_command() {
     assert_eq!(q(&mut g, "SetFunctionValue (GetGlobalTimeMultiplier)"), n(1.0));
     g.tick();
     assert_eq!(q(&mut g, "SetFunctionValue (GetGlobalTimeMultiplier)"), n(2.0));
+}
+
+#[test]
+fn vheyes_stored_ammo_getters_gate_on_engine_switches_and_do_not_prune_on_drop() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "SetWeaponAmmo TestAmmo TestGun\nPlayerREF.AddItem TestGun 1 1\nPlayerREF.AddItem TestAmmo 24 1");
+
+    let query_inv = |g: &mut Game, fn_name: &str| {
+        q(
+            g,
+            &format!(
+                "array_var a\nref r\nlet a := PlayerREF.GetInvRefsForItem TestGun\nlet r := a[0]\nSetFunctionValue (r.{fn_name})"
+            ),
+        )
+    };
+
+    // Base nvse_stewie_tweaks.ini alone must NOT enable VHeyes stored-ammo getters; only
+    // engine-published TweakSettings::keep_chosen_ammo / keep_chosen_ammo_include_count do.
+    assert!(g.mod_files.write_bytes("NVSE/Plugins/nvse_stewie_tweaks.ini", b"[Tweaks]\nbRememberWeaponAmmos = 1\n[Remember Weapon Ammos]\nbIncludeCount = 1\n"));
+    let chosen = std::collections::BTreeMap::from([(FormId(WEAPON), FormId(AMMO))]);
+    g.sync_stored_ammo_types(&chosen);
+    g.set_stored_ammo_rounds(FormId(WEAPON), 9);
+
+    // Script EquipItem alone does not fabricate stale counts or bypass the engine switch.
+    q(&mut g, "PlayerREF.EquipItem TestGun 0 1");
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoRounds"), n(-1.0));
+    assert_eq!(query_inv(&mut g, "GetStoredClip"), n(-1.0));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoType"), XVal::Ref(0));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmo"), XVal::Ref(0));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoForm"), XVal::Ref(0));
+
+    // Bare, PlayerREF, and placed non-weapon ref return -1 / 0 even when both switches are on.
+    g.set_remember_weapon_ammos(true);
+    g.set_remember_weapon_ammo_count(true);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetStoredAmmoRounds)"), n(-1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.GetStoredAmmoRounds)"), n(-1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetStoredAmmoType)"), XVal::Ref(0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.GetStoredAmmo)"), XVal::Ref(0));
+
+    // With keep_chosen_ammo=true and bIncludeCount=false: type answers, count returns -1.
+    g.set_remember_weapon_ammo_count(false);
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoType"), XVal::Ref(AMMO));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmo"), XVal::Ref(AMMO));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoForm"), XVal::Ref(AMMO));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoRounds"), n(-1.0));
+    assert_eq!(query_inv(&mut g, "GetStoredClip"), n(-1.0));
+
+    // With keep_chosen_ammo=false and bIncludeCount=true: both return 0 / -1.
+    g.set_remember_weapon_ammos(false);
+    g.set_remember_weapon_ammo_count(true);
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoType"), XVal::Ref(0));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoRounds"), n(-1.0));
+    assert_eq!(query_inv(&mut g, "GetStoredClip"), n(-1.0));
+
+    // With both switches on: both type and engine-published rounds answer.
+    g.set_remember_weapon_ammos(true);
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoRounds"), n(9.0));
+    assert_eq!(query_inv(&mut g, "GetStoredClip"), n(9.0));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoType"), XVal::Ref(AMMO));
+
+    // Stored entries survive unequip, drop, and removal (no inventory pruning, matching
+    // Combat::chosen_ammo).
+    q(&mut g, "PlayerREF.UnequipItem TestGun 0 1\nPlayerREF.Drop TestGun 1\nPlayerREF.AddItem TestGun 1 1");
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoType"), XVal::Ref(AMMO));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmo"), XVal::Ref(AMMO));
+    assert_eq!(query_inv(&mut g, "GetStoredAmmoRounds"), n(9.0));
+}
+
+#[test]
+fn vheyes_stored_ammo_ignores_npc_inventory_and_returns_no_data_without_engine_counts() {
+    const NPC_BASE: u32 = 0x903;
+    const NPC_REF: u32 = 0x904;
+
+    let mut dnam = vec![0u8; 204];
+    dnam[104..108].copy_from_slice(&38u32.to_le_bytes());
+    let weap_data = [&10i32.to_le_bytes()[..], &100i32.to_le_bytes(), &0.5f32.to_le_bytes(), &10i16.to_le_bytes(), &[8u8]].concat();
+    let ammo = record(b"AMMO", 0, AMMO, &[sub(b"EDID", z("AmmoFirst"))]);
+    let weap = record(
+        b"WEAP",
+        0,
+        WEAPON,
+        &[
+            sub(b"EDID", z("ListGun")),
+            sub(b"DATA", weap_data),
+            sub(b"DNAM", dnam),
+            sub(b"NAM0", AMMO.to_le_bytes().to_vec()),
+        ],
+    );
+    let npc = record(b"NPC_", 0, NPC_BASE, &[sub(b"EDID", z("TestNpc"))]);
+    let inside = record(b"CELL", 0, INSIDE, &[sub(b"EDID", z("TestCell")), sub(b"DATA", vec![1])]);
+    let npc_ref = record(b"ACHR", 0, NPC_REF, &[sub(b"EDID", z("TestNpcRef")), sub(b"NAME", NPC_BASE.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]);
+    let children = group(INSIDE.to_le_bytes(), 6, &group(INSIDE.to_le_bytes(), 9, &npc_ref));
+    let bytes = [
+        tes4(),
+        top(b"AMMO", &ammo),
+        top(b"WEAP", &weap),
+        top(b"NPC_", &[record(b"NPC_", 0, FormId::PLAYER_BASE.0, &[sub(b"EDID", z("Player"))]), npc].concat()),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[inside, children].concat()))),
+    ]
+    .concat();
+    let plugins = vec![Plugin::parse(&bytes, "AmmoTest.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let table = FunctionTable::load(&p).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = fnv_extender::new_game(&data, world, GameConfig { strict: true, ..GameConfig::default() });
+    g.player_entered(Some(FormId(INSIDE)));
+    g.set_remember_weapon_ammos(true);
+    g.set_remember_weapon_ammo_count(true);
+    g.sync_stored_ammo_types(&std::collections::BTreeMap::from([(FormId(WEAPON), FormId(AMMO))]));
+
+    // Player weapon with engine-published ammo type but no engine-published round count
+    // returns the ammo form and -1 ("no data") for rounds even after script EquipItem.
+    q(&mut g, "PlayerREF.AddItem ListGun 1 1\nPlayerREF.AddItem AmmoFirst 16 1\nPlayerREF.EquipItem ListGun 0 1");
+    assert_eq!(
+        q(&mut g, "array_var a\nref r\nlet a := PlayerREF.GetInvRefsForItem ListGun\nlet r := a[0]\nSetFunctionValue (r.GetStoredAmmoRounds)"),
+        n(-1.0)
+    );
+    assert_eq!(
+        q(&mut g, "array_var a\nref r\nlet a := PlayerREF.GetInvRefsForItem ListGun\nlet r := a[0]\nSetFunctionValue (r.GetStoredAmmo)"),
+        XVal::Ref(AMMO)
+    );
+
+    // NPC-owned weapon inventory ref always returns -1 / 0 even when the player has a stored entry.
+    q(&mut g, "TestNpcRef.AddItem ListGun 1 1\nTestNpcRef.AddItem AmmoFirst 20 1\nTestNpcRef.EquipItem ListGun 0 1");
+    assert_eq!(
+        q(&mut g, "array_var a\nref r\nlet a := TestNpcRef.GetInvRefsForItem ListGun\nlet r := a[0]\nSetFunctionValue (r.GetStoredAmmoRounds)"),
+        n(-1.0)
+    );
+    assert_eq!(
+        q(&mut g, "array_var a\nref r\nlet a := TestNpcRef.GetInvRefsForItem ListGun\nlet r := a[0]\nSetFunctionValue (r.GetStoredAmmo)"),
+        XVal::Ref(0)
+    );
+}
+
+#[test]
+fn vheyes_clone_queue_count_midclone_and_guards() {
+    let f = fixture();
+    let mut g = game(&f);
+    // At rest: queue count is 0 and IsRefMidClone is 0 on bare, player, and placed refs.
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (PlayerREF.IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(0.0));
+
+    // QueueRefCloneHard and DeferRefUpdate3D do not enter the active clone queue immediately.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.QueueRefCloneHard)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.DeferRefUpdate3D 1)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(0.0));
+
+    // QueueRef3D enqueues the reference, sets IsRefMidClone, and blocks DetachRef3D/DeferRefUpdate3D.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.QueueRef3D)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.DetachRef3D)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.DeferRefUpdate3D 1)"), n(0.0));
+
+    // Duplicate QueueRef3D returns 1 without incrementing count; a second ref increments to 2.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.QueueRef3D)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.QueueRef3D)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(2.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.IsRefMidClone)"), n(1.0));
+
+    // While the clone queue is non-empty, vheyes_tick holds deferred entries until settled.
+    g.tick();
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(2.0));
+    assert_eq!(g.take_rebuild_3d(), vec![FormId(BOX_REF), FormId(BOX_REF2)]);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.DetachRef3D)"), n(1.0));
+
+    // Once settled, the next tick flushes the previously deferred entry into rebuild
+    // without re-entering clone_queue.
+    g.tick();
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(0.0));
+    assert_eq!(g.take_rebuild_3d(), vec![FormId(BOX_REF)]);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+
+    // Ordinary Update3D traffic in rebuild must NOT masquerade as a VHeyes clone,
+    // must NOT block DetachRef3D/DeferRefUpdate3D, and must NOT starve deferred flushes.
+    q(&mut g, "TestBoxRef.Update3D");
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.DetachRef3D)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.DeferRefUpdate3D 1)"), n(1.0));
+    g.tick();
+    assert_eq!(g.take_rebuild_3d(), vec![FormId(BOX_REF), FormId(BOX_REF2)]);
+
+    // Per-reference gating: TestBoxRef being in clone_queue must NOT block an
+    // independent reference (TestBoxRef2) from flushing on vheyes_tick without draining.
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.QueueRef3D)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.DeferRefUpdate3D 1)"), n(1.0));
+    g.tick();
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef.IsRefMidClone)"), n(1.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (TestBoxRef2.IsRefMidClone)"), n(0.0));
+    assert_eq!(g.take_rebuild_3d(), vec![FormId(BOX_REF), FormId(BOX_REF2)]);
+    assert_eq!(q(&mut g, "SetFunctionValue (GetRefCloneQueueCount)"), n(0.0));
 }
 
 #[test]
@@ -656,6 +1306,61 @@ fn clear_file_cache_reports_whether_a_matching_entry_was_evicted() {
     assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "Other.ini" 0)"#), n(0.0));
     assert_eq!(q(&mut g, r#"SetFunctionValue (CloseFileSO "OwnedLocal.ini" 0)"#), n(1.0));
     assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "OwnedLocal.ini" 0)"#), n(0.0));
+}
+
+#[test]
+fn clear_file_cache_honors_to_clear_type_for_ini_and_json() {
+    files();
+    let f = fixture();
+    let mut g = game(&f);
+    // Prime INI cache with a cache-only key (not on disk) and JSON cache with a cache-only edit.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrCreate_Cached "Main:OnlyCache" "OwnedLocal.ini" 77)"#), n(77.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 22 "OwnedCacheType.json" "/k" 0 0 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "OwnedCacheType.json" "/k" 0 1)"#), n(22.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 88 "OwnedCacheType.json" "/k" 0 1 0)"#), n(1.0));
+    // Wrong cache type or unknown type evicts neither and returns 0.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "OwnedLocal.ini" 1)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrDefault_Cached "Main:OnlyCache" "OwnedLocal.ini" 0)"#), n(77.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "OwnedCacheType.json" 0)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "OwnedCacheType.json" "/k" 0 1)"#), n(88.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "OwnedLocal.ini" 2)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (CloseFileSO "OwnedCacheType.json" 2)"#), n(0.0));
+    // Matching cache type evicts only that cache and re-reads disk values.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "OwnedLocal.ini" 0)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrDefault_Cached "Main:OnlyCache" "OwnedLocal.ini" 0)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "OwnedCacheType.json" "/k" 0 1)"#), n(88.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (CloseFileSO "OwnedCacheType.json" 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (CloseFileSO "OwnedCacheType.json" 1)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "OwnedCacheType.json" "/k" 0 1)"#), n(22.0));
+}
+
+#[test]
+fn clear_file_cache_uses_exact_canonical_key_without_suffix_collision() {
+    files();
+    let f = fixture();
+    let mut g = game(&f);
+    // Prime suffix-colliding INI entries: a.ini, data.ini, and sub/a.ini.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrCreate_Cached "Main:V" "a.ini" 11)"#), n(11.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrCreate_Cached "Main:V" "data.ini" 22)"#), n(22.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrCreate_Cached "Main:V" "sub/a.ini" 33)"#), n(33.0));
+    // Clearing a.ini must NOT evict data.ini or sub/a.ini.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "a.ini" 0)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrDefault_Cached "Main:V" "a.ini" 0)"#), n(0.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrDefault_Cached "Main:V" "data.ini" 0)"#), n(22.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (GetINIFloatOrDefault_Cached "Main:V" "sub/a.ini" 0)"#), n(33.0));
+
+    // Prime suffix-colliding JSON entries: a.json, data.json, and sub/a.json.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 1 "a.json" "/k" 0 0 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 2 "data.json" "/k" 0 0 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 3 "sub/a.json" "/k" 0 0 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 101 "a.json" "/k" 0 1 0)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 202 "data.json" "/k" 0 1 0)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (WriteToJSON 303 "sub/a.json" "/k" 0 1 0)"#), n(1.0));
+    // Clearing a.json must NOT evict data.json or sub/a.json.
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ClearFileCacheShowOff "a.json" 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "a.json" "/k" 0 1)"#), n(1.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "data.json" "/k" 0 1)"#), n(202.0));
+    assert_eq!(q(&mut g, r#"SetFunctionValue (ReadFromJSON "sub/a.json" "/k" 0 1)"#), n(303.0));
 }
 
 #[test]
@@ -845,6 +1550,43 @@ fn play_animation_path_stops_at_its_reported_end() {
     for _ in 0..7 { g.tick(); }
     assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(0.0));
     assert!(g.anim_paths.sequences.is_empty());
+}
+
+/// Lengths and speeds where `length / speed * speed` rounds to just under the length: the
+/// time held at the clip's end still counts as the end.
+#[test]
+fn play_animation_path_stops_when_its_end_does_not_divide_evenly() {
+    use fnv_extender::nvse_knvse::SequenceInfo;
+    files();
+    let f = fixture();
+    for (end, frequency) in [(0.9, 1.2), (1.8, 1.5), (1.5, 0.7)] {
+        assert!(end / frequency * frequency < end, "a length that rounds short");
+        let mut g = game(&f);
+        g.cfg.frame_seconds = 0.1;
+        g.set_sequence_info("test\\b.kf",SequenceInfo {name:"Uneven".into(),accum_root:String::new(),frequency,begin:0.0,end,cycle:2,text_keys:vec![]});
+        assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.PlayAnimationPath \"test\\b.kf\" 1)"),n(1.0));
+        for _ in 0..40 { g.tick(); }
+        assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(0.0),"{end} s at {frequency}");
+        assert!(g.anim_paths.sequences.is_empty());
+    }
+}
+
+/// Realtime Pip-Boy Map: an ActivateAnim'd play-once clip holds at its end, and its time
+/// reads the clip's end exactly, so `GetAnimCurrentTime … == 2` lowers the Pip-Boy.
+#[test]
+fn activated_clamp_clip_time_holds_at_its_end() {
+    use fnv_extender::nvse_knvse::SequenceInfo;
+    files();
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.frame_seconds = 0.1;
+    g.set_sequence_info("test\\b.kf",SequenceInfo {name:"Check".into(),accum_root:String::new(),frequency:1.0,begin:0.0,end:0.25,cycle:2,text_keys:vec![]});
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.ActivateAnim \"test\\b.kf\" 1)"),n(1.0));
+    for _ in 0..10 { g.tick(); }
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(1.0));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.GetAnimCurrentTime \"test\\b.kf\" 2)"),n(0.25));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.DeactivateAnim \"test\\b.kf\")"),n(1.0));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(0.0));
 }
 
 #[test]
@@ -1865,4 +2607,87 @@ fn smooth_ironsights_value_shims_round_trip_and_reset_on_new_session() {
     let mut g_reloaded = game(&f);
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (GetSmoothIronsightsValue 0)"), n(0.0));
     assert_eq!(q(&mut g_reloaded, "SetFunctionValue (GSIV 1)"), n(0.0));
+}
+
+#[test]
+fn comparenames_handles_sign_case_null_unnamed_overrides_and_clones() {
+    let cell = record(b"CELL", 0, 0x300, &[sub(b"EDID", z("CmpCell"))]);
+    let refs = [
+        record(b"REFR", 0x0400, 0x310, &[sub(b"EDID", z("RefA")), sub(b"NAME", 0x200u32.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]),
+        record(b"REFR", 0x0400, 0x311, &[sub(b"EDID", z("RefUnnamed")), sub(b"NAME", 0x203u32.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])]),
+    ]
+    .concat();
+    let children = group(0x300u32.to_le_bytes(), 6, &group(0x300u32.to_le_bytes(), 9, &refs));
+    let base_bytes = [
+        tes4(),
+        top(
+            b"MISC",
+            &[
+                record(b"MISC", 0, 0x200, &[sub(b"EDID", z("ItemA")), sub(b"FULL", z("Beta"))]),
+                record(b"MISC", 0, 0x201, &[sub(b"EDID", z("ItemB")), sub(b"FULL", z("Gamma"))]),
+                record(b"MISC", 0, 0x202, &[sub(b"EDID", z("ItemALower")), sub(b"FULL", z("BETA"))]),
+                record(b"MISC", 0, 0x203, &[sub(b"EDID", z("ItemUnnamed"))]),
+            ]
+            .concat(),
+        ),
+        top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat()))),
+    ]
+    .concat();
+    let over_tes4 = record(
+        b"TES4",
+        0,
+        0,
+        &[
+            sub(b"HEDR", [1.34f32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()].concat()),
+            sub(b"MAST", z("CmpBase.esm")),
+            sub(b"DATA", vec![0; 8]),
+        ],
+    );
+    // Winning override reverses alphabetical order vs base ("Gamma" > "Beta" becomes "Aardvark" < "Beta").
+    let over_bytes = [
+        over_tes4,
+        top(b"MISC", &record(b"MISC", 0, 0x201, &[sub(b"EDID", z("ItemB")), sub(b"FULL", z("Aardvark"))])),
+    ]
+    .concat();
+    let plugins = [
+        Plugin::parse(&base_bytes, "CmpBase.esm".into()).unwrap(),
+        Plugin::parse(&over_bytes, "CmpOverride.esp".into()).unwrap(),
+    ];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+    let j: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    let table = FunctionTable::load(&p).unwrap();
+    let forms = FormStore::build(&lo, &schema);
+    let refs = RefTable::build(&lo, &schema);
+    let data = GameData::build(&lo, &schema, table, &j, &refs);
+    let f = Fixture { data, forms, refs };
+    let mut g = game(&f);
+
+    // Sign convention (args[1] vs args[0]), calling-ref default, case-folding, and winning-override reversal
+    // (before any runtime SetName, so ignoring the winning override would flip these signs).
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemA ItemA)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemA ItemB)"), n(-1.0)); // "Aardvark" < "Beta"
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemB ItemA)"), n(1.0)); // "Beta" > "Aardvark"
+    assert_eq!(q(&mut g, "SetFunctionValue (RefA.CompareNames ItemB)"), n(1.0)); // placed "Beta" > "Aardvark"
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemA ItemALower)"), n(0.0)); // "BETA" == "Beta"
+
+    // Live-observed null controls (fix_cmp_01_comparenames).
+    assert_eq!(q(&mut g, "ref rNull\nlet rNull := 0\nSetFunctionValue (CompareNames rNull rNull)"), n(0.0));
+    assert_eq!(q(&mut g, "ref rNull\nlet rNull := 0\nSetFunctionValue (CompareNames rNull ItemA)"), n(0.0));
+    assert_eq!(q(&mut g, "ref rNull\nlet rNull := 0\nSetFunctionValue (CompareNames ItemA rNull)"), n(-2.0));
+    assert_eq!(q(&mut g, "ref rNull\nlet rNull := 0\nSetFunctionValue (RefA.CompareNames rNull)"), n(0.0));
+    assert_eq!(q(&mut g, "ref rNull\nlet rNull := 0\nSetFunctionValue (RefA.CompareNames ItemA rNull)"), n(-2.0));
+
+    // Live-observed unnamed controls (fix_cmp_01_comparenames).
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemUnnamed ItemA)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemA ItemUnnamed)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemUnnamed ItemUnnamed)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (RefA.CompareNames ItemUnnamed)"), n(0.0));
+    assert_eq!(q(&mut g, "SetFunctionValue (RefUnnamed.CompareNames ItemA)"), n(0.0));
+
+    // TempCloneForm inherits base FULL, and runtime SetName flips ordering cleanly.
+    assert_eq!(q(&mut g, "ref cA\nlet cA := TempCloneForm ItemA\nSetFunctionValue (CompareNames ItemB cA)"), n(1.0)); // "Beta" > "Aardvark"
+    q(&mut g, r#"SetName "Zeta" ItemB"#);
+    assert_eq!(q(&mut g, "SetFunctionValue (CompareNames ItemA ItemB)"), n(1.0)); // "Zeta" > "Beta"
 }

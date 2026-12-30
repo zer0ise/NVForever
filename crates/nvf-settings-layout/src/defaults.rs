@@ -3,7 +3,7 @@
 //! player can set things up before the first start [design: #9903].
 //!
 //! [`DEFAULT_MENU`] is generated from the game's own registry, built in a test without game
-//! data (`engine/nvforever/src/settings/default_menu.rs`), which fails when a row's kind,
+//! data (`engine/nvforever/src/platform_rows/default_menu.rs`), which fails when a row's kind,
 //! words or default no longer match the file and says how to write it again.
 
 use crate::menu::Menu;

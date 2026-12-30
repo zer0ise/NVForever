@@ -470,7 +470,7 @@ impl App {
                     c.go(None);
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut c.find).hint_text(if c.all { "Search everything" } else { "Search conflicts" }).desired_width(200.0)).on_hover_text("Any words of its name or folder.");
+            ui.add(theme::text_line(&mut c.find).hint_text(if c.all { "Search everything" } else { "Search conflicts" }).desired_width(200.0)).on_hover_text("Any words of its name or folder.");
             for (kind, words) in [(Kind::Both, "Both"), (Kind::Models, "Models"), (Kind::Textures, "Textures")] {
                 if ui.add(theme::selectable(theme::Kind::Regular, c.kind == kind, RichText::new(words).small())).clicked() {
                     c.kind = kind;

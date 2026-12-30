@@ -476,7 +476,7 @@ fn draw(
         Option<Res<State<crate::PlayState>>>,
         Option<Res<crate::script::ScriptState>>,
         Option<Res<crate::player::ViewDriven>>,
-        Option<Res<crate::kill_cam::KillCam>>,
+        Option<Res<crate::camera_hooks::KillCamState>>,
         Option<Res<crate::vats_mode::VatsMode>>,
         Res<Time<Real>>,
         Option<Res<crate::tweaks::TweakSettings>>,

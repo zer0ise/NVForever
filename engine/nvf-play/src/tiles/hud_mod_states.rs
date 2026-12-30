@@ -19,12 +19,11 @@ const EVERY: Duration = Duration::from_secs(2);
 const MOST: u32 = 6;
 
 /// Whether a laid-out tile has something to draw.
-fn has_content(ui: &Ui, item: &DrawItem) -> bool {
+fn has_content(item: &DrawItem) -> bool {
     match &item.kind {
         Kind::Image(image) => !image.filename.trim().is_empty(),
         Kind::Text(text) => !text.string.trim().is_empty(),
         Kind::Nif(nif) => !nif.filename.trim().is_empty(),
-        Kind::Rect => ["red", "green", "blue"].iter().any(|c| ui.tile(item.tile).get(c).is_some()),
         Kind::Hotrect => true,
         _ => false,
     }
@@ -42,7 +41,7 @@ pub(super) fn not_drawn(ui: &Ui, root: TileId, view: (f64, f64)) -> Option<Strin
         return Some(format!("visible 0 on {}", ui.path_of(id)));
     }
     let mut items = layout::layout_hud_overlay(ui, root, &|_, _, _| (1.0, 1.0), true);
-    items.retain(|i| has_content(ui, i));
+    items.retain(has_content);
     if items.is_empty() {
         // The first hidden tile inside, in the file's order.
         let mut stack = vec![root];
@@ -140,6 +139,7 @@ mod tests {
     fn each_way_a_mods_tile_stays_off_the_screen_is_named() {
         let picture = "<filename>b.dds</filename><width>20</width><height>20</height>";
         for (xml, says) in [
+            (format!(r#"<rect name="M"><red>255</red><alpha>255</alpha><width>20</width><height>20</height><image name="P"><visible>0</visible>{picture}</image></rect>"#), Some("nothing shown inside it, first visible 0 on HUDMainMenu/M/P")),
             (format!(r#"<rect name="M"><image name="P">{picture}</image></rect>"#), None),
             (format!(r#"<rect name="M"><visible>0</visible><image name="P">{picture}</image></rect>"#), Some("visible 0 on HUDMainMenu/M")),
             (format!(r#"<rect name="M"><rect name="Bar"><visible>0</visible><image name="P">{picture}</image></rect></rect>"#), Some("nothing shown inside it, first visible 0 on HUDMainMenu/M/Bar")),

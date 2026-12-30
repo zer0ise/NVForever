@@ -47,6 +47,9 @@ DIFFERENCES: tuple[tuple[str, str], ...] = (
     ("--data <Data>",
      "names the game's Data folder on the command line instead of the INI's [Game] Path (the "
      "same install); it also keeps player reports off, which never come from a session's runs"),
+    ("--data <view>",
+     "for `plain_data = true`: a folder of links to the game's masters and archives, without "
+     "what mods left loose in this machine's Data (smoke/dataview.py, #7901)"),
     ("--run-seconds <n>",
      "the launch ends by itself (not for the modes that end by themselves: a benchmark, the "
      "settings sweep)"),

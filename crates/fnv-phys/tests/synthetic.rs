@@ -2118,6 +2118,36 @@ fn explosions_push_dynamic_bodies_away() {
     assert!((w.ref_bodies(2)[0].translation[0] - far[0]).abs() < 0.01);
 }
 
+/// #10431: a blast at a place that is no number pushed (and lost) every loose object.
+#[test]
+fn a_blast_at_no_place_pushes_nothing() {
+    let mut w = ground();
+    for i in 0..4u8 {
+        w.add_ref(&at(1 + u32::from(i), [60.0 * f32::from(i), 0.0, 6.0]), &[object(boxed([6.0, 6.0, 6.0]), Motion::Dynamic)]);
+    }
+    for _ in 0..30 {
+        w.step();
+    }
+    let rest: Vec<_> = (1..=4).map(|id| w.ref_bodies(id)[0].translation).collect();
+    for (centre, radius, speed) in [
+        ([f32::NAN; 3], 300.0, 400.0),
+        ([0.0, 0.0, f32::NAN], 300.0, 400.0),
+        ([f32::INFINITY, 0.0, 6.0], 300.0, 400.0),
+        ([0.0, 0.0, 6.0], f32::NAN, 400.0),
+        ([0.0, 0.0, 6.0], 300.0, f32::NAN),
+    ] {
+        assert_eq!(w.push_dynamic(centre, radius, speed), 0, "{centre:?} {radius} {speed}");
+    }
+    for _ in 0..30 {
+        w.step();
+    }
+    for (id, was) in (1..=4).zip(&rest) {
+        let now = w.ref_bodies(id)[0].translation;
+        assert!(now.iter().zip(was).all(|(a, b)| (a - b).abs() < 0.01), "{id}: {was:?} -> {now:?}");
+    }
+    assert!(w.push_dynamic([0.0, 0.0, 6.0], 300.0, 400.0) > 0, "a blast at a place still pushes");
+}
+
 /// #4917: a picked White Horse Nettle's body (one 45 kg box on its end, on the Non
 /// Collidable layer) stays where it was placed: a character walks through it, a blast
 /// beside it and a crate dropped on it leave it be, and the crate falls through to the
@@ -2467,6 +2497,156 @@ fn clutter_added_asleep_falls_when_its_support_is_removed() {
     }
     let z = w.ref_bodies(0x99)[0].translation[2];
     assert!(z < 250.0, "the box fell once its support was gone: z = {z}");
+}
+
+/// #9337: a box asleep on a shelf; another on that box. Once settled the shelf is disabled.
+fn stack_on_a_shelf() -> PhysWorld {
+    let mut w = ground();
+    w.add_ref(&at(0x9C, [100.0, 100.0, 290.0]), &[object(boxed([50.0, 50.0, 10.0]), Motion::Static)]);
+    add_asleep(&mut w, 0x99, [100.0, 100.0, 305.0], [5.0, 5.0, 5.0]);
+    add_asleep(&mut w, 0x9A, [100.0, 100.0, 315.0], [5.0, 5.0, 5.0]);
+    for _ in 0..10 {
+        w.step();
+    }
+    w
+}
+
+fn height(w: &PhysWorld, id: u32) -> f32 {
+    w.ref_bodies(id)[0].translation[2]
+}
+
+#[test]
+fn what_lies_on_a_disabled_support_stays_in_the_air_until_pushed() {
+    for query_first in [false, true] {
+        let mut w = stack_on_a_shelf();
+        assert!(w.remove_ref_leaving_rest(0x9C));
+        if query_first {
+            let _ = down(&mut w, 0.0, 0.0);
+        }
+        for _ in 0..600 {
+            w.step();
+        }
+        for (id, z) in [(0x99, 305.0), (0x9A, 315.0)] {
+            assert!(w.ref_bodies(id)[0].sleeping && (height(&w, id) - z).abs() < 1e-3, "{id:X}: {:?}", w.ref_bodies(id));
+        }
+        // A push afterwards makes it fall.
+        let p = w.ref_bodies(0x99)[0].translation;
+        assert!(w.push_ref(0x99, p, [10.0, 0.0, 0.0], 1000.0).is_some());
+        for _ in 0..120 {
+            w.step();
+        }
+        assert!(height(&w, 0x99) < 50.0, "pushed, it fell: {}", height(&w, 0x99));
+    }
+}
+
+#[test]
+fn what_lies_on_a_disabled_loose_support_does_not_move_at_all() {
+    // The support is a loose thing asleep too, as the pot under a bucket: a body of the
+    // same island, which has to be split after losing it. None may take a step meanwhile.
+    // Two things lie on it, and a third beside the support touches it.
+    for settled in [false, true] {
+        for query_first in [false, true] {
+            let mut w = ground();
+            w.add_ref(&at(0x9C, [100.0, 100.0, 250.0]), &[object(boxed([60.0, 60.0, 10.0]), Motion::Static)]);
+            add_asleep(&mut w, 0x9B, [100.0, 100.0, 270.0], [15.0, 15.0, 10.0]);
+            add_asleep(&mut w, 0x99, [94.0, 100.0, 285.0], [5.0, 5.0, 5.0]);
+            add_asleep(&mut w, 0x9A, [106.0, 100.0, 285.0], [5.0, 5.0, 5.0]);
+            add_asleep(&mut w, 0x98, [120.0, 100.0, 265.0], [5.0, 5.0, 5.0]);
+            if settled {
+                // Struck, and come to rest by themselves.
+                w.wake_ref(0x9B);
+            }
+            for _ in 0..600 {
+                w.step();
+            }
+            let ids = [0x98, 0x99, 0x9A];
+            let before = ids.map(|id| w.ref_bodies(id)[0]);
+            assert!(before.iter().all(|b| b.sleeping), "{before:?}");
+            assert!(w.remove_ref_leaving_rest(0x9B));
+            if query_first {
+                let _ = down(&mut w, 0.0, 0.0);
+            }
+            for step in 0..60 {
+                w.step();
+                for (id, b) in ids.iter().zip(&before) {
+                    let now = w.ref_bodies(*id)[0];
+                    assert!(now.sleeping && now.translation == b.translation, "settled {settled}, {id:X} after step {step}: {now:?}, was {b:?}");
+                }
+                assert_eq!(w.island_split(), None);
+            }
+            // Struck, it falls.
+            assert!(w.push_ref(0x99, before[1].translation, [-10.0, 0.0, 0.0], 1000.0).is_some());
+            for _ in 0..120 {
+                w.step();
+            }
+            assert!(height(&w, 0x99) < before[1].translation[2] - 5.0);
+        }
+    }
+}
+
+#[test]
+fn a_body_coming_to_rest_on_a_support_stays_when_that_is_disabled() {
+    // Dropped awake and settled by the physics, not placed asleep: the hat of the
+    // measurement.
+    let mut w = ground();
+    w.add_ref(&at(0x9C, [100.0, 100.0, 290.0]), &[object(boxed([50.0, 50.0, 10.0]), Motion::Static)]);
+    w.add_ref(&at(0x99, [100.0, 100.0, 320.0]), &[object(boxed([5.0, 5.0, 5.0]), Motion::Dynamic)]);
+    for _ in 0..600 {
+        w.step();
+    }
+    let rest = w.ref_bodies(0x99)[0];
+    assert!(rest.sleeping, "{rest:?}");
+    assert!(w.remove_ref_leaving_rest(0x9C));
+    for _ in 0..600 {
+        w.step();
+    }
+    assert_eq!(w.ref_bodies(0x99)[0].translation, rest.translation);
+    // A body falling on it brings it down.
+    w.add_ref(&at(0x9B, [100.0, 100.0, 340.0]), &[object(boxed([5.0, 5.0, 5.0]), Motion::Dynamic)]);
+    for _ in 0..180 {
+        w.step();
+    }
+    assert!(height(&w, 0x99) < 50.0, "struck, it fell: {}", height(&w, 0x99));
+}
+
+#[test]
+fn a_support_taken_away_still_drops_what_lay_on_it() {
+    // Not measured in the original: as before #9337. Also when a second support of the
+    // same box is only disabled at the same moment, whichever goes first.
+    let shelves = || {
+        let mut w = stack_on_a_shelf();
+        w.add_ref(&at(0x9D, [100.0, 100.0, 290.0]), &[object(boxed([40.0, 40.0, 10.0]), Motion::Static)]);
+        for _ in 0..240 {
+            w.step();
+        }
+        assert!(w.ref_bodies(0x99)[0].sleeping && height(&w, 0x99) > 300.0);
+        w
+    };
+    let mut only = stack_on_a_shelf();
+    assert!(only.remove_ref(0x9C));
+    let mut taken_first = shelves();
+    assert!(taken_first.remove_ref(0x9C) && taken_first.remove_ref_leaving_rest(0x9D));
+    let mut disabled_first = shelves();
+    assert!(disabled_first.remove_ref_leaving_rest(0x9D) && disabled_first.remove_ref(0x9C));
+    for (what, mut w) in [("alone", only), ("taken first", taken_first), ("disabled first", disabled_first)] {
+        for _ in 0..120 {
+            w.step();
+        }
+        assert!(height(&w, 0x99) < 50.0, "{what}: {}", height(&w, 0x99));
+    }
+}
+
+#[test]
+fn a_falling_body_goes_on_falling_when_the_support_under_it_is_disabled() {
+    let mut w = ground();
+    w.add_ref(&at(0x9C, [100.0, 100.0, 290.0]), &[object(boxed([50.0, 50.0, 10.0]), Motion::Static)]);
+    w.add_ref(&at(0x99, [100.0, 100.0, 320.0]), &[object(boxed([5.0, 5.0, 5.0]), Motion::Dynamic)]);
+    w.step();
+    assert!(w.remove_ref_leaving_rest(0x9C));
+    for _ in 0..180 {
+        w.step();
+    }
+    assert!(height(&w, 0x99) < 50.0, "{}", height(&w, 0x99));
 }
 
 #[test]
@@ -3711,6 +3891,24 @@ fn a_held_character_moves_on_when_the_way_is_free() {
     let steps = walk(&mut w, &mut c, [150.0, 0.0], retry + 60);
     assert!(steps[..retry].iter().any(|s| s.feet[2] < z - 1.0), "{:?}", c.feet);
     assert!(c.grounded && c.feet[2] < TERRAIN_SHELL + 1.0 && c.feet[0] > 50.0, "{:?}", c.feet);
+}
+
+#[test]
+fn a_held_character_moves_at_once_when_asked_another_way() {
+    // #10285: stuck at the 50° groove's wall and held, it is let go when it is to walk
+    // along the groove, not when its way turns a little or it is to stand.
+    let mut w = groove(50.0);
+    let mut c = w.add_character(1, CharacterParams::default(), [0.0, 0.0, 400.0]);
+    c.hold_when_stuck = true;
+    settle(&mut w, &mut c, 120);
+    for v in [[148.0, 20.0], [0.0, 0.0], [0.0, 150.0]] {
+        while c.held_steps == 0 || { let n = c.held_steps; walk(&mut w, &mut c, [150.0, 0.0], 1); c.held_steps == n } {
+            walk(&mut w, &mut c, [150.0, 0.0], 1);
+        }
+        let n = c.held_steps;
+        walk(&mut w, &mut c, v, 1);
+        assert_eq!(c.held_steps > n, v[1] < 100.0, "{v:?}");
+    }
 }
 
 #[test]

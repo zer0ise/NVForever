@@ -202,12 +202,35 @@ pub fn prepare_column(ui: &mut Ui, files: Option<&dyn fnv_ui::Source>) -> bool {
     true
 }
 
+/// Whether the native page says which mods are missing: once a visit, after [`WAIT_FOR`]
+/// frames, since a mod may register some frames after the page opened, or as the page closes
+/// before that [design].
+fn missing_due(frames: u64, closing: bool) -> bool {
+    if closing { (1..WAIT_FOR).contains(&frames) } else { frames == WAIT_FOR }
+}
+
+/// The native Mods page's line for each mod that registers with MCM and is not on its list
+/// after `frames` frames of the page (#10551) [design].
+fn missing_lines(game: &fnv_game::Game<'_>, frames: u64) -> Vec<String> {
+    let missing = fnv_game::mcm_shim::missing_legacy_mods(game);
+    missing.iter().map(|m| format!("native mcm: {} registers with MCM but is not listed after {frames} frames: {} [{}]", m.plugin, m.why, m.script)).collect()
+}
+
+fn log_missing(game: &fnv_game::Game<'_>, frames: u64) {
+    for line in missing_lines(game, frames) {
+        bevy::prelude::warn!("{line}");
+    }
+}
+
 /// Leave the Mods page: unload `StartMenu` so `OnMenuClose 1013` handlers see the start
 /// menu closed (and a subsequent Pause open or return to the Mods page rebuilds a fresh
 /// `StartMenu` tree without stale MCM or MCM Extender traits), send JIP's close handlers
 /// for `menus::START`, and reset [`ModsPage`] [design: issue #3916].
 pub fn close(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
     if game.cfg.native_mcm {
+        if missing_due(page.frames, true) {
+            log_missing(game, page.frames);
+        }
         fnv_game::mcm_driver::McmDriver::close(game);
         game.page_menu_event(menus::START, false);
         *page = ModsPage::default();
@@ -470,6 +493,9 @@ pub fn tick(game: &mut fnv_game::Game<'_>, page: &mut ModsPage) {
         game.page_tick(menus::START);
         page.frames += 1;
         page.mcm_open = true;
+        if missing_due(page.frames, false) {
+            log_missing(game, page.frames);
+        }
         return;
     }
     if page.frames == 0 {
@@ -551,6 +577,12 @@ mod first_open_tests;
 mod tests {
     use super::*;
     use fnv_ui::MemSource;
+
+    #[test]
+    fn the_native_page_names_the_missing_mods_once_a_visit() {
+        let said = |frames: u64| (1..=frames).filter(|&f| missing_due(f, false)).count() + usize::from(missing_due(frames, true));
+        assert_eq!([0, 1, WAIT_FOR - 1, WAIT_FOR, WAIT_FOR + 500].map(said), [0, 1, 1, 1, 1]);
+    }
 
     #[test]
     fn the_click_waits_for_a_mod_in_mcms_list() {

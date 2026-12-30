@@ -906,7 +906,7 @@ impl App {
             ui.label("2. At the bottom of it, under Personal API Key, make one and copy it.");
             ui.horizontal(|ui| {
                 ui.label("3. Paste it here.");
-                ui.add_enabled(!busy, egui::TextEdit::singleline(&mut self.nexus.typed).password(true).hint_text("Your key").desired_width(f32::INFINITY));
+                ui.add_enabled(!busy, theme::text_line(&mut self.nexus.typed).password(true).hint_text("Your key").desired_width(f32::INFINITY));
             });
             ui.add_space(4.0);
             ui.add(egui::Label::new(small(format!("It goes to Nexus and nowhere else. {} Treat it like a password.", nexus::KEPT_BY))).wrap());

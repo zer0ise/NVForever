@@ -304,8 +304,9 @@ fn the_menu_and_player_probe_sets_compile_row_by_row() {
         assert_eq!(results.len(), steps, "{name}: one answer a row");
         let errors: Vec<String> = results.iter().filter_map(|r| r.get("error").map(|e| format!("{}: {e}", r["label"]))).collect();
         // The fixture has no FalloutNV.esm, so the player's form is not found: a call on it
-        // answers "called on no reference". Any other error is a row our engine cannot run.
-        let bad: Vec<&String> = errors.iter().filter(|e| !e.contains("called on no reference")).collect();
+        // answers "called on no reference", one of the game's own functions "called on an
+        // empty reference" (scripts.md §4.2). Any other error is a row our engine cannot run.
+        let bad: Vec<&String> = errors.iter().filter(|e| !e.contains("called on no reference") && !e.contains("called on an empty reference")).collect();
         assert!(bad.is_empty(), "{name}: {bad:#?}");
     }
 }

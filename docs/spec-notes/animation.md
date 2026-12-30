@@ -647,7 +647,12 @@ tracks that are not transforms) on `Fallout - Meshes.bsa` and `Update.bsa`.
     while any node above it whose name begins `##` is switched off. Among the playing
     clips the track of the highest priority decides, the latest started of equals
     (`Animator::visible`); a node no playing clip has a track for stays as it was, and
-    starts shown [hypothesis: as the `Weapon` node keeps its place];
+    starts shown [hypothesis: as the `Weapon` node keeps its place]. Some parts have a
+    controller of their own in the weapon's file that ends hidden (nif.md "Visibility
+    controllers"); on a weapon nobody holds they are not drawn (#10622), but a held one
+    does not start by it: `_male\2hlaim.kf` has no track for `##NifRound`, so a loaded
+    launcher would show no round until its first reload [design; what the original's held
+    weapon starts as is open];
   - a shape under a node whose `UPB` string names a bone of the skeleton hangs from
     that bone instead of from the `Weapon` node, with its transform in the model kept
     [hypothesis: that this is what the string means]; such shapes are not drawn on the

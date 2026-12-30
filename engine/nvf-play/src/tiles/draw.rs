@@ -454,9 +454,9 @@ impl FontKit<'_> {
     }
 
     /// The widths of the text tiles mods add to the HUD (`fnv_game::ui_hud::unmeasured_texts`),
-    /// measured in their own font and wrap. Eligible injected text, runtime rows and the
+    /// measured in their own font and wrap. Eligible injected and loose-file text, runtime rows and the
     /// texts inside HUD copies ([`in_hud_copy`]) also publish intrinsic height for XML
-    /// expressions. `late`: only injected texts and those inside copies. The original sets every text tile's
+    /// expressions. `late`: injected, loose-file and copied texts. The original sets every text tile's
     /// `width` to its measured size. A mod that centres a text by its own width read 0 here,
     /// so MAPMO's HUD clock (x = (dial
     /// width − text width) / 2 from its place) ran off the right edge of the view
@@ -467,20 +467,25 @@ impl FontKit<'_> {
         let tiles: Vec<(TileId, bool)> = texts.tiles.iter().map(|t| (*t, texts.copied.contains(t))).collect();
         for (tile, copied) in tiles {
             let t = ui.tile(tile);
-            if late && !copied && t.origin != Origin::Injected {
+            let mod_file = matches!(t.origin, Origin::File { loose: true, .. });
+            if late && !copied && t.origin != Origin::Injected && !mod_file {
                 continue;
             }
             let Some(string) = t.get("string").map(Value::text) else { continue };
             let font = t.get("font").map_or(0.0, Value::num);
             let wrap = t.get("wrapwidth").map_or(0.0, Value::num);
-            // A clipped template row reads its label's height. An injected heading
-            // can use its own height to move across a clip border.
+            // A clipped template row or direct child of a clipped mod container (such as
+            // a quick-loot weight line read by its parent's layout) reads its label's
+            // height. A wrapped heading under a clipped ancestor (parent_clips == false,
+            // no_clip_above == false) still omits height so it does not cross the clip
+            // border [design].
             let clips = |parent| fnv_ui::input::clips_children(ui.tile(parent));
             let parent_clips = t.parent.is_some_and(clips);
             let no_clip_above = !std::iter::successors(t.parent, |&parent| ui.tile(parent).parent).any(clips);
             let measures_height = match t.origin {
                 Origin::Template => parent_clips,
                 Origin::Injected => no_clip_above,
+                Origin::File { loose: true, .. } => parent_clips || no_clip_above,
                 Origin::Code => copied && no_clip_above,
                 _ => false,
             };
@@ -504,7 +509,7 @@ impl FontKit<'_> {
             // Injected text, and template text measured unclipped, revert to an absent height when
             // an ancestor starts to clip (a row first measured under its parent's clip keeps it).
             // Check ownership before removal so even an equal script write survives.
-            if (t.origin == Origin::Injected || (t.origin == Origin::Template && !was_under_clip)) && !measures_height && height_write.is_some() {
+            if (t.origin == Origin::Injected || mod_file || (t.origin == Origin::Template && !was_under_clip)) && !measures_height && height_write.is_some() {
                 ui.remove_trait(tile, "height");
                 height_write = None;
             }
@@ -726,7 +731,7 @@ pub enum Source {
 /// What one drawn tile looks like.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
-    /// A `rect` with its own `red`, `green` or `blue`: a filled box.
+    /// A filled hotrect.
     Box,
     /// An `image`'s `filename`, read as `source` says, filling its box as `fit` says.
     Picture { name: String, source: Source, fit: Fit },
@@ -955,6 +960,15 @@ fn under(ui: &Ui, id: TileId, of: &[TileId]) -> bool {
     false
 }
 
+/// Whether `name` names one of the tiny solid-fill textures (`solid.dds`, `solid_black.dds`)
+/// that should fill their box when `zoom` is omitted even if a mod omits `<texatlas>` (for
+/// example, a cloned condition-meter bar copying `Interface\Shared\solid.dds` without
+/// copying `texatlas`) [design].
+fn is_solid_fill(name: &str) -> bool {
+    let base = name.trim().rsplit(['\\', '/']).next().unwrap_or("");
+    base.eq_ignore_ascii_case("solid.dds") || base.eq_ignore_ascii_case("solid_black.dds")
+}
+
 /// Whether a picture named `name` on a tile that is (`on_map_marker`) or is not a map marker
 /// is a co-op player's head to crop: only the maps' markers, as the file is also used by HUD
 /// messages and the reputation face.
@@ -968,13 +982,19 @@ fn piece_from_item(ui: &Ui, item: &layout::DrawItem, whole: bool, strip: bool, r
     }
     let tile = ui.tile(item.tile);
     let look = match &item.kind {
-        Kind::Rect if ["red", "green", "blue"].iter().any(|n| tile.get(n).is_some()) => Look::Box,
-        // A hotrect a model marked (`layout::HOTRECT_FILL`): its box filled.
+        // `<rect>` is an invisible layout/grouping container even when it carries
+        // `<red>`/`<green>`/`<blue>` traits for children to copy
+        // [observed: FalloutNV.exe 1.4.0.525, 2026-12-08, tools/capture/hotrect_fill_probe.py,
+        // menu-xml.md §3.1.1: `P6791_RectCtrl: non_black=0/4294 magenta=0/4294`].
+        // A hotrect a model marked (`layout::HOTRECT_FILL`) or a leaf explicit-fill hotrect: its box filled.
         Kind::Hotrect => Look::Box,
         Kind::Image(image) if !image.filename.trim().is_empty() => {
             let fit = match () {
                 _ if strip => Fit::Strip,
-                _ if whole => fit(tile),
+                _ if whole => match fit(tile) {
+                    Fit::Natural if is_solid_fill(&image.filename) => Fit::Stretch,
+                    other => other,
+                },
                 _ => Fit::Stretch,
             };
             let source = match image.texatlas.as_ref().map(|a| a.text().trim().to_string()).filter(|a| !a.is_empty()) {
@@ -1727,7 +1747,7 @@ fn origins(ui: &Ui, menu: TileId) -> (usize, usize) {
 
 #[derive(SystemParam)]
 pub(crate) struct View<'w, 's> {
-    render_fx: Option<Res<'w, crate::codemod_p3c::Phase3cBridge>>,
+    render_fx: Option<Res<'w, crate::codemod_hooks::CodemodFxHooks>>,
     menus: Option<Res<'w, TileMenus>>,
     readability: Option<Res<'w, crate::menu_readability::MenuReadability>>,
     hud: Option<Res<'w, HudView>>,
@@ -2251,6 +2271,18 @@ fn item_mod_page(commands: &mut Commands, game: Option<&fnv_game::Game<'_>>, vie
     }
 }
 
+/// Filter `StartMenu` Mods-page draw pieces: always drop `MCM_Trigger` (NVForever's own
+/// pause-menu Mods row stands for it) and, only when opt-in Native MCM is active, drop
+/// virtual headless MCM chrome tiles while preserving custom mod XML tiles [design].
+pub(crate) fn filter_mods_page_pieces(ui: &Ui, native_mcm: bool, drawn: &mut Vec<Piece>) {
+    if let Some(trigger) = ui.find_tile(super::mods::MCM_TRIGGER) {
+        drawn.retain(|p| !under(ui, p.tile, &[trigger]));
+    }
+    if native_mcm {
+        drawn.retain(|p| !fnv_ui::mcm_virtual::is_virtual_mcm_chrome(ui, p.tile));
+    }
+}
+
 /// The pause menu's Mods page (T11, `super::mods`): the tiles mods added to `StartMenu`,
 /// drawn as T5 draws the HUD's ([`Select::Mods`]: a loose replacement's own tiles, not the
 /// archived file's), in interface units, at [`super::mods::MODS_Z`]; nothing while `on` is
@@ -2258,6 +2290,7 @@ fn item_mod_page(commands: &mut Commands, game: Option<&fnv_game::Game<'_>>, vie
 #[allow(clippy::too_many_arguments)]
 fn mods_page(commands: &mut Commands, script: &ScriptState, on: bool, z: i32, kit: &mut FontKit, drawn: &mut Drawn, nodes: &mut Nodes, scale: f32, heading: f32, glyphs: &crate::pad::PadGlyphs) {
     let files = script.rt.as_ref().and_then(|rt| rt.game.ui_files.as_deref());
+    let native_mcm = script.rt.as_ref().is_some_and(|rt| rt.game.cfg.native_mcm);
     let ui = script.rt.as_ref().filter(|rt| rt.game.ui_files.is_some()).map(|rt| &rt.game.ui_tree);
     let menu = ui.filter(|_| on).and_then(|ui| ui.menu(super::mods::START_MENU).map(|m| (ui, m)));
     let (pieces, roots) = match menu {
@@ -2275,11 +2308,7 @@ fn mods_page(commands: &mut Commands, script: &ScriptState, on: bool, z: i32, ki
             let resolve = |font: f64| kit.font_number(font);
             let vanilla = files.and_then(|files| archived_names(ui, menu, files, &mut drawn.vanilla));
             let (mut drawn, roots) = pieces_with_fonts(ui, menu, &measured, &resolve, Select::Mods { vanilla, by_locus: true }, true);
-            // MCM's trigger is its row in the original's pause column, which NVForever's
-            // column stands for (its Mods entry): not drawn over it [design: owner-review.md #34].
-            if let Some(trigger) = ui.find_tile(super::mods::MCM_TRIGGER) {
-                drawn.retain(|p| !under(ui, p.tile, &[trigger]));
-            }
+            filter_mods_page_pieces(ui, native_mcm, &mut drawn);
             (drawn, roots)
         }
         None => (Vec::new(), 0),
@@ -3184,6 +3213,7 @@ mod tests {
             &src,
             "HUDMainMenu/Piece",
             r#"<rect name="Mod"><x>5</x><y>6</y><width>50</width><height>20</height><red>0</red><green>128</green><blue>255</blue><alpha>128</alpha>
+                <hotrect name="Bg"><width>50</width><height>20</height><red>0</red><green>128</green><blue>255</blue><alpha>128</alpha></hotrect>
                 <image name="Pic"><filename>solid.dds</filename><width>8</width><height>8</height></image>
                 <text name="Words"><string>abc</string><justify>&right;</justify><brightness>0</brightness></text>
                 <rect name="Empty"/><nif name="Model"/></rect>"#
@@ -3192,7 +3222,9 @@ mod tests {
         let (drawn, roots) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         assert_eq!(roots, 1);
         let names: Vec<_> = drawn.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
-        assert_eq!(names, ["Mod", "Pic", "Words"]);
+        // `<rect name="Mod">` never paints a box even with RGB/alpha (hotrect_fill_probe.py);
+        // only its leaf `<hotrect name="Bg">`, `<image>`, and `<text>` draw.
+        assert_eq!(names, ["Bg", "Pic", "Words"]);
         assert_eq!(drawn[0].look, Look::Box);
         assert_eq!(drawn[0].rect, TileRect { left: 105.0, top: 56.0, width: 50.0, height: 20.0 });
         // Its own colour, not the piece's system colour; alpha 128 of 255.
@@ -3204,15 +3236,15 @@ mod tests {
         assert_eq!(drawn[2].look, Look::Text { string: "abc".into(), font: 1, wrap: None, alignment: Alignment::Right, scale: 1.0, fallback_halo: false });
         assert_eq!(drawn[2].rect, TileRect { left: 75.0, top: 56.0, width: 30.0, height: 20.0 });
         // A parent `<rect>`'s `alpha` is not passed to its children in `HUDMainMenu`
-        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Mod` uses 128/255.
+        // (menu-xml.md §3.1.1), so `Words` keeps its own full alpha while `Bg` uses 128/255.
         assert_eq!(drawn[2].colour, [0.0, 0.0, 0.0, 1.0]);
-        // The HUD hidden hides them; a zero alpha on `Mod` hides only `Mod`'s own box, while
+        // The HUD hidden hides them; a zero alpha on `Bg` hides only `Bg`'s own box, while
         // `visible = 0` on `Mod` hides the whole subtree.
         let hidden = ui.find_tile("HUDMainMenu").unwrap();
         ui.set_trait(hidden, "visible", Value::Num(0.0));
         assert_eq!(pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false).1, 0);
         ui.set_trait(hidden, "visible", Value::Num(1.0));
-        ui.set_float("HUDMainMenu/Piece/Mod/alpha", 0.0);
+        ui.set_float("HUDMainMenu/Piece/Mod/Bg/alpha", 0.0);
         let (after_alpha0, _) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         let after_names: Vec<_> = after_alpha0.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
         assert_eq!(after_names, ["Pic", "Words"]);
@@ -3275,10 +3307,10 @@ mod tests {
         let (drawn, roots) = pieces(&ui, menu, &plain, Select::Mods { vanilla: None, by_locus: false }, false);
         assert_eq!(roots, 2);
         let names: Vec<_> = drawn.iter().map(|p| ui.tile(p.tile).name.as_str()).collect();
-        assert_eq!(names, ["Back", "Clip", "Zero", "Front"]);
-        assert_eq!(drawn[3].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
+        assert_eq!(names, ["Back", "Zero", "Front"]);
+        assert_eq!(drawn[2].clip, Some(TileRect { left: 0.0, top: 0.0, width: 40.0, height: 40.0 }));
         assert_eq!(drawn[1].clip, None);
-        assert_eq!(drawn[2].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
+        assert_eq!(drawn[1].look, Look::Text { string: "x".into(), font: 1, wrap: None, alignment: Alignment::Left, scale: 1.0, fallback_halo: false });
     }
 
     #[test]
@@ -3322,7 +3354,7 @@ mod tests {
 
     #[test]
     fn a_loose_hud_draws_nothing_of_its_file_without_the_archived_names() {
-        let src = MemSource::default().with_loose("hud.xml", r#"<menu name="HUDMainMenu"><rect name="New"><red>9</red><width>4</width><height>4</height></rect></menu>"#);
+        let src = MemSource::default().with_loose("hud.xml", r#"<menu name="HUDMainMenu"><hotrect name="New"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect></menu>"#);
         let mut ui = Ui::new();
         let menu = ui.load_menu(&src, "hud.xml").unwrap();
         ui.update();
@@ -3340,8 +3372,8 @@ mod tests {
     fn a_loose_hud_over_an_archived_one_draws_its_own_tiles() {
         let src = MemSource::default().with_loose_over(
             "menus/main/hud_main_menu.xml",
-            r#"<menu name="HUDMainMenu"><rect name="Old"><red>9</red><width>4</width><height>4</height></rect><rect name="New"><red>9</red><width>4</width><height>4</height></rect></menu>"#,
-            r#"<menu name="HUDMainMenu"><rect name="Old"/></menu>"#,
+            r#"<menu name="HUDMainMenu"><hotrect name="Old"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect><hotrect name="New"><red>9</red><alpha>255</alpha><width>4</width><height>4</height></hotrect></menu>"#,
+            r#"<menu name="HUDMainMenu"><hotrect name="Old"/></menu>"#,
         );
         let mut ui = Ui::new();
         let menu = ui.load_menu(&src, "menus/main/hud_main_menu.xml").unwrap();
@@ -3521,7 +3553,7 @@ mod tests {
         let (plain_strip, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &kept, strip: None }, false);
         assert_eq!(plain_strip[0].look, Look::Picture { name: "Interface\\HUD\\strip.dds".into(), source: Source::Index("Interface\\InterfaceShared.tai".into()), fit: Fit::Zoom(100.0) });
         // A mod's tile under a kept piece still draws, and counts as a mod root.
-        assert!(ui.inject_text(&src, "HUDMainMenu/Info", r#"<rect name="Outline"><red>1</red><width>4</width><height>4</height></rect>"#));
+        assert!(ui.inject_text(&src, "HUDMainMenu/Info", r#"<hotrect name="Outline"><red>1</red><alpha>255</alpha><width>4</width><height>4</height></hotrect>"#));
         ui.update();
         let (drawn, roots) = whole(&ui);
         assert_eq!(roots, 1);
@@ -3595,6 +3627,29 @@ mod tests {
         // box: one repeat covers it.
         let Placed::Repeat { width, height } = placed(Fit::Tiled(crate::tiles::vanilla::CONDITION_FILL_ZOOM), false, (128.0, 16.0)) else { panic!("tiled") };
         assert!((11.0 * height / 16.0 - 20.0).abs() < 1e-9 && width > 60.0);
+    }
+
+    #[test]
+    fn solid_fill_without_texatlas_or_zoom_stretches_to_its_box() {
+        let src = MemSource::default().with(
+            "m.xml",
+            r#"<menu name="M">
+                <image name="Bar"><filename>Interface\Shared\solid.dds</filename><width>120</width><height>20</height></image>
+                <image name="Bg"><filename>Interface\Shared\Background\solid_black.dds</filename><width>120</width><height>20</height></image>
+                <image name="Bracket"><filename>Interface\HUD\bracket.dds</filename><width>120</width><height>20</height></image>
+            </menu>"#,
+        );
+        let mut ui = Ui::new();
+        let menu = ui.load_menu(&src, "m.xml").unwrap();
+        ui.update();
+        let (drawn, _) = pieces(&ui, menu, &plain, Select::Whole { kept: &[], strip: None }, true);
+        let fit_of = |name: &str| match &drawn.iter().find(|p| ui.tile(p.tile).name == name).unwrap().look {
+            Look::Picture { fit, .. } => *fit,
+            other => panic!("expected picture for {name}, got {other:?}"),
+        };
+        assert_eq!(fit_of("Bar"), Fit::Stretch);
+        assert_eq!(fit_of("Bg"), Fit::Stretch);
+        assert_eq!(fit_of("Bracket"), Fit::Natural);
     }
 
     /// T12c: a tile with no `systemcolor` on it or above it takes system colour 1, the
@@ -3841,7 +3896,7 @@ mod tests {
             r#"<menu name="R"><rect name="Clip"><width>50</width><height>50</height><clips>&true;</clips>
               <image name="Arrow"><filename>arrow.dds</filename><x>10</x><y>10</y><width>20</width><height>30</height><zoom>-1</zoom>
                 <rotateangle>3.141592653589793</rotateangle><rotateaxisx>10</rotateaxisx><rotateaxisy>15</rotateaxisy></image>
-              <rect name="Bar"><width>40</width><height>4</height><red>255</red><rotateangle>0.5</rotateangle></rect>
+              <hotrect name="Bar"><width>40</width><height>4</height><red>255</red><alpha>255</alpha><rotateangle>0.5</rotateangle></hotrect>
               <text name="Word"><string>N</string><rotateangle>1</rotateangle></text>
               <image name="Still"><filename>still.dds</filename><width>8</width><height>8</height></image></rect></menu>"#,
         );
@@ -3888,7 +3943,7 @@ mod tests {
       <text name="Bright"><string>A</string><red>200</red><green>100</green><blue>50</blue></text>
       <text name="Dimmed"><string>B</string><red>200</red><green>100</green><blue>50</blue><brightness>128</brightness><y>30</y></text>
       <image name="Line"><filename>solid.dds</filename><width>100</width><height>2</height><red>200</red><green>100</green><blue>50</blue><brightness>200</brightness><y>60</y></image>
-      <rect name="Fill"><width>50</width><height>20</height><red>200</red><green>100</green><blue>50</blue><alpha>32</alpha><y>90</y></rect>
+      <hotrect name="Fill"><width>50</width><height>20</height><red>200</red><green>100</green><blue>50</blue><alpha>32</alpha><y>90</y></hotrect>
       <image name="MapMarker"><filename>icon.dds</filename><width>20</width><height>20</height><red>200</red><green>100</green><blue>50</blue><y>120</y></image>
       <text name="Other"><string>C</string><red>10</red><green>20</green><blue>30</blue><y>150</y></text>
     </rect></menu>"#;

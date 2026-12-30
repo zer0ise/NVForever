@@ -43,7 +43,7 @@ with the price of calling, and folds, calls or raises; raises are sized from a h
 whole pot, rounded to the small blind. Bluffs are rare small bets or raises with a weak
 hand. They see nothing they could not see at a real table.
 
-## 3. Money (nvf-play `poker.rs`)
+## 3. Money (nvf-minigames `poker.rs`)
 
 - **Sitting down** takes no caps at once: the player's stack is the buy-in, the smaller
   of 200 and the caps carried; with fewer than 100 caps the table refuses ("You need at
@@ -79,7 +79,7 @@ It is a `PlayState::Menu`, as lockpicking is: the world and the game clock stand
   seat; the player's chips, what it costs to call and the player's best hand at the
   bottom left; the choices at the bottom right ("E) CALL 40", "R) RAISE TO 60",
   "F) FOLD", "TAB) LEAVE"). The result of a hand comes in the middle.
-- **Sound** (nvf-play `poker/sound.rs`): the casino's floor as the game sounds it — its
+- **Sound** (nvf-minigames `poker/sound.rs`): the casino's floor as the game sounds it — its
   background loop and, now and then, a murmur, a laugh, the card tables and the slot
   machines (each table's records are listed there) — and its music, the casino's own radio
   station played at the listener as the Pip-Boy plays one: Tops Radio, Gomorrah Lounge
@@ -123,7 +123,7 @@ read off the pictures by eye [observed]; the code names the rectangles.
   no placed table in the game is a poker table), a controller's buttons, the sounds of the player's own moves (cards dealt, chips
   bet), chips of the casino instead of caps.
 
-## 7. Poker tables in the world (nvf-play `poker_tables.rs`)
+## 7. Poker tables in the world (nvf-minigames `poker_tables.rs`)
 
 [design] The original has no poker table, so NVForever can turn a few of the Strip
 casinos' placed blackjack tables into poker tables: two of the Ultra-Luxe's six, one of

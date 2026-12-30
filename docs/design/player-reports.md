@@ -9,7 +9,7 @@ Cloudflare.
 
 What exists already and is reused, not rewritten:
 
-- [documented: `engine/nvforever/src/crash.rs`] The run log
+- [documented: `engine/nvf-platform/src/crash.rs`] The run log
   (`<home>\logs\nvforever-<UTC time>-<pid>.log`, last 10 kept), the `CLEAN_EXIT` line, the
   check at start for an earlier run that ended with no clean exit and no crash report (a
   native crash, a kill), crash reports for panics (`crash-<time>-<pid>.txt`: thread,
@@ -160,7 +160,7 @@ not link it, since its Apple CPU reader calls macOS-only symbols [observed: buil
 
 ### 3.2 Crash report (automatic when opted in)
 
-[documented: `engine/nvforever/src/crash.rs`] Local panic reports keep the established
+[documented: `engine/nvf-platform/src/crash.rs`] Local panic reports keep the established
 `crash-<UTC second>-<pid>.txt` name. Concurrent or successive panics using that same
 name preserve the first report and its recorder/snapshot sidecars. Each later panic
 still logs its own thread, message and location, and says that the earlier report was
@@ -182,8 +182,9 @@ collection is still attempted when writing the text fails.
   covered. The dump is binary and is sent as written: the server scrubs the user name
   from its module paths [documented: LootJunkieAzza/NVForever-Data, #2109], but thread
   stacks can still hold other text, so dumps are private like logs (§6). Writing the dump does not depend on opting in (it helps players who send
-  files by hand); sending it does. Symbols (PDBs) for each release are uploaded to the
-  server's private store at release time (§5.4), never shipped.
+  files by hand); sending it does. The symbols (the PDB) of each Windows build are kept as
+  an artifact of its run, never packed with the game; uploading a release's to the
+  server's private store (§5.4) is not built yet.
 
   The run log's crash line names the module the code was in and the offset in it (its
   file name only: the folder can be the player's), as the Linux line does. A module that
@@ -192,10 +193,20 @@ collection is still attempted when writing the text fails.
   `nvforever.exe` from it; for ReShade, that it is not supported and how to remove it); the
   next start repeats that line as a warning, and the launcher shows it when the game ends
   (`crates/nvf-launcher/src/watch.rs` `OVERLAY_MARKER`) [documented:
-  `engine/nvforever/src/crash.rs` `KNOWN_OVERLAYS`: RTSS's `RTSSHooks64.dll` and ASUS GPU
+  `engine/nvf-platform/src/crash.rs` `KNOWN_OVERLAYS`: RTSS's `RTSSHooks64.dll` and ASUS GPU
   Tweak III's `GTIII-OSD64-VK.dll` (#4958), and ReShade's `reshade64.dll` (#9767) so far; more as the store shows them]. While the game
   runs, the log also names each of them once it is loaded, wherever from (`overlay loaded in
   the game: ReShade, in reshade64.dll. …`, `foreign_modules.rs`).
+
+  A crash inside Qualcomm's Vulkan driver for Windows on Arm (`qcvkarm64xum.dll`) [observed in
+  a player's crash, #10017] gets a line naming it, whatever thread it was on (`native crash
+  inside the graphics driver: Qualcomm's driver for Adreno graphics, Snapdragon X, in
+  qcvkarm64xum.dll (Windows on Arm; NVForever is an x64 program and runs under emulation).
+  Update the graphics driver; …`); the next start and the launcher repeat it as they do an
+  overlay's (`DRIVER_CRASH`, the launcher's `DRIVER_MARKER`). On any Windows on Arm PC the run
+  log says at the start how the game runs (`system: Windows on Arm; …`), and a crash report
+  (`crash-….txt`) has the same line (`engine/nvforever/src/arm_pc.rs`). Why the driver fails is
+  a [hypothesis]: a fault of its own, perhaps after a lost device.
 
   Code other programs put into the game (#6058): the handler unwinds the crashing
   thread from the exception's context, and when none of its frames are in
@@ -215,7 +226,7 @@ collection is still attempted when writing the text fails.
   code by design; it points at the `foreign modules` line only when that line was written
   in the run (#9503, `crash.rs` `GPU_DRIVER_MODULES`).
 
-  Linux [documented: `engine/nvforever/src/native_crash_unix.rs`, #2167]: there is no
+  Linux [documented: `engine/nvf-platform/src/native_crash_unix.rs`, #2167]: there is no
   minidump; a `sigaction` handler for `SIGSEGV`, `SIGBUS`, `SIGABRT`, `SIGFPE` and
   `SIGILL`, on a `sigaltstack` of its own (so a stack overflow is covered too), writes the
   evidence into the session's run log at the moment of the signal — a line, then the top
@@ -304,6 +315,19 @@ tells them apart is the process's exit code, which only another process can read
     the memory. Fixed names and numbers only: no path and nothing typed. The dump goes only
     with a run that ended uncleanly, so this line is what a report of a stall the game came
     out of has.
+  - The same line names the systems that were running, each with its thread and schedule
+    (`main thread in PostUpdate: nvforever::…`), those found in the most looks first (#9544)
+    [design] (`system_marks.rs`): function paths of the program, nothing of the player's. They
+    are marked only in the run after one whose log says that no frame came for 8 s under a
+    loading screen or 10 s in play, however it ended; any other run's line says that they were
+    not marked. Marking them takes about 3 % of a frame: 0.36 ms (12.78 against 12.42) in the
+    Tops at 20:00, and still 0.32 ms (11.34 against 11.02) when a wrapped system marked itself
+    only while the game loaded, so it is the wrapping that costs [observed: measured, remote
+    test machine, 2026-12-29]. `NVF_SYSTEM_MARKS=1` marks in every run, `=0` in none.
+  - Under a loading screen the stall is said after a minute, and the player may close the game
+    before that. After 8 s without a frame there the log gets `loading: no frame for 8 s under
+    the loading screen so far` and the looks up to then, once a wait; no dump is asked (#9544)
+    [design].
   - Once a run, it asks the watcher for a minidump by writing `<run log>.hang`, which holds
     the dump's path. The watcher writes the dump from its own process (`crash-<stamp>-<pid>.dmp`,
     a native crash's name), because a dump written inside the frozen process can deadlock on
@@ -730,6 +754,8 @@ Uploads are acknowledged at once and put on a Queue; a consumer:
 
 `tools/release` gains a step: upload the release's PDBs to R2 `symbols/<version>/` and
 register the version (build string → commit) through an authenticated admin endpoint.
+Not built yet. Until then `build.yml` keeps `nvforever.pdb` as an artifact of the run for 90
+days, and a release's has to be saved by hand (docs/releasing.md, "Symbols", #10782).
 
 ## 6. Privacy and the law
 

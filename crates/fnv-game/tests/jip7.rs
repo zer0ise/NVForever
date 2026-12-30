@@ -91,13 +91,14 @@ fn plugin_bytes() -> Vec<u8> {
         b"IPCT",
         IPCT,
         "TestImpact",
-        &[sub(b"DATA", [f32b(2.0), u32s(&[1]), f32b(15.0), f32b(4.0), u32s(&[1, 0])].concat()), sub(b"DODT", dodt), sub(b"DNAM", u32s(&[TXST])), sub(b"SNAM", u32s(&[SOUN]))],
+        &[sub(b"DATA", [f32b(2.0), u32s(&[1]), f32b(15.0), f32b(4.0), u32s(&[1, 0])].concat()), sub(b"DODT", dodt), sub(b"DNAM", u32s(&[TXST_DECAL])), sub(b"SNAM", u32s(&[SOUN]))],
     );
     let ipct = [
         ipct,
         // Without decal data: one with a texture set whose DODT colour bytes are 64 00 34 00,
         // one with no texture set (jip-records-7.md, the colour's packing).
-        edid(b"IPCT", IPCT_BARE, "TestImpactBare", &[sub(b"DATA", [f32b(2.0), u32s(&[1]), f32b(15.0), f32b(4.0), u32s(&[1, 0])].concat()), sub(b"DNAM", u32s(&[TXST_DECAL]))]),
+        edid(b"IPCT", IPCT_BARE, "TestImpactBare", &[sub(b"DATA", [f32b(2.0), u32s(&[1]), f32b(15.0), f32b(4.0), u32s(&[1, 1])].concat()), sub(b"DNAM", u32s(&[TXST_DECAL]))]),
+        edid(b"IPCT", 0x970, "EmptyTextureImpact", &[sub(b"DNAM", u32s(&[TXST]))]),
         edid(b"IPCT", IPCT_NONE, "TestImpactNone", &[sub(b"DATA", [f32b(2.0), u32s(&[1]), f32b(15.0), f32b(4.0), u32s(&[1, 0])].concat())]),
     ]
     .concat();
@@ -156,7 +157,12 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
-    let plugins = vec![Plugin::parse(&plugin_bytes(), "Jip7.esm".into()).unwrap()];
+    impact_fixture(None)
+}
+
+fn impact_fixture(patch: Option<Plugin>) -> Fixture {
+    let mut plugins = vec![Plugin::parse(&plugin_bytes(), "Jip7.esm".into()).unwrap()];
+    plugins.extend(patch);
     let lo = LoadOrder::new(&plugins).unwrap();
     let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
@@ -292,7 +298,7 @@ fn projectiles_explosions_and_impact_data() {
     q(&mut g, "SetExplosionTraitNumeric TestExplosion 2 1500");
     assert_eq!((g.num_field(FormId(EXPL), "DATA", "radius"), g.num_field(FormId(EXPL), "DATA", "damage")), (1500.0, 100.0));
     // Impact data [documented: GetImpactDataTrait's tables].
-    for (t, want) in [(0, 2.0), (1, 1.0), (2, 15.0), (3, 4.0), (4, 1.0), (5, f64::from(TXST)), (6, f64::from(SOUN)), (7, 0.0), (8, 8.0), (9, 16.0), (12, 4.0), (13, 0.5), (15, 4.0), (16, 4.0), (17, 255_128_000.0), (18, 0.0)] {
+    for (t, want) in [(0, 2.0), (1, 1.0), (2, 15.0), (3, 4.0), (4, 1.0), (5, f64::from(TXST_DECAL)), (6, f64::from(SOUN)), (7, 0.0), (8, 8.0), (9, 16.0), (12, 4.0), (13, 0.5), (15, 4.0), (16, 4.0), (17, 255_128_000.0), (18, 0.0)] {
         assert_eq!(n(&mut g, &format!("GetImpactDataTrait TestImpact {t}")), want, "trait {t}");
     }
     // The setter numbers the decal data from 5: 10 is the shininess, 13 the flags, 14 the
@@ -505,4 +511,63 @@ fn projectile_flag_overrides_reach_launch_traits_and_clones() {
     assert_eq!(g.projectile_flags_override(FormId(WEAP)), None);
     assert_eq!(g.projectile_flags(FormId(WEAP)), None);
     assert_eq!(g.num_field(FormId(WEAP), "DATA", "flags"), 0.0);
+}
+
+#[test]
+fn impact_decal_source_is_authored_and_independent_of_form_writes() {
+    let header = record(b"TES4", 0, 0, &[
+        sub(b"HEDR", [f32b(1.34), u32s(&[0, 0x800])].concat()),
+        sub(b"MAST", z("Jip7.esm")), sub(b"DATA", vec![0; 8]),
+    ]);
+    let decal = [f32b(3.0), f32b(19.0), f32b(5.0), f32b(23.0), f32b(7.0),
+        f32b(0.75), f32b(0.25), vec![6, 0x81, 0, 0, 12, 34, 56, 0]].concat();
+    let texture = edid(b"TXST", TXST_DECAL, "Replacement", &[sub(b"DODT", decal)]);
+    let patch = Plugin::parse(&[header, top(b"TXST", &texture)].concat(), "New.esp".into()).unwrap();
+    let f = impact_fixture(Some(patch));
+    let mut g = game(&f);
+    let check = |g: &mut Game, form: &str, expected: [f64; 10]| {
+        for (t, want) in (8..=17).zip(expected) {
+            assert_eq!(n(g, &format!("GetImpactDataTrait {form} {t}")), want, "{form} trait {t}");
+        }
+    };
+    let inherited = [3., 19., 5., 23., 7., 0.75, 0.25, 6., 259., 12_034_056.];
+    let defaults = [8., 32., 8., 32., 32., 4., 1., 4., 0., 255_320_535.];
+    check(&mut g, "TestImpactBare", inherited);
+    check(&mut g, "TestImpact", [8., 16., 8., 16., 4., 0.5, 0.04, 4., 4., 255_128_000.]);
+    check(&mut g, "EmptyTextureImpact", defaults);
+    check(&mut g, "TestImpactNone", defaults);
+    check(&mut g, "TestDecal", [0.; 10]);
+    check(&mut g, "0", [0.; 10]);
+    q(&mut g, "SetImpactDataTraitForm TestImpactBare 0 TestDecal");
+    assert_eq!(n(&mut g, "GetImpactDataTrait TestImpactBare 5"), f64::from(TXST));
+    check(&mut g, "TestImpactBare", inherited);
+    q(&mut g, "SetImpactDataTraitForm TestImpactNone 0 Replacement");
+    assert_eq!(n(&mut g, "GetImpactDataTrait TestImpactNone 5"), f64::from(TXST_DECAL));
+    check(&mut g, "TestImpactNone", defaults);
+    q(&mut g, "SetImpactDataTraitNumeric TestImpactBare 5 11");
+    let mut edited = inherited;
+    edited[0] = 11.;
+    check(&mut g, "TestImpactBare", edited);
+    q(&mut g, "SetImpactDataTraitNumeric TestImpactBare 13 37\nSetImpactDataTraitNumeric TestImpactBare 14 2003004");
+    edited[8] = 37.;
+    edited[9] = 2_003_004.;
+    check(&mut g, "TestImpactBare", edited);
+}
+
+#[test]
+fn impact_clone_reads_authored_decal_and_keeps_its_own_edits() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(&mut g, "SetImpactDataTraitNumeric TestImpactBare 5 21");
+    let XVal::Ref(id) = q(&mut g, "ref c\nlet c := TempCloneForm TestImpactBare 1\nSetFunctionValue c") else { panic!() };
+    let run = |g: &mut Game, body: &str| q(g, &format!("ref c\nlet c := {id:#010X}\n{body}"));
+    assert_eq!(run(&mut g, "SetFunctionValue (GetImpactDataTrait c 9)"), XVal::Num(16.0));
+    q(&mut g, "SetImpactDataTraitNumeric TestImpactBare 5 43\nSetImpactDataTraitNumeric TestImpactBare 14 7008009");
+    assert_eq!(run(&mut g, "SetFunctionValue (GetImpactDataTrait c 8)"), XVal::Num(21.0));
+    run(&mut g, "SetImpactDataTraitForm c 0 TestDecal\nSetImpactDataTraitNumeric c 6 29");
+    assert_eq!(run(&mut g, "SetFunctionValue (GetImpactDataTrait c 5)"), XVal::Ref(TXST));
+    assert_eq!(run(&mut g, "SetFunctionValue (GetImpactDataTrait c 9)"), XVal::Num(29.0));
+    assert_eq!(run(&mut g, "SetFunctionValue (GetImpactDataTrait c 17)"), XVal::Num(100_000_052.0));
+    assert_eq!(n(&mut g, "GetImpactDataTrait TestImpactBare 9"), 16.0);
+    assert_eq!(n(&mut g, "GetImpactDataTrait TestImpactBare 5"), f64::from(TXST_DECAL));
 }

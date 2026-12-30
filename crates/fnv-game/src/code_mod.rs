@@ -633,7 +633,7 @@ End
         g.set_codemod_hold(npc, false);
         assert!(!down(&g, npc));
 
-        // The drinking contest (`nvf_play::drink_world`) lays the player down, a mod holds
+        // The drinking contest (`nvf_minigames::drink_world`) lays the player down, a mod holds
         // the player, the contest ends, a save is made, the mod lets go.
         g.extra.entry(player).or_default().unconscious = true;
         g.set_codemod_hold(player, true);

@@ -1,13 +1,13 @@
 //! Code Mods 0.3 Pillar 1 (`coop-net`) live engine synchronization over `nvf-coop`.
 //!
-//! Bridges `nvf_coop::net::Link` with `nvf_play::codemod_p3a::Phase3aBridge`
+//! Bridges `nvf_coop::net::Link` with `nvf_codemods::codemod_p3a::Phase3aBridge`
 //! and dispatches `EventV03` to loaded API 0.3 mods. Zero network traffic is
 //! emitted when no `net.sync` mods are active.
 
 use super::*;
-use nvf_play::codemods::host_api::phase3a::{EventV03, PeerInfo};
+use nvf_codemods::codemods::host_api::phase3a::{EventV03, PeerInfo};
 use nvf_coop::codemod_net::{encode_reliable_chunks, ChunkReassembler, CodemodWireMsg};
-use nvf_play::codemod_p3a::Phase3aBridge;
+use nvf_codemods::codemod_p3a::Phase3aBridge;
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -203,6 +203,6 @@ fn dispatch_events(
         return;
     };
     for event in events {
-        nvf_play::codemods::dispatch_event_v03(rt, sim, event.clone());
+        nvf_codemods::codemods::dispatch_event_v03(rt, sim, event.clone());
     }
 }

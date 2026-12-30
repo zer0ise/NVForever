@@ -165,7 +165,10 @@ impl<'a> Game<'a> {
     /// do was not measured]. For the flee checks and an NPC's alarms; a bare-handed player is
     /// not rated for an alarm (`Game::raise_alarms`, #9893).
     pub fn bare_hands_dps(&mut self, actor: FormId) -> f64 {
-        let fists = self.data.by_edid(FISTS).and_then(|f| self.world.resolve_item(f)).map(|it| (it.weapon_damage.unwrap_or(0.0).max(0.0), it.weapon_traits.map_or(1.0, |t| t.attack_mult)));
+        let fists = self.data.by_edid(FISTS).and_then(|f| {
+            let it = self.world.resolve_item(f)?;
+            Some((self.world.effective_weapon_damage(f).unwrap_or(0.0).max(0.0), it.weapon_traits.map_or(1.0, |t| t.attack_mult)))
+        });
         let (damage, speed) = fists.unwrap_or((0.0, 1.0));
         let unarmed = actor_value(self, actor, crate::actor_values::UNARMED_DAMAGE).unwrap_or(0.0).max(0.0);
         (f64::from(damage) + unarmed) * f64::from(speed.max(0.25) / crate::rearm::MELEE_STRIKE_SECONDS)

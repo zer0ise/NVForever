@@ -3,33 +3,64 @@
 //! opens that root instead of the authored GREETING topic. An ordinary NPC with a dialogue
 //! root still opens it on E.
 use super::*;
-use fnv_codemod::modifiers::{InstanceGeneration, OwnerScope, SessionEpoch, TierKind};
-use fnv_codemod::owned_handles::HandleToken;
-use fnv_codemod::phase2c::{DialogueChoice, DialogueTarget, Phase2cAction, Phase2cCommand, Phase2cHost};
+use crate::codemod_hooks::{ActivatorPromptView, CodemodDialogueHooks, DialogueHooks};
 use fnv_phys::HitVolume;
+use std::sync::{Arc, Mutex};
 
 const GREETING: &str = "Hello from the mod";
+
+struct MockDialogueRoot {
+    actor_ref: u32,
+    opened: Mutex<Option<(String, String, String)>>,
+}
+
+impl MockDialogueRoot {
+    fn new(actor_ref: u32) -> Arc<Self> {
+        Arc::new(Self {
+            actor_ref,
+            opened: Mutex::new(None),
+        })
+    }
+}
+
+impl DialogueHooks for MockDialogueRoot {
+    fn activator_prompt(&self, _: u32, _: Option<u32>) -> Option<ActivatorPromptView> {
+        None
+    }
+    fn resolve_bridge_ref(&self, world_ref: u32) -> u32 {
+        world_ref
+    }
+    fn resolve_world_ref(&self, raw_ref: u32) -> u32 {
+        raw_ref
+    }
+    fn try_open_dialogue(
+        &self,
+        _rt: &mut crate::script::Runtime,
+        _sim: &mut crate::sim::SimState,
+        actor_ref: FormId,
+        _actor_base: Option<u32>,
+        speaker_name: &str,
+    ) -> bool {
+        if actor_ref.0 != self.actor_ref {
+            return false;
+        }
+        *self.opened.lock().unwrap() = Some((
+            "root".into(),
+            GREETING.into(),
+            speaker_name.to_owned(),
+        ));
+        true
+    }
+    fn export_runtime_forms_section(&self) -> Option<fnv_save::RuntimeFormsSection> {
+        None
+    }
+}
 
 /// A living actor's hit capsule of `form_id` standing at `x` on the view line (front at
 /// x - 20).
 fn actor_at(app: &mut App, form_id: u32, x: f32) {
     let v = HitVolume { feet: [x, 0.0, 0.0], radius: 20.0, height: 130.0, dead: false };
     app.world_mut().resource_mut::<PhysState>().world.set_actor_volume(form_id, v);
-}
-
-/// The bridge with a Code Mods 0.2 programmatic dialogue root registered for `actor_ref`.
-fn root_bridge(actor_ref: u32) -> crate::codemod_p2c::Phase2cBridge {
-    let bridge = crate::codemod_p2c::Phase2cBridge::default();
-    let owner = OwnerScope::new(SessionEpoch(1), "test-mod".to_owned(), InstanceGeneration(1), TierKind::Gameplay);
-    bridge.apply_actions(&[Phase2cAction::Command(Phase2cCommand::RegisterDialogueRoot {
-        owner,
-        token: HandleToken::new(1).unwrap(),
-        target: DialogueTarget::ActorRef(actor_ref),
-        node_id: "root".into(),
-        greeting: GREETING.into(),
-        choices: vec![DialogueChoice { id: "bye".into(), text: "Bye".into(), check: None, goodbye: true }],
-    })]);
-    bridge
 }
 
 /// The scripts running in `app`, with `NPC_REF` the player's teammate.
@@ -43,7 +74,8 @@ fn npc_ref_is_a_teammate(app: &mut App) {
 fn e_on_a_code_mod_companion_opens_the_wheel_not_its_dialogue_root() {
     let mut app = scene(&[]);
     npc_ref_is_a_teammate(&mut app);
-    app.insert_resource(root_bridge(NPC_REF));
+    let mock = MockDialogueRoot::new(NPC_REF);
+    app.insert_resource(CodemodDialogueHooks(mock.clone()));
     actor_at(&mut app, NPC_REF, 120.0);
     app.update();
     press_e(&mut app);
@@ -52,7 +84,7 @@ fn e_on_a_code_mod_companion_opens_the_wheel_not_its_dialogue_root() {
     assert_eq!(game.companions.wheel, Some(FormId(NPC_REF)), "E opens the companion wheel");
     assert!(game.dialogue.is_none(), "no authored conversation starts");
     assert!(
-        app.world().resource::<crate::codemod_p2c::Phase2cBridge>().active_dialogue().is_none(),
+        mock.opened.lock().unwrap().is_none(),
         "the dialogue root waits for the wheel's Talk"
     );
 }
@@ -61,15 +93,15 @@ fn e_on_a_code_mod_companion_opens_the_wheel_not_its_dialogue_root() {
 fn an_ordinary_npcs_dialogue_root_still_opens_on_e() {
     let mut app = scene(&[]);
     app.insert_resource(crate::script::ScriptState::over_no_plugins());
-    app.insert_resource(root_bridge(NPC_REF));
+    let mock = MockDialogueRoot::new(NPC_REF);
+    app.insert_resource(CodemodDialogueHooks(mock.clone()));
     actor_at(&mut app, NPC_REF, 120.0);
     app.update();
     press_e(&mut app);
-    let bridge = app.world().resource::<crate::codemod_p2c::Phase2cBridge>();
-    let active = bridge.active_dialogue().expect("the Code Mod dialogue root opens");
-    assert_eq!(active.node_id, "root");
-    assert_eq!(active.line_text.as_deref(), Some(GREETING));
-    assert_eq!(active.speaker_name, "Rick Lancer");
+    let active = mock.opened.lock().unwrap().clone().expect("the Code Mod dialogue root opens");
+    assert_eq!(active.0, "root");
+    assert_eq!(active.1, GREETING);
+    assert_eq!(active.2, "Rick Lancer");
     let script = app.world().resource::<crate::script::ScriptState>();
     assert_eq!(script.rt.as_ref().unwrap().game.companions.wheel, None, "no companion wheel for an ordinary NPC");
 }

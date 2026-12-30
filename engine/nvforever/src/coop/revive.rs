@@ -207,8 +207,8 @@ pub(super) fn bodies(
             Rising::Start { since } if now - since < START_WAIT && (now - since < MIN_LIE || p.samples.back().is_some_and(|(_, s)| s.has(nvf_coop::net::flag::LYING))) => {}
             Rising::Start { since } => {
                 let lying = pelvis_head(rig, &globals);
-                let side = usize::from(face_up(rig, &globals) == Some(false));
-                let clip: Option<Arc<_>> = lo.and_then(|lo| lo.set.getup[side].clone().or_else(|| lo.set.getup[1 - side].clone()));
+                let up = face_up(rig, &globals);
+                let clip: Option<Arc<_>> = lo.and_then(|lo| lo.set.getup.pick(up, None)).map(|c| c.bound.clone());
                 let (Some(clip), Some((pelvis, head)), true) = (clip, lying, corpse) else {
                     if now - since > START_WAIT || !corpse {
                         info!("co-op: {name} stands up (no ragdoll or get-up clip): drawn standing");
@@ -228,7 +228,7 @@ pub(super) fn bodies(
                     t.rotation = Quat::from_rotation_z(-s.yaw);
                 }
                 let length = clip.clip.length();
-                info!("co-op: {name} gets up face {} ({}, {length:.1} s)", if side == 0 { "up" } else { "down" }, clip.clip.name);
+                info!("co-op: {name} gets up face {} ({}, {length:.1} s)", if up == Some(false) { "down" } else { "up" }, clip.clip.name);
                 commands.entity(e).insert(Dying { clip: Some(clip), t: 0.0 });
                 p.rising = Some(Rising::Align { pelvis, head, length });
             }

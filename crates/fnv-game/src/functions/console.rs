@@ -101,6 +101,8 @@ pub(crate) fn expression_result(g: &Game, value: &fnv_script::vm::XVal) -> Strin
 pub enum ConsoleRequest {
     /// Put the player at `feet` (game units) in `interior`, or outdoors in `world`.
     Travel { world: Option<FormId>, interior: Option<FormId>, feet: [f32; 3], heading_deg: f32, label: String },
+    /// Move the player to `cell` via the engine's `coc` destination resolver (`CenterOnCellAlt`/`coca`).
+    CenterOnCell { cell: FormId, name: String },
     /// Select a reference (`PickRefByID`).
     Select(FormId),
     Quit,
@@ -167,6 +169,7 @@ pub fn registry() -> &'static [(&'static str, ConsoleImpl)] {
         ("ModScale", mod_scale),
         ("SetRigidBodyMass", set_rigid_body_mass),
         ("SkipAnim", skip_anim),
+        ("DuplicateNPCStats", duplicate_npc_stats),
     ]
 }
 
@@ -1101,6 +1104,14 @@ pub fn mod_scale(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<Str
     Ok(vec![format!("ModScale >> {r} scale = {:.2}", super::objects::scale_of(g, r))])
 }
 
+fn duplicate_npc_stats(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
+    let receiver = ctx.on.ok_or("DuplicateNPCStats requires a calling reference")?;
+    let [word] = a else { return Err("DuplicateNPCStats expects one actor reference".into()) };
+    let source = form(g, word)?;
+    super::actor::duplicate_npc_stats(g, receiver, source);
+    Ok(Vec::new())
+}
+
 /// `ref.SkipAnim`: skip the calling reference's current animation
 /// [documented: GECK wiki https://geckwiki.com/index.php?title=SkipAnim].
 pub fn skip_anim(g: &mut Game, ctx: &ConsoleCtx, a: &[String]) -> Result<Vec<String>, String> {
@@ -1210,8 +1221,10 @@ unhandled other vanilla functions: {other:?}");
             "SameFactionAsPC",
             "SameRace",
             "SameRaceAsPC",
+            "DuplicateNPCStats",
             "GetPCIsClass",
             "SetRigidBodyMass",
+            "LoopGroup",
         ]
             .into_iter()
             .filter(|name| super::super::lookup_name(name).is_some() || lookup(name).is_some())

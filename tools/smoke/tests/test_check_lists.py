@@ -104,6 +104,11 @@ class CheckLists(unittest.TestCase):
 
     def test_the_windows_jobs_run_the_lists_commands(self):
         windows = from_ci((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), windows=True)
+        # Linux runs this library in the workspace suite. Verify the Windows
+        # subset before stripping filters, including its owning crate.
+        xml = "codemods::m3b_tests::codemod_ui_xml"
+        self.assertEqual(windows.pop(), f"(cd engine && cargo test --release --locked -p nvf-codemods --lib -- {xml})")
+        self.assertNotIn(xml, windows[-1])
         self.assertEqual([unfiltered(c) for c in windows], [
             "cargo clippy --workspace --all-targets --release --locked -- -D warnings",
             "(cd engine && cargo clippy --release --locked --all-targets -- -D warnings)",

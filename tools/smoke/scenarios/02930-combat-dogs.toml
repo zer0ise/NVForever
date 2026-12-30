@@ -1,12 +1,13 @@
 [[scenario]]
 name = "combat-dogs"
 source = "CLAUDE.md: after combat AI changes, the dogs (docs/design/combat-ai.md §7)"
+note = "the add-ons' start messages are closed after 0.05 s: up for 1 s each they held the game for about 11 of 30 s, so the fight's length and its blows were chance (12 to 16 in ten runs, #10588)"
 areas = ["combat"]
 paths = ["engine/nvforever/src/npc_combat.rs", "engine/nvf-play/src/combat.rs", "crates/fnv-ai/src/alert.rs", "engine/nvforever/src/attack_anims.rs"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player" }
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "3:combat:0x000F573F:player,3:combat:0x0013E5BB:player" }
 args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", "12", "--no-voice", "--npc-packages", "000F573F,0013E5BB"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
-run_seconds = 30
+run_seconds = 24
 expect = [
   { re = 'npc combat summary.*?(?P<n>\d+) blows', range = [15, 25], label = "about 20 blows in the npc combat summary" },
   { re = 'attack anims summary.*h2hattack' },

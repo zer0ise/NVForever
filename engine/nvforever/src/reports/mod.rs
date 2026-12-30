@@ -487,7 +487,7 @@ pub const LOG_SUBSYSTEMS: &[(&str, &[&str])] = &[
     ("save", &["nvf_play::save", "fnv_save"]),
     ("quest", &["nvf_play::script", "fnv_game::quest"]),
     ("dialogue", &["nvf_play::dialogue"]),
-    ("render", &["nvforever"]),
+    ("render", &["nvforever", "nvf_platform"]),
     ("audio", &["nvf_play::audio_out", "nvf_play::voice", "nvf_play::music"]),
     ("ui", &["nvf_play::pipboy", "nvf_play::interface", "nvf_play::settings_view"]),
     ("reports", &["nvforever::reports"]),

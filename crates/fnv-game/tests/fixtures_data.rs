@@ -114,6 +114,14 @@ fn the_masters_fixtures_never_fight() {
     // the masters, 2026-11-14].
     let want: BTreeSet<String> = ["MrHouse", "MrHouseOFFLINE", "NVCRFestus", "NVCRMrHouse", "YesManMainframe"].map(String::from).into();
     assert_eq!(bases, want);
+    // Of these, the screens never turn; the chamber and Festus do (#10555).
+    let screens: BTreeSet<String> = refs
+        .refs
+        .iter()
+        .filter(|(r, p)| g.is_fixture(**r) && g.is_screen_base(p.base, g.pick_seed(**r), g.leveled_at(**r)))
+        .map(|(_, p)| data.name(p.base))
+        .collect();
+    assert_eq!(screens, ["MrHouse", "MrHouseOFFLINE", "YesManMainframe"].map(String::from).into());
 
     let screen = refs.by_edid("Lucky38MrHouseREF").expect("House's penthouse screen");
     let chamber = refs.by_edid("NVCRMrHouse01REF").expect("House's chamber");

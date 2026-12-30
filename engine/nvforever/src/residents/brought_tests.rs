@@ -15,9 +15,9 @@ const CELL: u32 = 0x810;
 /// height, here 33 units over the ground as in the report of #9224.
 const LEFT: [f32; 3] = [-160.0, 0.0, 33.0];
 
-type Box3 = ([f32; 3], [f32; 3]);
+pub(super) type Box3 = ([f32; 3], [f32; 3]);
 /// Ground whose top is at z 0.
-const GROUND: Box3 = ([0.0, 0.0, -10.0], [600.0, 600.0, 10.0]);
+pub(super) const GROUND: Box3 = ([0.0, 0.0, -10.0], [600.0, 600.0, 10.0]);
 
 /// A flat navmesh at z 0, 1,200 units square, that knows nothing of what stands on it.
 fn nav() -> NavGraph {
@@ -31,7 +31,7 @@ fn nav() -> NavGraph {
 }
 
 /// The cell's collision with the player standing at the origin.
-fn phys(boxes: &[Box3]) -> PhysState {
+pub(super) fn phys(boxes: &[Box3]) -> PhysState {
     let mut phys = PhysState::default();
     phys.space = PhysSpace::Interior(CELL);
     phys.cells.insert(PhysCell::Interior(CELL), Default::default());
@@ -42,15 +42,15 @@ fn phys(boxes: &[Box3]) -> PhysState {
     phys
 }
 
-struct Scene {
-    game: Game<'static>,
-    core: Core,
+pub(super) struct Scene {
+    pub(super) game: Game<'static>,
+    pub(super) core: Core,
     nav: NavGraph,
-    follower: FormId,
+    pub(super) follower: FormId,
 }
 
 /// The follower just brought along to `at`.
-fn scene(at: [f32; 3]) -> Scene {
+pub(super) fn scene(at: [f32; 3]) -> Scene {
     let forms = Box::leak(Box::new(actor_forms(vec![])));
     let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
     let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));

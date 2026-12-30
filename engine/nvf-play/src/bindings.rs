@@ -115,7 +115,7 @@ pub enum Control {
     /// Run faster for AP while held (NVForever's own; acts only with NVF Features ›
     /// Advanced Movement › Sprint on, `crate::stance`).
     Sprint,
-    /// Open or close photo mode (NVForever's own; not in the game's INI, `crate::photo_mode`).
+    /// Open or close photo mode (NVForever's own; not in the game's INI, `nvf_play_photo::photo_mode`).
     PhotoMode,
     /// The Pip-Boy glance's previous and next tab (NVForever's own; they act only while the
     /// glance is up and are Q and E there, [`Control::in_glance`]).
@@ -2056,8 +2056,8 @@ pub struct ControlInput<'w, 's> {
     pub resolver: Option<Res<'w, crate::pad::resolver::PadResolver>>,
     /// Keys and buttons scripts disabled (DisableKey, DisableControl; task D6).
     pub blocked: Option<Res<'w, crate::script_input::ScriptBlocked>>,
-    /// A playing kill camera holds the gameplay controls (`crate::kill_cam`).
-    pub kill_cam: Option<Res<'w, crate::kill_cam::KillCam>>,
+    /// A playing kill camera holds the gameplay controls (`nvf_play_photo::kill_cam`).
+    pub kill_cam: Option<Res<'w, crate::camera_hooks::KillCamState>>,
     /// The Pip-Boy glance's hold on the controls ([`ControlHold`]).
     pub hold: Option<Res<'w, ControlHold>>,
     /// A text field has the keyboard ([`KeyboardCapture`]).
@@ -2065,13 +2065,13 @@ pub struct ControlInput<'w, 's> {
     pub platform_capture: Option<Res<'w, crate::pad::PlatformInputGate>>,
     pub touch_movement: Option<Res<'w, crate::touch_movement::TouchMovementInput>>,
     pub touch_switch: Option<Res<'w, crate::pad::TouchDeviceSwitch>>,
-    /// Photo mode has the keys (`crate::photo_mode`).
-    pub photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    /// Photo mode has the keys (`nvf_play_photo::photo_mode`).
+    pub photo: Option<Res<'w, crate::camera_hooks::PhotoModeState>>,
     /// A live tool has the screen (`crate::live_tool`).
     pub live_tool: Option<Res<'w, crate::live_tool::LiveTool>>,
     /// A screen in the world has its controls' keys and buttons ([`AskHold`]), paired with
     /// Code Mods 0.2 per-frame vanilla control intercepts ([`ControlConsumeState`]).
-    pub ask: (Option<Res<'w, AskHold>>, Option<Res<'w, crate::codemod_p2b::ControlConsumeState>>),
+    pub ask: (Option<Res<'w, AskHold>>, Option<Res<'w, crate::codemod_hooks::ControlConsumeState>>),
     /// The vanity camera's double tap on the keyboard ([`KeyTaps`]).
     pub taps: Option<Res<'w, KeyTaps>>,
     /// The controller's classic V.A.T.S. screen holds its own buttons
@@ -2394,7 +2394,8 @@ pub(crate) fn pad_control_held(b: &Bindings, c: Control, resolver: Option<&crate
         return v.pressed;
     }
     match b.pad_binding(c) {
-        Some(PadBinding::Press(p)) => pad_binding_held(Some(p), pads, sticks),
+        Some(PadBinding::Press(PadInput::Button(x))) => pads.iter_without_script_block().any(|g| g.pressed(x)),
+        Some(PadBinding::Press(PadInput::Stick(d))) => sticks.is_some_and(|s| s.pressed(d) && pads.iter_without_script_block().any(|g| d.amount(g.left_stick()) >= crate::pad::STICK_PRESS)),
         _ => false,
     }
 }
@@ -2433,7 +2434,7 @@ impl ControlInput<'_, '_> {
     }
 
     /// A playing kill camera holds `c`: every control but those that open a menu or
-    /// save, so the game can still be paused or left (`crate::kill_cam`, module notes).
+    /// save, so the game can still be paused or left (`nvf_play_photo::kill_cam`, module notes).
     pub fn held(&self, c: Control) -> bool {
         self.held_by_game(c) || self.ask.1.as_ref().is_some_and(|m| m.is_consumed(c))
     }
@@ -2448,7 +2449,7 @@ impl ControlInput<'_, '_> {
         (self.kill_cam.as_ref().is_some_and(|k| k.active())
             && !matches!(c, Control::MenuMode | Control::Rest | Control::QuickSave | Control::QuickLoad)
             // The player's tweak leaves walking and running (docs/design/tweaks.md).
-            && !(crate::kill_cam::move_during() && matches!(c, Control::Forward | Control::Back | Control::SlideLeft | Control::SlideRight | Control::Run | Control::AlwaysRun | Control::AutoMove)))
+            && !(crate::camera_hooks::move_during() && matches!(c, Control::Forward | Control::Back | Control::SlideLeft | Control::SlideRight | Control::Run | Control::AlwaysRun | Control::AutoMove)))
             // The glance's own buttons on a controller ([`ControlHold`]).
             || self.hold.as_ref().is_some_and(|h| h.holds(c, self.controller()))
             || self.hold.as_ref().is_some_and(|h| h.pad_back && self.controller() && on_button(self.bindings.pad_binding(c), GamepadButton::East))

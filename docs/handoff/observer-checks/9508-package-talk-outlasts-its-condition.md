@@ -19,3 +19,6 @@ Report:
 3. How many lines are said, and when Doctor Li turns to the player.
 4. With the console, `ElderLyonsREF.evp` during her first line: does his package change at
    once, and does the talk go on?
+5. For a talk whose last line's end script calls `evp` on the actor whose package it is
+   (a made-up plugin will do): does the package's own end script still run? Ours runs it
+   [hypothesis].

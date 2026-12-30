@@ -179,22 +179,27 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             zero
         }
         // ---- actors ----
-        // 0 alive, 1 dying, 2 dead, 3 unconscious, 5 restrained, 6 unconscious essential
-        // [documented: GetLifeState]. An essential actor knocked down at no health reads
-        // 6, any other knock-down or SetUnconscious 3 [hypothesis]. A dead actor reads 2
-        // while its OnDeath still waits for fDyingTimer (`Game::is_dying`, #7372): the
-        // original read 2 six harness ticks of 10 frames after a Kill, inside the 2 s
-        // before OnDeath [observed: unconscious.md, w6d7_40_set_unconscious_dead_and_get_
-        // life_state_all]; what reads 1 was not seen [hypothesis].
+        // 0 alive (including fatigue/push knockdowns), 1 dying (waiting for fDyingTimer),
+        // 2 dead, 3 SetUnconscious (overrides dying/dead/restrained), 5 restrained,
+        // 6 essential knockout, -1 non-actor ref [documented: GetLifeState; observed:
+        // `fix_ls_01_getlifestate`: `init=0,non=-1,r=5,u=3|fat=0(kn=1),psh=0|dye(1,1)|
+        // dead(ls=2,d=1)|du(ls=3,d=0,u0=0)`]. Without a calling reference returns 0 [hypothesis].
         "getlifestate" => {
             let Some(a) = subject else { return Some(Ok(zero)) };
+            let is_actor = a == FormId::PLAYER_REF
+                || matches!(fnv_game::functions::base_of(g, a).and_then(|b| g.data.sig(b)).as_ref(), Some(b"NPC_" | b"CREA"));
+            if !is_actor {
+                return Some(Ok(XVal::Num(-1.0)));
+            }
             let e = g.extra.get(&a);
-            XVal::Num(if g.is_dead(a) {
+            XVal::Num(if e.is_some_and(|e| e.set_unconscious()) {
+                3.0
+            } else if g.is_dying(a) {
+                1.0
+            } else if g.is_dead(a) {
                 2.0
             } else if e.and_then(|e| e.knocked_out.as_ref()).is_some_and(|k| matches!(k.cause, fnv_game::unconscious::Cause::Essential)) {
                 6.0
-            } else if e.is_some_and(|e| e.out_cold()) {
-                3.0
             } else if e.is_some_and(|e| e.restrained) {
                 5.0
             } else {

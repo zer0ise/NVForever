@@ -306,6 +306,11 @@ impl<'a> Game<'a> {
         if &def.sig != b"CREA" {
             return None;
         }
+        self.turning_speed_of(id)
+    }
+
+    /// The Turning Speed of the creature definition `id` itself.
+    pub(crate) fn turning_speed_of(&self, id: FormId) -> Option<f32> {
         crate::live_reads::record_value(self, id, "TNAM", "").and_then(|v| v.num().ok()).map(|v| v as f32)
     }
 
@@ -480,7 +485,38 @@ impl<'a> Game<'a> {
         if self.player.tag_skills.contains(&skill) { setting(self, "fAVDTagSkillBonus", 15.0) } else { 0.0 }
     }
 
+    pub(crate) fn duplicated_npc_stats(&self, r: FormId) -> Option<&crate::game::DuplicatedNpcStats> {
+        let stats = &self.forms.duplicated_npc_stats;
+        if stats.is_empty() {
+            return None;
+        }
+        stats.get(&base_of(self, r)?)
+    }
+
+    /// [design] Proxy for class recalculation (actor-flags.md §7). Exclude
+    /// SetAV, damage, player tags and spent skill points.
+    pub(crate) fn npc_stats_for_duplication(&self, r: FormId) -> Option<crate::game::DuplicatedNpcStats> {
+        let level = self.actor_level(r);
+        if let Some(stats) = self.duplicated_npc_stats(r) {
+            return Some(crate::game::DuplicatedNpcStats { level, ..stats.clone() });
+        }
+        let d = self.stats_def(r)?;
+        let attributes = d.attributes?;
+        let values = d.skills.filter(|_| r != FormId::PLAYER_REF);
+        let skills = std::array::from_fn(|i| {
+            if let Some(values) = values {
+                return f64::from(values[i]) + d.skill_offsets.map_or(0.0, |offsets| f64::from(offsets[i]));
+            }
+            let attribute = |code: u16| f64::from(attributes[(code - STRENGTH) as usize]);
+            self.skill_formula(BARTER + i as u16, attribute(GOVERNING[i]), attribute(LUCK))
+        });
+        Some(crate::game::DuplicatedNpcStats { level, attributes, skills })
+    }
+
     fn base_skill(&self, r: FormId, skill: u16) -> f64 {
+        if let Some(stats) = self.duplicated_npc_stats(r) {
+            return stats.skills[(skill - BARTER) as usize];
+        }
         let i = (skill - BARTER) as usize;
         if r == FormId::PLAYER_REF {
             let tag = self.tag_bonus(skill);
@@ -522,6 +558,9 @@ impl<'a> Game<'a> {
     pub(crate) fn inspect_base_actor_value(&self, r: FormId, code: u16) -> Result<f64, String> {
         if SPECIALS.contains(&code) {
             let i = (code - STRENGTH) as usize;
+            if let Some(stats) = self.duplicated_npc_stats(r) {
+                return Ok(f64::from(stats.attributes[i]));
+            }
             return match self.stats_def(r).and_then(|d| d.attributes) {
                 Some(a) => Ok(a[i] as f64),
                 None => self.world.actor_value(r, fnv_sim::forms::SPECIAL[i]).map(|v| v as f64).map_err(|e| e.to_string()),

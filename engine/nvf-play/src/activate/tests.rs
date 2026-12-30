@@ -1,7 +1,6 @@
 //! Targeting, activation and visual sync in a small Bevy app over a hand-built
 //! simulation (forms and references in memory) and physics world (no game data).
 
-mod codemod_companion_tests;
 mod itr_pre_pickup;
 
 use super::*;
@@ -16,6 +15,7 @@ use fnv_sim::refs::{Lock, PlacedRef, Teleport};
 use fnv_sim::{FormStore, RefTable, SimConfig, World};
 use fnv_world::{Cell, WorldIndex};
 
+mod codemod_companion_tests;
 mod creature_onactivate_tests;
 mod crosshair_bars_tests;
 mod crosshair_barricade_tests;
@@ -233,9 +233,10 @@ pub(crate) fn scene(colliding: &[(u32, f32)]) -> App {
         .add_message::<crate::world_sounds::Activated>()
         .add_message::<crate::terminal::OpenTerminal>()
         .add_message::<crate::lockpick::OpenLockpick>()
+        .add_message::<crate::lockpick::KeyUsed>()
         .add_message::<crate::pickpocket::OpenPickpocket>()
         .add_message::<crate::pickpocket::Pickpocketed>()
-        .add_message::<crate::drink_world::BottleUsed>()
+        .add_message::<crate::minigame_hooks::BottleUsed>()
         .add_message::<crate::ui_sounds::UiSound>()
         .add_systems(Update, (find_target, activate, sync_visuals).chain());
     crate::visual_root_cache::install(&mut app);
@@ -382,6 +383,23 @@ fn the_key_plays_the_unlock_sound() {
     // Opened again, it is no longer locked: no sound.
     press_e(&mut app);
     assert!(drain::<crate::ui_sounds::UiSound>(&mut app).is_empty());
+}
+
+/// Co-op hears of a lock its key opened, with the key (#10433), and only then: not of one
+/// that is open already, nor of one that stays locked.
+#[test]
+fn co_op_hears_which_key_opened_a_lock() {
+    use crate::lockpick::KeyUsed;
+    let mut app = scene(&[(SAFE_REF, 50.0)]);
+    app.update();
+    press_e(&mut app);
+    assert!(drain::<KeyUsed>(&mut app).is_empty(), "no key carried: still locked");
+    drain::<crate::lockpick::OpenLockpick>(&mut app);
+    app.world_mut().resource_mut::<SimState>().world.add_item(FormId::PLAYER_REF, FormId(KEY), 1).unwrap();
+    press_e(&mut app);
+    assert_eq!(drain::<KeyUsed>(&mut app), vec![KeyUsed { reference: SAFE_REF, key: KEY }]);
+    press_e(&mut app);
+    assert!(drain::<KeyUsed>(&mut app).is_empty(), "open already");
 }
 
 #[test]

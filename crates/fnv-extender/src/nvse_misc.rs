@@ -222,7 +222,7 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             }
         }
         // [documented: ListReplaceNthForm] the form that was there; without an index the
-        // last [hypothesis, as ListRemoveNthForm].
+        // last [hypothesis; ListRemoveNthForm removes index 0 when omitted].
         "listreplacenthform" => {
             let (l, with) = (form(args, 0).unwrap_or(FormId(0)), form(args, 1));
             let list = g.edited_list(l);
@@ -298,13 +298,38 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let avif = edid.and_then(|n| g.data.edids.get(&format!("av{}", n.to_ascii_lowercase())));
             XVal::Str(avif.and_then(|f| g.data.full_names.get(f).cloned()).unwrap_or_default())
         }
-        // [documented: CompareNames] the two full names compared without regard to case:
-        // -1, 0 or 1 [hypothesis: the sign convention].
+        // [documented: CompareNames; observed: fix_cmp_01_comparenames] compares firstForm
+        // (args[1] or calling ref when omitted) against secondForm (args[0]) case-insensitively:
+        // - If secondForm (args[0]) is null/missing: returns 0 (z00=0, z1=0, ref(z=0)).
+        // - If secondForm is non-null and firstForm is null/missing: returns -2 (z2=-2).
+        // - If either resolved base form has no name (unnamed/empty): returns 0
+        //   (u(1=0,2=0,uu=0), ref(u=0,ur=0)).
+        // - Otherwise returns -1, 0, or 1 for lowercase(firstForm).cmp(lowercase(secondForm)).
         "comparenames" => {
-            let a = form(args, 1).or(subject).map(|f| base(g, f));
-            let b = form(args, 0).map(|f| base(g, f));
-            let name_of = |f: Option<FormId>| f.and_then(|f| g.name_overrides.get(&f).or_else(|| g.forms.saved_names.get(&f)).or_else(|| g.data.full_names.get(&f)).cloned()).unwrap_or_default().to_lowercase();
-            XVal::Num(match name_of(a).cmp(&name_of(b)) {
+            let Some(b_raw) = form(args, 0) else {
+                return Some(Ok(XVal::Num(0.0)));
+            };
+            let a_raw = match args.get(1) {
+                Some(_) => form(args, 1),
+                None => subject,
+            };
+            let Some(a_raw) = a_raw else {
+                return Some(Ok(XVal::Num(-2.0)));
+            };
+            let a = base(g, a_raw);
+            let b = base(g, b_raw);
+            let name_of = |f: FormId| {
+                g.name_overrides
+                    .get(&f)
+                    .or_else(|| g.forms.saved_names.get(&f))
+                    .or_else(|| g.data.full_names.get(&g.unclone(f)))
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+            };
+            let (Some(na), Some(nb)) = (name_of(a), name_of(b)) else {
+                return Some(Ok(XVal::Num(0.0)));
+            };
+            XVal::Num(match na.to_lowercase().cmp(&nb.to_lowercase()) {
                 std::cmp::Ordering::Less => -1.0,
                 std::cmp::Ordering::Equal => 0.0,
                 std::cmp::Ordering::Greater => 1.0,

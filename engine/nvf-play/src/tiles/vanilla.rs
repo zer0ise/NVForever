@@ -343,7 +343,7 @@ pub(crate) struct PromptTexts;
 /// (`corner_messages.rs`, `quest_messages.rs`, `script_hud.rs`); their queues and clocks
 /// still run, only their nodes are hidden [design].
 #[derive(Component)]
-pub(crate) struct MessagesArea;
+pub struct MessagesArea;
 #[derive(Component)]
 pub(crate) struct QuestArea;
 #[derive(Component)]

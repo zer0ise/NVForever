@@ -38,7 +38,7 @@ pub use carry::{
     CodemodMoveSpeed, Logged, Mover, NavBody, Speeds, Talking, NAV_RADIUS_MAX, NAV_RADIUS_MIN, NPC_RUN, NPC_WALK,
 };
 pub use goal::{Ambush, Escort, Find, Flee, Follow, Goal, Route, Talk, Trigger, UseAt, Wanted};
-pub use process::{LoadedArea, ProcessLevel, ProcessStats, FAR_PROCESS_SECONDS, LOW_PROCESS_SECONDS};
+pub use process::{LoadedArea, ProcessLevel, ProcessStats, FAR_PROCESS_SECONDS, LOW_PROCESS_SECONDS, MID_LOW_PROCESS_SECONDS};
 pub use sandbox::{Allowed, Doing, Sandbox};
 pub use social::Chat;
 

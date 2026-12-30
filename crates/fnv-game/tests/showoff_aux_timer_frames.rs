@@ -163,6 +163,38 @@ SetOnAuxTimerStopHandler 1 cbStop "*fu" player"#,
 }
 
 #[test]
+fn set_on_timer_update_handler_alias_returns_zero_and_fires_with_gamemode_flag() {
+    let f = fixture();
+    let mut g = game(&f);
+
+    q(
+        &mut g,
+        r#"ref cbUpd
+let cbUpd := (Begin Function {string_var nm, ref owner, float delta}
+  player.AuxVarSetFlt "*alias_n" ((player.AuxVarGetFlt "*alias_n") + 1)
+End)
+player.AuxVarSetRef "*alias_cb" cbUpd"#,
+    );
+    // Live ShowOff 1.84 (fix_so_02_timer_update): reg, unreg, and null-handler calls return 0.
+    assert_eq!(n(&mut g, r#"SetOnTimerUpdateHandler 1 (player.AuxVarGetRef "*alias_cb") "*alias_t" player"#), 0.0);
+    assert_eq!(n(&mut g, r#"SetOnTimerUpdateHandler 1 0 "*alias_bad""#), 0.0);
+    g.tick();
+
+    g.cfg.frame_seconds = 0.25;
+    // Flag 263 = 256 (OnTimerUpdate) | 4 (seconds) | 2 (GameMode) | 1 (MenuMode).
+    q(&mut g, r#"player.AuxTimerStart "*alias_t" 2.0 263"#);
+    g.tick();
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*alias_n""#), 1.0);
+
+    // Unregister returns 0 and stops firing on the next frame.
+    assert_eq!(n(&mut g, r#"SetOnTimerUpdateHandler 0 (player.AuxVarGetRef "*alias_cb") "*alias_t" player"#), 0.0);
+    g.tick();
+    let after_unreg = n(&mut g, r#"player.AuxVarGetFlt "*alias_n""#);
+    g.tick();
+    assert_eq!(n(&mut g, r#"player.AuxVarGetFlt "*alias_n""#), after_unreg);
+}
+
+#[test]
 fn frame_timer_pause_freezes_frames_and_resumes_cleanly() {
     let f = fixture();
     let mut g = game(&f);

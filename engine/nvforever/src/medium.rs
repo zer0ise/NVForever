@@ -210,7 +210,7 @@ pub const MAX_TURN: f32 = 720.0;
 /// 2026-11-23]. `NVF_PLAY_DEBUG_MEDIUM_SCALE` sets it whatever the level, a whole number from
 /// [`MIN_SCALE`] to [`MAX_SCALE`] or 2.5 ([`scale_in_force`]). The medium's own, whatever density
 /// model the cloud source traces.
-pub const BUFFER_SCALE: f64 = 2.5;
+pub use nvf_platform::quality_governor::BUFFER_SCALE;
 pub const MIN_SCALE: u32 = 1;
 pub const MAX_SCALE: u32 = 4;
 /// The side of the cast tile: one ray per tile of `TILE_SIDE` x `TILE_SIDE` texels a frame (3x3, one in

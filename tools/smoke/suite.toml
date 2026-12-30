@@ -19,6 +19,7 @@ untimed = [
   "NVF_PLAY_TEST_RAGDOLL_FAIL",
   "NVF_PLAY_TEST_RAGDOLL_PROBE",
   "NVF_PLAY_TEST_DEATH_RECOVERY",
+  "NVF_PLAY_TEST_BODY_SHAPES",
 ]
 # Test aids whose value is a list of timed items (`<seconds>:<what>`), joined with sep.
 [timed.NVF_PLAY_TEST_SCRIPT]

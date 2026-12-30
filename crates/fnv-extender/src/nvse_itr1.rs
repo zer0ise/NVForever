@@ -607,8 +607,8 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             yes(done)
         }
         // `eyes left [right]`: right is left when not given; paths under Meshes\ for the
-        // engine's head model on its next Update3D (follow-up) [documented: SetEyeMesh;
-        // ClearEyeMesh]; 1 for an eyes form (see docs/spec-notes/ext-itr.md §3).
+        // engine's head model on its next Update3D [documented: SetEyeMesh; ClearEyeMesh];
+        // 1 for an eyes form (see docs/spec-notes/ext-itr.md §3).
         "seteyemesh" => {
             let Some(e) = form(args, 0).filter(|&e| g.data.sig(e) == Some(*b"EYES")) else { return Some(Ok(zero)) };
             let left = text(args, 1);

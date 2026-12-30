@@ -358,7 +358,7 @@ fn assist(
     time: Res<Time>,
     state: Res<State<PlayState>>,
     (settings, bindings, pads): (Res<AimAssist>, Res<Bindings>, crate::pad::ActionPads),
-    (locks, look, free_cam, kill_cam): (Res<ControlLocks>, Option<Res<crate::dialogue::FreeLook>>, Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::kill_cam::KillCam>>),
+    (locks, look, free_cam, kill_cam): (Res<ControlLocks>, Option<Res<crate::dialogue::FreeLook>>, Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::camera_hooks::KillCamState>>),
     (vats, driven, cursor, seat, without_focus): (Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::player::ViewDriven>>, Query<&CursorOptions, With<PrimaryWindow>>, Option<Res<crate::furniture::PlayerSeat>>, Option<Res<crate::split_screen::PlayerTwo>>),
     control: Res<PlayerControl>,
     mut player: ResMut<Player>,

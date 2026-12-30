@@ -125,6 +125,7 @@ fn weapon_field(name: &str) -> Option<(&'static str, &'static str)> {
 /// What this module adds to `Game`.
 pub trait NvseGame {
     fn biped_model_path_overrides(&self, armor: FormId) -> [Option<&str>; 2];
+    fn biped_model_list_override(&self, armor: FormId) -> Option<Vec<FormId>>;
     fn weapon_critical_damage_override(&self, weapon: FormId) -> Option<u32>;
     fn weapon_on_hit_override(&self, weapon: FormId) -> Option<u8>;
     fn weapon_flags1_override(&self, weapon: FormId) -> Option<u8>;
@@ -159,6 +160,18 @@ impl NvseGame for Game<'_> {
                 _ => None,
             }
         })
+    }
+
+    /// Resolve the session BIPL each time so edits to the selected list are visible.
+    /// An omitted list stores a null reference, distinct from an unchanged record.
+    fn biped_model_list_override(&self, armor: FormId) -> Option<Vec<FormId>> {
+        let list = match self.field_overrides.get(&(armor, "BIPL/".into()))? {
+            XVal::Ref(0) | XVal::Num(0.0) => return Some(Vec::new()),
+            XVal::Ref(id) => *id,
+            XVal::Num(n) if n.is_finite() && *n > 0.0 => *n as u32,
+            _ => return None,
+        };
+        Some(fnv_game::functions::list_members(self, FormId(list)))
     }
 
     /// Session critical damage used by both scripts and engine hit calculations.
@@ -700,6 +713,7 @@ pub(crate) fn gameplay_call(g: &mut Game, name: &str, subject: Option<FormId>, a
         .or_else(|| crate::nvse_faction_modifiers::call(g, name, args))
         .or_else(|| crate::nvse_refs::call(g, name, subject, args))
         .or_else(|| crate::nvse_leveled::call(g, name, args))
+        .or_else(|| crate::nvse_traits::codemod_sound_call(g, name, args))
 }
 
 pub(crate) fn actor_receiver(g: &Game, r: FormId) -> bool {
@@ -776,14 +790,15 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
             // Fallout: New Vegas 1.4.0.525, xNVSE 6.4.9 with the 10 official base
             // masters, clean-room script probe `core_16_set_weapon_crit_damage_edge`:
             // `SetWeaponCritDamage -5` -> `65531.0`; no DLL or source consulted].
-            let stored = if name == "setweaponcritdamage" {
-                match v {
-                    XVal::Num(n) if n.is_finite() => XVal::Num(f64::from(n.trunc() as i64 as u16)),
-                    XVal::Num(_) => XVal::Num(0.0),
-                    other => other.clone(),
-                }
-            } else {
-                v.clone()
+            let stored = match (name, v) {
+                ("setweaponcritdamage", XVal::Num(n)) if n.is_finite() => XVal::Num(f64::from(n.trunc() as i64 as u16)),
+                ("setweaponcritdamage", XVal::Num(_)) => XVal::Num(0.0),
+                // The numbers their getters answer [hypothesis: not captured from the original].
+                // Mods' scripts pass such numbers, which are no codes of the record's; the mods
+                // and versions: docs/spec-notes/weapon-stat-bridge.md §4.
+                ("setweaponattackanimation", XVal::Num(n)) => XVal::Num(attack_animation_code(*n)),
+                ("setweaponhandgrip", XVal::Num(n)) => XVal::Num(hand_grip_code(*n)),
+                _ => v.clone(),
             };
             g.field_overrides.insert((f, format!("{sub}/{path}")), stored.clone());
             g.sync_item_field_override(f, sub, path, &stored);
@@ -1011,13 +1026,18 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
         "getrace" => {
             // The argument first: `GetRace rF` on a base form [observed: nvse-forms].
             let a = as_form(args.first()).or(subject).unwrap_or(FormId(0));
-            // A base form: its Traits template's through NPC records; a chain ending at a
-            // list keeps the record's own (actors.md §2.2).
+            // A base form: its BaseCopyFaceGenFrom source if set [observed:
+            // fix_bcfg_01_basecopyfacegenfrom], else its Traits template through NPC records;
+            // a chain ending at a list keeps the record's own (actors.md §2.2).
             let own = fnv_game::functions::base_of(g, a)
                 .is_none()
-                .then(|| match record_value(g, g.data.base_template_source(a, |d| d.template_traits), "RNAM", "") {
-                    Some(XVal::Ref(r)) if r != 0 => Some(FormId(r)),
-                    _ => None,
+                .then(|| {
+                    let face = g.face_from_base.get(&a).copied().unwrap_or(a);
+                    let src = g.data.base_template_source(g.unclone(face), |d| d.template_traits);
+                    match record_value(g, if src == g.unclone(face) { face } else { src }, "RNAM", "") {
+                        Some(XVal::Ref(r)) if r != 0 => Some(FormId(r)),
+                        _ => None,
+                    }
                 })
                 .flatten();
             XVal::Ref(own.or_else(|| g.actor_race(a)).map_or(0, |r| r.0))
@@ -1040,6 +1060,13 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
         // GetTexturePath: the icon (ICON) [observed: nvse-misc, pistol, stimpak, caps, the
         // Action Boy perk].
         "getmodelpath" | "geticonpath" | "gettexturepath" => {
+            if name == "getmodelpath" {
+                if let Some(target) = as_form(args.first()).or(subject) {
+                    if let Some(raw) = g.other.jip14.ref_model_raw.get(&target) {
+                        return Some(Ok(XVal::Str(raw.clone())));
+                    }
+                }
+            }
             let f = item(g, 0).unwrap_or(FormId(0));
             let sub = if name == "getmodelpath" { "MODL" } else { "ICON" };
             match record_value(g, f, sub, "").or_else(|| record_value(g, f, sub, "model")) {
@@ -1066,7 +1093,11 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
                 _ => XVal::Num(nth.map_or(0.0, |x| f64::from(x.1))),
             }
         }
-        "gethair" | "geteyes" => form_of(record_value(g, item(g, 0).unwrap_or(FormId(0)), if name == "gethair" { "HNAM" } else { "ENAM" }, "")),
+        "gethair" | "geteyes" => {
+            let a = item(g, 0).unwrap_or(FormId(0));
+            let face = g.face_from_base.get(&a).copied().unwrap_or(a);
+            form_of(record_value(g, face, if name == "gethair" { "HNAM" } else { "ENAM" }, ""))
+        }
         "gethairlength" | "getnpcheight" | "getnpcweight" => {
             let sub = match name {
                 "gethairlength" => "LNAM",
@@ -1227,18 +1258,16 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
                 None => XVal::Num(-1.0),
             }
         }
-        // Negative indices (-1, -2) remove an entry and return a non-zero form on
-        // non-empty lists (and 0 on empty/OOB) [observed:
-        // `w6d11_03_listremove_and_listremoventh_edges`,
-        // `nth(n1=1,c2=2,m1=1,c3=1,m2=1,c4=2)|big=1,clr=0,emp=1,bad=0`]. Removing the
-        // last element (for both omitted and negative indices) is [hypothesis]
-        // (`w6d11_03` checks non-zero return and decremented counts, not position).
+        // Negative indices (-1, -2) and omitted index remove index 0 (the first entry)
+        // on non-empty lists and return 0 on empty/OOB [observed:
+        // `w6d11_03_listremove_and_listremoventh_edges` and `fix_qf_02_listremoventhform`:
+        // `ord=15|m2=1(c=3)|m1=2(c=2)|om=3(c=1)|z0=4(c=0)|emp=1|oob=1`].
         "listremoventhform" => {
             let l = as_form(args.first()).unwrap_or(FormId(0));
             let list = g.edited_list(l);
-            let n = int_of(args.get(1), -1);
+            let n = int_of(args.get(1), 0);
             let idx = if n < 0 {
-                list.len().checked_sub(1)
+                (!list.is_empty()).then_some(0)
             } else {
                 usize::try_from(n).ok().filter(|&n| n < list.len())
             };
@@ -1260,8 +1289,30 @@ pub fn call(g: &mut Game, ctx: &RunCtx, name: &str, on: Option<FormId>, args: &[
 /// GetWeaponAttackAnimation's index of a WEAP DNAM attack-animation code [documented:
 /// GetWeaponAttackAnimation's list; the codes are the schema's, WeaponDNAM].
 fn attack_animation_index(code: i64) -> f64 {
-    let order: [i64; 23] = [255, 38, 44, 50, 56, 62, 68, 26, 74, 32, 80, 86, 114, 120, 126, 132, 138, 102, 108, 144, 150, 156, 162];
-    order.iter().position(|&c| c == code).map_or(0.0, |i| i as f64)
+    ATTACK_ANIMATIONS.iter().position(|&c| c == code).map_or(0.0, |i| i as f64)
+}
+
+/// The WEAP DNAM attack-animation codes in the order of GetWeaponAttackAnimation's list.
+const ATTACK_ANIMATIONS: [i64; 23] = [255, 38, 44, 50, 56, 62, 68, 26, 74, 32, 80, 86, 114, 120, 126, 132, 138, 102, 108, 144, 150, 156, 162];
+
+/// The record's code for the number a script gives SetWeaponAttackAnimation: its place in
+/// the getter's list. No code of the record is that small, so a code stands for itself
+/// [design].
+fn attack_animation_code(n: f64) -> f64 {
+    if n < 0.0 {
+        return n;
+    }
+    ATTACK_ANIMATIONS.get(n as usize).map_or(n, |&c| c as f64)
+}
+
+/// The record's code for the number a script gives SetWeaponHandGrip: 0 its default, 1-6
+/// HandGrip1-6, as the getter answers; a code of the record stands for itself [design].
+fn hand_grip_code(n: f64) -> f64 {
+    match n.trunc() {
+        0.0 => 255.0,
+        g if (1.0..=6.0).contains(&g) => g + 229.0,
+        _ => n,
+    }
 }
 
 #[cfg(test)]

@@ -251,6 +251,14 @@ impl EventKindV02 {
     }
 }
 
+/// A game control's state this frame (`game-controls.control-state`, #8650).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ControlState {
+    pub pressed: bool,
+    pub just_pressed: bool,
+    pub just_released: bool,
+}
+
 /// Maximum rays accepted by a single `spatial-query.raycast-batch` call.
 pub const MAX_RAYCAST_BATCH: usize = 64;
 
@@ -704,6 +712,12 @@ pub trait Phase2bHost: Send + Sync {
         0
     }
 
+    /// A game control's state this frame, by its INI name (`game-controls.control-state`,
+    /// #8650). `None`: no game control has that name. Without an engine nothing is pressed.
+    fn control_state(&self, _name: &str) -> Option<ControlState> {
+        Some(ControlState::default())
+    }
+
     fn is_action_pressed(&self, _owner: &OwnerScope, _name: &str) -> bool {
         false
     }
@@ -808,6 +822,8 @@ pub struct RecordingPhase2bHost {
 
 #[derive(Debug, Default)]
 struct RecordingState {
+    /// The game controls `control_state` knows, by name (case ignored).
+    controls: Vec<(String, ControlState)>,
     velocity: [f32; 3],
     sweep_hit: Option<SweepHit>,
     ledge_hit: Option<LedgeHit>,
@@ -830,6 +846,13 @@ struct RecordingState {
 }
 
 impl RecordingPhase2bHost {
+    /// A game control `control_state` answers for; any other name is unknown.
+    pub fn set_control(&self, name: &str, state: ControlState) {
+        let mut g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.controls.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+        g.controls.push((name.to_string(), state));
+    }
+
     pub fn set_velocity_fixture(&self, v: [f32; 3]) {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).velocity = v;
     }
@@ -1003,6 +1026,11 @@ impl Phase2bHost for RecordingPhase2bHost {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .radial_count
+    }
+
+    fn control_state(&self, name: &str) -> Option<ControlState> {
+        let g = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        g.controls.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, st)| *st)
     }
 
     fn is_action_pressed(&self, _owner: &OwnerScope, _name: &str) -> bool {
@@ -1299,7 +1327,7 @@ pub fn validate_camera_patch(patch: &CameraLayerPatch) -> Result<(), String> {
 }
 
 pub fn validate_anim_asset(path: &str) -> Result<(), String> {
-    if path.starts_with("assets/") {
+    if path.starts_with("assets/") || crate::phase2a::is_game_asset_path(path) {
         return validate_asset_path(path, &[".kf"], false, "asset-or-kf");
     }
     // Also allow vanilla BSA-relative `.kf` paths (e.g. `meshes/characters/_male/specialidle.kf`)
@@ -1352,7 +1380,8 @@ pub fn validate_attach_prop(
     if bone_name.chars().any(|c| c.is_control()) {
         return Err("bone-name must not contain control characters".into());
     }
-    validate_asset_path(mesh_asset, &[".nif"], true, "mesh-asset")?;
+    // Bone-prop meshes stay package-only (#7980, kept by #8192): no game:/.
+    crate::phase2a::validate_package_asset_path(mesh_asset, &[".nif"], true, "mesh-asset")?;
     validate_transform(local_transform)
 }
 
@@ -1441,6 +1470,10 @@ mod tests {
         assert!(validate_anim_asset("meshes/characters/_male/specialidle.kf").is_ok());
         assert!(validate_anim_asset("../escape.kf").is_err());
         assert!(validate_anim_asset("assets/anims/not_kf.nif").is_err());
+        // #8192: game-data .kf clips validate through the game:/ prefix.
+        assert!(validate_anim_asset("game:/meshes/characters/_male/specialidle.kf").is_ok());
+        assert!(validate_anim_asset("game:/meshes/../escape.kf").is_err());
+        assert!(validate_anim_asset("game:/meshes/not_kf.nif").is_err());
 
         assert!(validate_attach_prop(
             0x14,
@@ -1464,6 +1497,30 @@ mod tests {
             },
         )
         .is_err());
+
+        // #8192/#7980: a bone prop's mesh stays package-only, never game:/.
+        assert!(validate_attach_prop(
+            0x14,
+            "Bip01 R Hand",
+            "game:/meshes/clutter/crate01.nif",
+            MeshTransform {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            },
+        )
+        .is_err());
+        assert!(validate_attach_prop(
+            0x14,
+            "Bip01 R Hand",
+            "assets/meshes/prop.nif",
+            MeshTransform {
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            },
+        )
+        .is_ok());
 
         assert_eq!(
             validate_form_types(&["npc_".into(), "WEAP".into()]).unwrap(),

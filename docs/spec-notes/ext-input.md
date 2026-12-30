@@ -160,6 +160,24 @@ staging copy, read-only, `w6d13_22_gamepad_controller_buttons_triggers_sticks_de
 (`tools/capture/nvse/catalogs/wave6d13_ui_controls_camera_anim.json`):
 `dz(0.24->0.35,0.27->0.40)`; no DLL or source consulted].
 
+**DisableTrigger** `DisableTrigger trigger` (`0` left, `1` right) keeps the *game* from
+registering the trigger while script functions still register the input, and
+**EnableTrigger** restores it [documented: DisableTrigger; EnableTrigger]. In NVForever,
+`DisableTrigger` suppresses gameplay `ActionPads` trigger readings and controller
+bindings bound to that trigger, while `sync_pad_state` reads the pad without the script
+block (retaining platform and device-switching filters) so `GetLeftTrigger`/
+`GetRightTrigger` and `SetOnTriggerDownEventHandler`/`SetOnTriggerUpEventHandler`
+continue to register the trigger [documented: DisableTrigger; live FNV controller
+behavior unprobed].
+
+**SetStickDisabled** `SetStickDisabled stick disabled` (`0` left, nonzero right) blocks
+gameplay stick input through `ActionPads` while script stick getters
+(`GetLeftStickX`/`Y`, `GetRightStickX`/`Y`, `GetLSX`/`Y`, `GetRSX`/`Y`) continue to read
+the stick through the same script-unblocked pad view (retaining platform and
+device-switching filters) [design: the wiki page does not say whether stick getters read
+a disabled stick, so NVForever follows the same script-visible rule as `DisableTrigger`;
+live FNV controller behavior unprobed].
+
 ## 3b. A menu's pad buttons and what scripts see (#9216)
 
 On a controller an open menu takes some buttons for its own keys
@@ -183,6 +201,28 @@ What the original's scripts see of such a press is not known. NVForever's rule
 The player's report behind it: paging the Pip-Boy with LT, with an aim-down-sights effects
 mod loaded, played the mod's scope fade (a fade from black) on the page change
 [observed: player report R-T293QMEP, #9216].
+
+## 3c. Confirming on the World Map (#10087)
+
+A (South) sends Enter on the World Map (`engine/nvf-play/src/pad.rs`, `IN_MENUS` and
+`menu_taken_buttons`; `pipboy/data.rs`). It can select a marker and confirm travel.
+§3b leaves A readable by the button functions there, and a mod may read it on purpose.
+Once the menu closes, a held A can also read as Activate to a script whose Activate
+binding uses A (`script_input.rs`, `sync_pad_state`). What the original shows a script
+in this case is not known.
+
+[design, #10087] While a menu is open §3b stands: scripts see the button and the menu's
+own list blocks Activate. A script can ask MenuMode before it acts on the button. When
+play resumes, hide an A press that started on the World Map from the script button mask
+and from the pad controls bound to it, until release. A fresh press in play counts
+immediately. Track each pad in this game separately. Forget its press on release,
+disconnect or a new press, and clear the list when leaving controller mode. A second
+game keeps its own list. Leave other tabs, other buttons and keyboard input alone.
+
+A game can see several filtered pads (`engine/nvf-play/src/pad/device.rs`,
+`ActionPads::iter`), and the button mask reports one bit per button across them.
+[design, #10087] Hide A only if every A now down started on the map, so an A held on
+another pad still reaches the scripts.
 
 ## 4. Session tests
 

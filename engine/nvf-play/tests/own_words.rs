@@ -6,14 +6,10 @@
 use fnv_save::{SaveHeader, SaveKind};
 use fnv_sim::settings::Setting;
 use fnv_util::words;
-use nvf_play::photo_lights::{shown_label, CameraHold, PhotoLights, Row};
-use nvf_play::photo_mode::{Setting as PhotoSetting, Tab};
 use nvf_play::pipboy::data::marker::Words as Box;
 use nvf_play::pipboy::{item_mod, labels, Page};
 use nvf_play::save_words;
 use std::path::Path;
-
-const HOLD: CameraHold = CameraHold { heading: 0.0, pitch: 0.0, dist: 0.0, pan: [0.0; 3], free_at: None };
 
 /// What each of the places shows now.
 fn screen() -> Vec<String> {
@@ -24,22 +20,12 @@ fn screen() -> Vec<String> {
     let mut h = SaveHeader::new(SaveKind::Quick);
     (h.player_name, h.level, h.play_seconds, h.saved_unix) = ("Courier".into(), 7, 3.0 * 3600.0 + 7.0 * 60.0, 1000);
     out.extend(save_words::details("Save 3", &h, 1000 + 5 * 60));
-    let mut lights = PhotoLights::default();
-    out.push(lights.shown(Row::Light));
-    lights.add([0.0; 3], HOLD);
-    out.extend([Row::Light, Row::On, Row::Kind, Row::Edit].map(|r| lights.shown(r)));
-    out.extend([Row::Add, Row::Kind].map(|r| shown_label(r).to_string()));
-    out.extend([Tab::Camera, Tab::Save].map(|t| t.label().to_string()));
     out
 }
 
 /// What the log, the test aids and the settings file say.
 fn kept() -> Vec<String> {
-    let mut lights = PhotoLights::default();
-    lights.add([0.0; 3], HOLD);
     let mut out: Vec<String> = Page::ALL.iter().flat_map(|p| (0..5).map(|t| p.log_name(t))).collect();
-    out.extend(Row::ALL.iter().flat_map(|&r| [r.key().to_string(), r.label().to_string(), lights.text(r)]));
-    out.extend(PhotoSetting::ALL.iter().flat_map(|&s| [s.key().to_string(), s.label().to_string()]));
     out.push(save_words::kind_logged(SaveKind::Quick).into());
     out
 }
@@ -56,14 +42,14 @@ fn own_words_show_in_the_language_chosen_and_names_stay() {
     ];
     assert_eq!(english[..want.len()], want);
     assert_eq!(english[want.len() + 1..], [
-        "Played 3 h 07 min", "Save 3: saved 5 min ago (quick)", "None", "1 of 1", "On", "Spot", "Editing", "Add Light", "Type", "CAMERA", "SAVE",
+        "Played 3 h 07 min", "Save 3: saved 5 min ago (quick)",
     ]);
 
     let shipped: Vec<&str> = words::languages().into_iter().map(|(id, _)| id).filter(|id| *id != words::ENGLISH).collect();
     assert!(shipped.len() >= 8, "{shipped:?}");
     // The words with no line of their own yet stay English everywhere: the seven attributes'
     // name, and those whose English is another word's line.
-    let unlined = ["S.P.E.C.I.A.L.", "Keep", "Type"];
+    let unlined = ["S.P.E.C.I.A.L.", "Keep"];
     for id in &shipped {
         assert!(words::set_language(id));
         let now = screen();
@@ -83,7 +69,7 @@ fn own_words_show_in_the_language_chosen_and_names_stay() {
 
     assert!(words::set_language("de"));
     let german = screen();
-    for line in ["WERTE", "Fertigkeiten", "Weltkarte", "Ausrüsten", "Feuerrate + 20%", "Courier, Stufe 7", "Gespielt: 3 Std. 07 Min.", "Save 3: gespeichert vor 5 Min. (schnell)", "1 von 1", "Strahler", "KAMERA"] {
+    for line in ["WERTE", "Fertigkeiten", "Weltkarte", "Ausrüsten", "Feuerrate + 20%", "Courier, Stufe 7", "Gespielt: 3 Std. 07 Min.", "Save 3: gespeichert vor 5 Min. (schnell)"] {
         assert!(german.iter().any(|l| l == line), "{line:?} in {german:?}");
     }
 

@@ -781,3 +781,86 @@ fn corpse_wear_skips_live_hit_and_cripple_events() {
         assert_eq!(counts(&mut g), before);
     }
 }
+
+#[test]
+fn cripple_limb_fires_event_on_transition_only() {
+    let f = fixture();
+    let mut g = game(&f);
+    q(
+        &mut g,
+        r#"SetOnCrippledLimbEventHandler (Begin Function {int limb}
+             PlayerREF.AuxVarSetFlt "*cl_ev" limb -1
+           End) 1 GuardRef"#,
+    );
+    // Out-of-range indices do nothing and fire no handler.
+    q(&mut g, "GuardRef.CrippleLimb -1\nGuardRef.CrippleLimb 7");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 0.0);
+
+    // Transitioning limb 2 (Left Attack) from healthy to 0 fires handler once with limb 2.
+    q(&mut g, "GuardRef.CrippleLimb 2");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 1.0);
+    assert_eq!(q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_ev" 0)"#), XVal::Num(2.0));
+
+    // Re-crippling an already-crippled limb does not fire again.
+    q(&mut g, "GuardRef.CrippleLimb 2");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 1.0);
+
+    // Crippling another healthy limb (0 = Head) fires with limb 0.
+    q(&mut g, "GuardRef.CrippleLimb 0");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 2.0);
+    assert_eq!(q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_ev" 1)"#), XVal::Num(0.0));
+
+    // Unrelated-actor filter silence: crippling RaiderRef does not fire GuardRef's filtered handler.
+    q(&mut g, "RaiderRef.CrippleLimb 2");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 2.0);
+
+    // Limb 6 (Brain Condition, AV 31) fires with limb 6.
+    q(&mut g, "GuardRef.CrippleLimb 6");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 3.0);
+    assert_eq!(q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_ev" 2)"#), XVal::Num(6.0));
+
+    // Heal-then-recripple second transition fires again with limb 2.
+    q(&mut g, "GuardRef.RestoreActorValue LeftAttackCondition 100\nGuardRef.CrippleLimb 2");
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 4.0);
+    assert_eq!(q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_ev" 3)"#), XVal::Num(2.0));
+
+    // Invalid / absent subject does not fail or fire any handler.
+    g.run_query(
+        "Begin Function {}\nCrippleLimb 2\nEnd\n",
+        RunCtx { self_ref: Some(FormId(0x0000_0F99)), ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(aux_size(&mut g, "*cl_ev"), 4.0);
+
+    // Restored-session control: full Game + World snapshot/restore preserves crippled limb 2 (no re-fire)
+    // while crippling healthy limb 3 fires once.
+    let world_snap = g.world.snapshot();
+    let game_snap = g.snapshot();
+    let restored_world = World::restore(&f.forms, &f.refs, &world_snap).unwrap();
+    let mut restored = fnv_extender::restore(&f.data, restored_world, GameConfig { strict: true, ..GameConfig::default() }, &game_snap).unwrap();
+    q(
+        &mut restored,
+        r#"SetOnCrippledLimbEventHandler (Begin Function {int limb}
+             PlayerREF.AuxVarSetFlt "*cl_rest" limb -1
+           End) 1 GuardRef"#,
+    );
+    q(&mut restored, "GuardRef.CrippleLimb 2");
+    assert_eq!(aux_size(&mut restored, "*cl_rest"), 0.0, "already-crippled limb 2 must not re-fire after restore");
+    q(&mut restored, "GuardRef.CrippleLimb 3");
+    assert_eq!(aux_size(&mut restored, "*cl_rest"), 1.0);
+    assert_eq!(q(&mut restored, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_rest" 0)"#), XVal::Num(3.0));
+
+    // Handler removal stops further events on subsequent transitions.
+    q(
+        &mut g,
+        r#"ref rH = (Begin Function {int limb}
+             PlayerREF.AuxVarSetFlt "*cl_rm" limb -1
+           End)
+           SetOnCrippledLimbEventHandler rH 1 GuardRef
+           GuardRef.CrippleLimb 4
+           SetOnCrippledLimbEventHandler rH 0 GuardRef
+           GuardRef.CrippleLimb 5"#,
+    );
+    assert_eq!(aux_size(&mut g, "*cl_rm"), 1.0);
+    assert_eq!(q(&mut g, r#"SetFunctionValue (PlayerREF.AuxVarGetFlt "*cl_rm" 0)"#), XVal::Num(4.0));
+}

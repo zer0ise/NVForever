@@ -94,6 +94,10 @@ pub struct Layer {
     pub smooth: bool,
     /// Playback speed multiplier (Loop and Once).
     pub rate: f32,
+    /// A script's frequency in place of the clip's (SetAnimSequenceFrequency), and the
+    /// share of the pose a script left this layer (SetAnimWeight).
+    pub script_frequency: Option<f32>,
+    pub script_weight: Option<f32>,
     seen: bool,
     /// Not asked for at the last [`Animator::end`]: fading out.
     leaving: bool,
@@ -230,6 +234,11 @@ impl Layer {
             }
             _ => 0,
         }
+    }
+
+    /// The clip's frequency, or a script's in its place.
+    fn frequency(&self) -> f32 {
+        self.script_frequency.unwrap_or(self.clip.frequency)
     }
 
     /// Whether a Once layer has reached the clip's end.
@@ -721,6 +730,8 @@ impl Animator {
             fade_in,
             smooth: false,
             rate: 1.0,
+            script_frequency: None,
+            script_weight: None,
             seen: true,
             leaving: false,
             aligned: Vec::new(),
@@ -806,17 +817,19 @@ impl Animator {
             // A shown looping clip about to wrap round (for `smooth_seams`).
             let len = l.clip.length();
             if matches!(l.mode, Mode::Loop) && l.ease > 0.0 && len > 0.0 && l.clip.cycle_type == 0 {
-                let next = l.time + dt * l.rate * l.clip.frequency;
+                let next = l.time + dt * l.rate * l.frequency();
                 self.wrapped |= (next / len).floor() != (l.time / len).floor();
             }
             l.advance_fade(dt);
             match l.mode {
                 Mode::Synced => {
                     let w = l.weight * l.ease;
-                    len_sum += w * l.clip.length() / l.clip.frequency;
+                    // A script may stop it (0): the shared phase all but stands then.
+                    let frequency = l.script_frequency.map_or(l.clip.frequency, |f| f.max(1e-4));
+                    len_sum += w * l.clip.length() / frequency;
                     w_sum += w;
                 }
-                _ => l.time += dt * l.rate * l.clip.frequency,
+                _ => l.time += dt * l.rate * l.frequency(),
             }
         }
         self.layers.retain(|l| l.ease > 0.0 || !l.leaving);
@@ -942,12 +955,13 @@ impl Animator {
             if l.additive.is_some() {
                 continue;
             }
-            let take_ease = if l.weight_as_blend { ease * l.weight.clamp(0.0, 1.0) } else { ease };
+            let script = l.script_weight.unwrap_or(1.0);
+            let take_ease = script * if l.weight_as_blend { ease * l.weight.clamp(0.0, 1.0) } else { ease };
             if take_ease <= 0.0 || !take_ease.is_finite() {
                 continue;
             }
             for (slot, &(bone, track, priority)) in l.bound.iter().enumerate() {
-                self.scratch.push(Contribution { bone, priority: (l.sequence_priority, priority), weight: l.weight * ease, ease: take_ease, layer: li as u16, track, slot: slot as u16 });
+                self.scratch.push(Contribution { bone, priority: (l.sequence_priority, priority), weight: l.weight * ease * script, ease: take_ease, layer: li as u16, track, slot: slot as u16 });
             }
         }
         self.scratch.sort_unstable_by_key(|c| (c.bone, Reverse(c.priority)));
@@ -2046,6 +2060,37 @@ mod tests {
         // Real frame on zero dt still shows the untouched pre-warm pose (1.0).
         a.pose();
         assert!((a.locals[2].translation.x - 1.0).abs() < 1e-5, "seam history was not overwritten by warm pose");
+    }
+
+    /// A script's frequency stands in place of the clip's, 0 holding it, and its weight
+    /// leaves the rest of the bone to the clips below; without them nothing changes.
+    #[test]
+    fn a_scripts_frequency_and_weight_reach_an_ordinary_layer() {
+        let mut a = animator();
+        let base = clip(&[("A", [10.0, 0.0, 0.0], 1)], 1.0);
+        let shot = clip(&[("A", [30.0, 0.0, 0.0], 50)], 1.0);
+        a.want(&base, 0, 1.0, Mode::Synced, 0.0);
+        let i = a.want(&shot, 70, 1.0, Mode::Once, 0.0);
+        a.layers[i].rate = 2.0;
+        a.advance(0.1, 1.0);
+        assert!((a.layers[i].time - 0.2 * shot.frequency).abs() < 1e-5);
+        let before = a.layers[i].time;
+        a.layers[i].script_frequency = Some(0.5);
+        a.advance(0.1, 1.0);
+        assert!((a.layers[i].time - before - 0.1).abs() < 1e-5, "0.1 s at the layer's rate 2 and frequency 0.5");
+        a.layers[i].script_frequency = Some(0.0);
+        a.layers[0].script_frequency = Some(0.0);
+        let (time, phase) = (a.layers[i].time, a.phase);
+        a.advance(0.1, 1.0);
+        assert!(a.layers[i].time == time && (a.phase - phase).abs() < 1e-3 && a.phase.is_finite(), "held");
+        a.pose();
+        assert!((a.locals[2].translation.x - 30.0).abs() < 1e-5);
+        a.layers[i].script_weight = Some(0.25);
+        a.pose();
+        assert!((a.locals[2].translation.x - 15.0).abs() < 1e-5, "{:?}", a.locals[2].translation);
+        a.layers[i].script_weight = Some(0.0);
+        a.pose();
+        assert!((a.locals[2].translation.x - 10.0).abs() < 1e-5);
     }
 
     #[test]

@@ -190,6 +190,16 @@ pub fn move_to(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let marker = a.form(0)?;
     move_ref(g, r, marker, move_offsets(a))?;
     note_player_mover(g, ctx, r, "MoveTo");
+    // A script's MoveTo of the player lifts EnableFastTravel's ban made without the keep
+    // flag, within one worldspace or into another: five of five in the original, where
+    // waiting, a walk of about 8,000 units, a short SetPos and coc/cow did not [observed:
+    // base game, capture p154_fast_travel_ban_10423]. It does so with the keep flag too,
+    // short (600 units inside the loaded cells) or far, into and out of interiors
+    // [observed: base game, capture p154b_fast_travel_ban_moveto_10423] (#10423,
+    // docs/spec-notes/fast-travel.md §2).
+    if r == FormId::PLAYER_REF {
+        g.player.fast_travel.travel_disabled = false;
+    }
     none()
 }
 
@@ -790,7 +800,7 @@ pub fn is_in_list(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 pub fn add_form_to_form_list(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let list = a.form(0)?;
     let f = a.form(1)?;
-    if g.data.sig(list).as_ref() != Some(b"FLST") {
+    if !g.is_form_list(list) {
         return Err(format!("{} is not a form list", g.data.name(list)));
     }
     // A list the xNVSE functions edited this session gets the form too, at the top.

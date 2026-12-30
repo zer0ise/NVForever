@@ -36,7 +36,12 @@
 //!   stray hit is not documented, observer-checks/6310]. Past the allowance the victim
 //!   holds a grudge against the teammate (not the player). The teammate's line of fire
 //!   is kept clear of everyone who would not attack the player too
-//!   (`Game::holds_fire_for`).
+//!   (`Game::holds_fire_for`). The other way round it is the same (#10679): the teammate
+//!   lets as many stray hits pass by someone who is not after the player, by how that one
+//!   stands to the player [design]. Before, one stray shot turned the companion on the
+//!   shooter, whose friends then fought the companion (Dogmeat and the Brotherhood's squad
+//!   on Liberty Prime's march) [hypothesis: that this began the reported fight, whose
+//!   beginning the log lacks].
 //! - **Yielding** [documented: GECK wiki Yielding]: the player yields by putting the weapon
 //!   away within fCombatYieldTime (10 s) of the fight's start. Only actors fighting
 //!   because the player attacked them (an assault grudge or a helper's; not an aggro
@@ -362,7 +367,44 @@ impl Game<'_> {
     /// actors sharing a faction or a base form allies [engineering choice]. A Frenzied
     /// actor (`Aggression >= 3`) has no Friend or Ally relations [documented: GECK wiki
     /// AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+    ///
+    /// An ally or friend of the player's stands so to the player's teammates too, and they
+    /// to them, where their own factions say nothing: "Other actors will treat the actor as
+    /// if he were in the player faction" [documented: GECK wiki SetPlayerTeammate;
+    /// hypothesis: that an ally's peace counts among it, #10679].
     pub fn reaction_to(&self, actor: FormId, other: FormId) -> i64 {
+        let own = self.own_reaction(actor, other);
+        if own != NEUTRAL {
+            return own;
+        }
+        match self.reaction_through_player(actor, other) {
+            Some(r @ (ALLY | FRIEND)) => r,
+            _ => NEUTRAL,
+        }
+    }
+
+    /// How the one of `actor` and `other` that is no teammate stands to the player, when
+    /// the other one is a teammate; `None` for any other pair, for a Frenzied one, and for
+    /// one that turned on the player (a grudge, a crime, StartCombat).
+    fn reaction_through_player(&self, actor: FormId, other: FormId) -> Option<i64> {
+        let outsider = match (self.is_teammate(actor), self.is_teammate(other)) {
+            (true, false) => other,
+            (false, true) => actor,
+            _ => return None,
+        };
+        if self.as_player(outsider) == FormId::PLAYER_REF || self.is_frenzied(actor) || self.is_frenzied(other) {
+            return None;
+        }
+        // One that turned on the player is no friend of the player's side while that lasts.
+        let player = FormId::PLAYER_REF;
+        if self.provocations.holds(outsider, player) || self.awareness.forced.contains(&(outsider, player)) || self.crime_enemy(outsider) {
+            return None;
+        }
+        Some(self.own_reaction(outsider, player))
+    }
+
+    /// [`Game::reaction_to`] without the player's standing passed on to the teammates.
+    pub(crate) fn own_reaction(&self, actor: FormId, other: FormId) -> i64 {
         // Another co-op player's actor stands where the player does (`Game::as_player`).
         let (actor, other) = (self.as_player(actor), self.as_player(other));
         let frenzied = self.is_frenzied(actor) || self.is_frenzied(other);
@@ -392,9 +434,11 @@ impl Game<'_> {
     /// alarms of `crate::combat_group`): [`Game::reaction_to`], except that kin only by
     /// factions that are no side of a fight, where just one of the two has a faction
     /// that names reactions, are Neutral here (`Game::kin_takes_no_side`)
-    /// [engineering choice, #8576].
+    /// [engineering choice, #8576]. Nor does the player's standing with either make a
+    /// teammate and an outsider take up each other's fights [design, #10679: it keeps the
+    /// peace between them, it recruits nobody].
     pub fn help_reaction(&self, helper: FormId, victim: FormId) -> i64 {
-        let relation = self.reaction_to(helper, victim);
+        let relation = self.own_reaction(helper, victim);
         if relation == ALLY && self.kin_takes_no_side(self.as_player(helper), self.as_player(victim)) && faction_relation(self, helper, victim) == NEUTRAL && !(self.is_teammate(helper) && self.is_teammate(victim)) {
             return NEUTRAL;
         }
@@ -518,20 +562,19 @@ impl Game<'_> {
         Some(hits)
     }
 
-    /// The allowance for a stray hit by the player's teammate `by` on `actor` (module
-    /// notes, "The player's teammates' stray hits"): `None` when the rule does not apply
-    /// (the hit was meant for `actor`, or `actor` is the player's enemy), else `actor`'s
-    /// reaction to the player and the hits it lets pass.
+    /// The allowance for a stray hit by `by` on `actor`, one of them the player's teammate
+    /// (module notes, "The player's teammates' stray hits"): `None` when the rule does not
+    /// apply (neither or both are teammates, the hit was meant for `actor`, or the one that
+    /// is no teammate is the player's enemy), else that one's reaction to the player and
+    /// the hits let pass.
     pub(crate) fn teammate_stray_allowance(&mut self, actor: FormId, by: FormId) -> Option<(i64, f64)> {
-        if !self.is_teammate(by) || self.is_frenzied(by) || actor == FormId::PLAYER_REF {
-            return None;
-        }
+        let outsider = if self.is_teammate(by) { actor } else { by };
+        let relation = self.reaction_through_player(actor, by)?;
         // Meant for `actor`: its foe, or on its target list (taken up from the player).
         let aimed = self.would_attack(by, actor) || self.awareness.get(by).is_some_and(|a| a.targets.contains_key(&actor));
-        if aimed || self.provocations.holds(actor, FormId::PLAYER_REF) || self.would_attack(actor, FormId::PLAYER_REF) {
+        if aimed || self.provocations.holds(outsider, FormId::PLAYER_REF) || self.would_attack(outsider, FormId::PLAYER_REF) {
             return None;
         }
-        let relation = self.reaction_to(actor, FormId::PLAYER_REF);
         let s = self.provocation_settings();
         match relation {
             ALLY => Some((ALLY, s.ally_combat)),

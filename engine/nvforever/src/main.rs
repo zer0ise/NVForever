@@ -24,21 +24,26 @@ macro_rules! eprintln {
     };
 }
 
+mod platform_bridge;
+#[cfg(test)]
+mod platform_host_tests;
+#[cfg(test)]
+mod handoff_death_smoke_tests;
 mod activators;
 #[cfg(target_os = "android")]
-mod android;
+use nvf_platform::android;
 #[cfg(any(target_os = "android", test))]
-mod touch;
-#[cfg(any(target_os = "android", test))]
-mod android_controller;
-#[cfg(any(target_os = "android", test))]
-mod android_loading;
-#[cfg(any(target_os = "android", test))]
-mod android_render_diagnostics;
-#[cfg(any(target_os = "android", test))]
-mod android_render_admission;
+use nvf_touch as touch;
+#[cfg(target_os = "android")]
+use nvf_platform::android_controller;
+#[cfg(target_os = "android")]
+use nvf_platform::android_loading;
+#[cfg(target_os = "android")]
+use nvf_platform::android_render_diagnostics;
+#[cfg(target_os = "android")]
+use nvf_platform::android_render_admission;
 mod mobile_performance;
-mod quality_governor;
+use nvf_platform::quality_governor;
 mod gpu_choice;
 mod gpu_occlusion;
 mod texture_size;
@@ -47,16 +52,13 @@ mod texture_size;
 mod apple;
 mod fos_start;
 mod reports;
-mod native_crash;
 mod exit_watch;
-mod log_queue;
 // Android ends a lost device through its own GPU stop (crash.rs `stop_android_gpu`).
 #[cfg_attr(target_os = "android", allow(dead_code))]
 mod lost_exit;
 mod run_end;
 mod stall_watch;
-#[cfg(target_os = "linux")]
-mod native_crash_unix;
+mod system_marks;
 mod camera_overlay;
 mod nif_mirror;
 mod codemod_anim;
@@ -76,6 +78,7 @@ mod codemod_content;
 mod codemod_hud;
 mod codemod_probe;
 mod codemod_projectiles;
+mod codemod_viewmodel;
 mod codemod_vfx;
 mod codemod_vehicles;
 mod codemod_visual;
@@ -93,6 +96,7 @@ mod extra_camera;
 #[path = "../../../crates/fnv-game/tests/common/mod.rs"]
 mod authored_test_records;
 mod anim_paths;
+mod clip_edits;
 mod actor_feet;
 mod tumble;
 mod menu_view;
@@ -132,7 +136,7 @@ mod alert;
 mod anim_sounds;
 mod dev_aids;
 mod cpu_placement;
-mod crash;
+use nvf_platform::crash;
 /// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
 /// that faults on NVIDIA (#3065, #1825).
 use fnv_extender::traits::*;
@@ -148,6 +152,7 @@ mod decals;
 mod deferred_present;
 mod dismember;
 mod distant_lights;
+mod get_ups;
 mod knockouts;
 mod coop;
 mod emote_play;
@@ -181,7 +186,7 @@ mod upright;
 mod foreign_modules;
 mod anti_lag;
 mod dlss;
-mod dlss_download;
+use nvf_platform::dlss_download;
 mod nv_low_latency;
 mod frame_pace;
 mod frame_parts;
@@ -189,7 +194,7 @@ mod menu_pace;
 mod frame_telemetry;
 mod blit_warm;
 mod benchmark;
-mod handoff;
+use nvf_platform::handoff;
 mod distant_objects;
 mod full_detail;
 mod furniture;
@@ -218,11 +223,13 @@ mod physical_ibl;
 mod lut;
 mod tone_presets;
 mod tool_panel;
+#[path = "editor_bridge/mod.rs"]
 mod preset_editor;
 mod limbs;
 mod lips;
-mod memory_budget;
+use nvf_platform::memory_budget;
 mod wine;
+mod arm_pc;
 mod gpu_poll;
 // Bounded waits for threads at exit (#8480).
 mod exit_wait;
@@ -238,6 +245,7 @@ mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
 mod body_weapons;
+mod body_shapes;
 mod body_watch;
 #[cfg(feature = "dialogue-model-capture")]
 pub mod dialogue_capture;
@@ -291,8 +299,8 @@ mod player_body;
 mod stealth_field;
 mod stray_commands;
 mod post;
-mod quality;
-mod quality_probe;
+use nvf_platform::quality;
+use nvf_platform::quality_probe;
 mod particles;
 mod shot_fx;
 mod ragdoll;
@@ -316,6 +324,7 @@ mod appearance;
 mod script_look;
 mod script_sequences;
 mod ripples;
+#[path = "platform_rows.rs"]
 mod settings;
 mod gun_hold;
 mod iron_sights;
@@ -398,6 +407,7 @@ mod underwater_caustics;
 mod vigor_view;
 mod walk_probe;
 mod water;
+mod weapon_anims;
 mod weapon_models;
 mod wind_dust;
 mod window_icon;
@@ -613,13 +623,7 @@ fn with_default_mode(mut args: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(any(target_os = "android", test))]
-fn android_startup_line(mut extra: Vec<String>) -> Vec<String> {
-    if extra.is_empty() {
-        extra.extend(["--play", "--menu", "--android-player-start"].map(String::from));
-    }
-    extra.insert(0, "nvforever".into());
-    extra
-}
+use nvf_platform::seams::android_startup_line;
 
 /// `--esm-schema` and `--nif-schema` from beside the program (the release archive:
 /// `schemas/fnv`, `schemas/nif` next to the executable) when the command line does not
@@ -711,6 +715,7 @@ fn report_mo2_folders(args: &Args) -> Vec<(std::path::PathBuf, &'static str)> {
 /// The process ends through [`exit_now`] (the `nvforever` bin), not with this value: on Linux
 /// the C runtime's exit path is the driver's teardown, which faults (#3065, #1825).
 pub fn run() -> AppExit {
+    platform_bridge::connect();
     // The opt-in mimalloc build's purge delay (crash.rs); nothing in a default build.
     crash::tune_allocator();
     // [design] iOS has no desktop folder picker. The user's own game files are copied
@@ -734,6 +739,7 @@ pub fn run() -> AppExit {
 #[cfg(target_os = "android")]
 /// Android entry point, called after Bevy has installed the NativeActivity handle.
 pub fn run_android() {
+    platform_bridge::connect();
     match android::prepare() {
         Ok(args) => {
             let exit = run_with_args(args);
@@ -750,7 +756,7 @@ fn register_codemod_asset_consumers(app: &mut App) {
             .after(nvf_play::PlaySet::Scripts)
             .after(codemod_devtools::CodemodHotReloadEvictSet)
             .before(imagespace::update_grade)
-            .run_if(nvf_play::codemods::host_active),
+            .run_if(nvf_codemods::codemods::host_active),
     )
     .add_systems(
         Update,
@@ -766,14 +772,25 @@ fn register_codemod_asset_consumers(app: &mut App) {
             codemod_vehicles::drive_vehicles.after(codemod_devtools::CodemodHotReloadEvictSet),
         )
             .after(nvf_play::PlaySet::Scripts)
-            .run_if(nvf_play::codemods::host_active),
+            .run_if(nvf_codemods::codemods::host_active),
+    )
+    .add_systems(
+        Update,
+        (
+            codemod_viewmodel::drive_codemod_view_motions.before(nvf_play::player::BodySet),
+            codemod_content::apply_codemod_approaches
+                .after(nvf_play::PlaySet::Scripts)
+                .after(codemod_content::drive_codemod_content),
+        )
+            // These two keep something of a mod's: they run once more when the last is gone.
+            .distributive_run_if(nvf_codemods::codemods::host_active_or_ending),
     );
 }
 
 fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDevToolsConfig) {
     let bridge3g = app
         .world()
-        .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+        .get_resource::<nvf_codemods::codemod_p3g::Phase3gBridge>()
         .cloned()
         .unwrap_or_default();
     bridge3g.set_dev_mode(dev_cfg.dev_mode);
@@ -1049,10 +1066,20 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // turned-off folder's plugin is not opened and the list order picks between two copies.
     let t0 = std::time::Instant::now();
     let mods_dir = mods.first().cloned().unwrap_or_default();
-    let launcher_layers = setup::resolve_launcher_layers(mo2.is_some(), &args.mod_layers, args.no_mod_layers, &mods_dir);
+    let mut launcher_layers = setup::resolve_launcher_layers(mo2.is_some(), &args.mod_layers, args.no_mod_layers, &mods_dir);
+    let overwrite_active = mo2.is_none() && !stock_benchmark && launcher_mods;
+    let overwrite_dir = overwrite_active
+        .then(|| fnv_install::EngineHome::user().map(|h| h.overwrite()))
+        .flatten();
+    let overwrite_layered = setup::append_overwrite_layer(&mut launcher_layers, overwrite_dir.as_deref(), overwrite_active);
     if mo2.is_none() && !stock_benchmark {
         let mod_layers_given = !args.mod_layers.is_empty() || args.no_mod_layers;
         eprintln!("{}", setup::launcher_mods_line(launcher_mods, mo2_start, mod_layers_given, launcher_layers.len()));
+        if overwrite_layered {
+            if let Some(dir) = &overwrite_dir {
+                eprintln!("setup: launcher overwrite folder layered on top: {}", dir.display());
+            }
+        }
     }
     let mut opened = if stock_benchmark {
         world::open_plugins(&args.plugins, |n| fnv_install::plugins::plugin_path_in(args.data(), &[], n))
@@ -1128,23 +1155,52 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         None => None,
     };
-    // NVForever.ini's `[Archive] SArchiveList`, in place of the shipped base list (#1142).
-    // Under `--mo2` the profile's list decides instead (below), so the INI's is not read at
-    // all: the VFS takes one list per run, and setting this one first would drop the
-    // profile's without a word (owner report 2026-11-18).
+    // Without `--mo2` or `stock_benchmark`, honor a launcher profile's `archives.txt` when
+    // `--profile <name>` is given (maintainer decision on #7235, 2026-12-29), before falling
+    // back to NVForever.ini's `[Archive] SArchiveList` (#1142).
+    // Precedence: `ARCHIVE_ORDER_ENV` > non-empty profile `archives.txt` > NVForever.ini >
+    // shipped default.
     if mo2.is_none() && !stock_benchmark {
-        if let Some((list, from)) = nvf_play::game_start::archive_list_for_run() {
-            if fnv_vfs::set_archive_list(list.clone()).is_ok() {
+        let mut profile_archives_handled = false;
+        if let Some(profile_name) = args.profile.as_deref() {
+            let Some(home) = fnv_install::EngineHome::user() else {
+                return fail(format!("no NVForever home folder found for --profile {profile_name}"));
+            };
+            let profile_dir = match home.launcher_profile_dir(profile_name) {
+                Ok(dir) => dir,
+                Err(e) => return fail(e.to_string()),
+            };
+            if !profile_dir.is_dir() {
+                eprintln!(
+                    "setup: launcher profile {} not found; falling back to NVForever.ini SArchiveList or shipped default archive list",
+                    profile_dir.display()
+                );
+            } else if let Some((list, from)) = fnv_install::read_launcher_profile_archives(&profile_dir) {
+                profile_archives_handled = true;
                 if std::env::var(fnv_vfs::ARCHIVE_ORDER_ENV).is_ok_and(|v| !v.trim().is_empty()) {
-                    eprintln!("vfs: SArchiveList from {from} not used: {} sets the whole order", fnv_vfs::ARCHIVE_ORDER_ENV);
-                } else {
-                    eprintln!("vfs: SArchiveList from {from}: {}", list.join(", "));
-                    // A name not in Data (a typo) is left out of the order: say so.
-                    let present: Vec<String> = std::fs::read_dir(args.data())
-                        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect())
-                        .unwrap_or_default();
-                    for a in list.iter().filter(|a| !present.contains(&a.to_ascii_lowercase())) {
-                        eprintln!("vfs: warning: SArchiveList names {a}, which is not in {}: left out", args.data().display());
+                    eprintln!("vfs: launcher profile archive list from {} not used: {} sets the whole order", from.display(), fnv_vfs::ARCHIVE_ORDER_ENV);
+                } else if fnv_vfs::set_archive_list(list.clone()).is_ok() {
+                    eprintln!("vfs: archive list from launcher profile ({})", from.display());
+                    for a in fnv_vfs::DEFAULT_ARCHIVE_LIST.iter().filter(|a| !list.iter().any(|n| n.eq_ignore_ascii_case(a))) {
+                        eprintln!("vfs: warning: the profile's archive list leaves out {a}; its files will be missing");
+                    }
+                }
+            }
+        }
+        if !profile_archives_handled && !fnv_vfs::archive_list_overridden() {
+            if let Some((list, from)) = nvf_play::game_start::archive_list_for_run() {
+                if fnv_vfs::set_archive_list(list.clone()).is_ok() {
+                    if std::env::var(fnv_vfs::ARCHIVE_ORDER_ENV).is_ok_and(|v| !v.trim().is_empty()) {
+                        eprintln!("vfs: SArchiveList from {from} not used: {} sets the whole order", fnv_vfs::ARCHIVE_ORDER_ENV);
+                    } else {
+                        eprintln!("vfs: SArchiveList from {from}: {}", list.join(", "));
+                        // A name not in Data (a typo) is left out of the order: say so.
+                        let present: Vec<String> = std::fs::read_dir(args.data())
+                            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_ascii_lowercase()).collect())
+                            .unwrap_or_default();
+                        for a in list.iter().filter(|a| !present.contains(&a.to_ascii_lowercase())) {
+                            eprintln!("vfs: warning: SArchiveList names {a}, which is not in {}: left out", args.data().display());
+                        }
                     }
                 }
             }
@@ -1649,6 +1705,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(target_os = "android")]
     {
         app.insert_resource(bevy::winit::WinitSettings::mobile());
+        app.add_systems(PostUpdate, platform_bridge::sync_stream.in_set(nvf_platform::seams::SyncStream))
+            .add_systems(Last, platform_bridge::sync_stream.in_set(nvf_platform::seams::SyncStream));
+        app.configure_sets(PreUpdate, nvf_platform::seams::TouchInputSystems.before(touch::TouchInputSystems));
+        app.insert_resource(nvf_touch::seams::Activity(android::activity_string));
         app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin));
     }
     // NVF_FIXED_FRAME_TIME_MS=<ms>: every frame moves the clocks on by that much, whatever the
@@ -1815,6 +1875,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // A Windows build under Wine or Proton says so (#3493).
     if let Some(v) = wine::version() {
         app.add_systems(Startup, move || info!("{}", wine::describe(&v)));
+    }
+    // On a Windows on Arm PC the log says so, and whether the game runs under emulation (#10017).
+    if let Some(said) = arm_pc::said() {
+        app.add_systems(Startup, move || info!("system: {said}"));
     }
     // The Frame generation choice this run starts with, by the row's rule (command line, then the
     // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
@@ -2082,6 +2146,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<codemod_vfx::CodemodVfxState>()
     .init_resource::<codemod_vehicles::CodemodVehiclesRenderState>()
     .init_resource::<codemod_hud::CodemodHudState>()
+    .init_resource::<codemod_viewmodel::CodemodViewMotions>()
     .init_resource::<codemod_projectiles::CodemodProjectileState>()
     .init_resource::<codemod_content::CodemodContentState>()
     .add_systems(Startup, (world::setup_root, setup, sky::setup_sky))
@@ -2091,7 +2156,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         codemod_weather::sync_and_fold
             .after(sky::weather_region)
             .before(sky::update_sky)
-            .run_if(nvf_play::codemods::host_active),
+            .run_if(nvf_codemods::codemods::host_active),
     )
     .add_plugins(register_codemod_asset_consumers)
     .add_systems(
@@ -2103,7 +2168,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .after(bevy::transform::TransformSystems::Propagate)
             // Its new particles get their place's layer in the same frame.
             .before(place_layers::tag)
-            .run_if(nvf_play::codemods::host_active),
+            .run_if(nvf_codemods::codemods::host_active),
     )
     .add_systems(Update, sky::tell_grade_sources.after(sky::update_sky))
     .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
@@ -2141,7 +2206,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         nvf_assets::morph::play_vertex_morphs
             .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
             .before(bevy::asset::AssetEventSystems)
-            .run_if(nvf_play::photo_mode::view_live),
+            .run_if(nvf_play_photo::photo_mode::view_live),
     )
     // [design, #2685] Manager morphs follow the active rig, including restored groups.
     // [design, #5231] Like the free morphs: only shapes visible this frame, and only when
@@ -2155,7 +2220,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .init_resource::<activators::ActivatorStats>()
     .add_systems(
         Update,
-        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials.run_if(nvf_play::photo_mode::view_live))
+        (nvf_assets::material_anim::bind_rig_materials, activators::drive, nvf_assets::material_anim::animate_rig_materials.run_if(nvf_play_photo::photo_mode::view_live))
             .chain()
             .after(advance_animations)
             .after(nvf_play::PlaySet::Scripts),
@@ -2205,7 +2270,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if !cfg!(target_os = "android") {
         app.add_plugins(reports::ReportsPlugin { plugins: args.plugins.clone(), data: args.data().to_path_buf(), mo2: fnv_install::mo2::usvfs_loaded(), mo2_folders: report_mo2_folders(&args), handoff: args.handoff.is_some(), start_kind: if args.load.is_some() { "save_load" } else { "new_game" } });
     }
-    app.add_systems(Last, (crash::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report, stall_watch::frame))
+    app.add_systems(Last, (platform_bridge::note_place, crash::test_device_lost, events_log::note_context, stray_commands::report, stall_watch::frame))
     // After Bevy's window-closed exit, which writes AppExit in Last too: before it, closing
     // the window left no clean-exit line and the run was reported as a native crash (#2203).
     .add_systems(Last, crash::report_exit.after(bevy::window::ExitSystems));
@@ -2301,7 +2366,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 cosave_ignored: save.report.cosave_ignored,
             })
         }));
-        app.add_plugins(nvf_play::PlayPlugin(data))
+        install_play_plugins(&mut app, data)
+            .add_plugins(nvf_minigames::MinigamesPlugin)
+            .add_plugins(nvf_play_photo::PlayPhotoPlugin)
             .add_plugins(nvf_coop_voice::CoopVoicePlugin)
             .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
@@ -2351,7 +2418,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Test aid NVF_PLAY_TEST_TERRAIN_PARALLAX_AB: the terrain parallax's readback (#3322).
         terrain_parallax_ab::install(&mut app);
         // The terminal's monitor (terminal_view.rs).
-        app.add_plugins((terminal_view::TerminalViewPlugin, terminal_view::DialogueTerminalPlugin));
+        app.add_plugins((terminal_view::TerminalViewPlugin, terminal_view::DialogueTerminalPlugin, terminal_view::world::WorldScreenPlugin));
         dialogue_pipboy::install(&mut app);
         // A weapon's scope: its picture, night vision and sway (scope_view.rs).
         app.add_plugins(scope_view::ScopeViewPlugin);
@@ -2497,6 +2564,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Where chosen actors' bodies hang, this place or the staged one
             // (NVF_PLAY_TEST_BODY_WATCH; nothing without it).
             app.add_plugins(body_watch::BodyWatchPlugin);
+            // Whether every shape of the player's body is drawn in every frame
+            // (NVF_PLAY_TEST_BODY_SHAPES; nothing without it).
+            app.add_plugins(body_shapes::BodyShapesPlugin);
             // Heads held by a script's Look (script_look.rs).
             app.add_plugins(script_look::ScriptLookPlugin);
             // Actors in Combat attack their target (npc_combat.rs).
@@ -2538,6 +2608,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(extra_camera::ExtraCameraPlugin);
             // kNVSE's replacement animations on the drawn actors (anim_paths.rs).
             app.add_plugins(anim_paths::AnimPathsPlugin);
+            app.add_plugins(clip_edits::ClipEditsPlugin);
         }
     }
     #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
@@ -2796,9 +2867,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.insert_resource(quality_governor::Governor::carried(step));
         }
         dlss_download::add(&mut app);
-        quality_probe::register(&mut app);
+        quality_probe::register(&mut app, quality_probe::Metrics {
+            stream: |w| w.get_resource::<world::Streamer>().map_or((0, 0), |s| (s.stats.cell_starts, s.stats.reference_attempts)),
+            pipelines: |w| w.get_resource::<pipeline_gate::PipelineGate>().map_or((0, 0, 0), |p| (p.asked(), p.frames(), p.busy())),
+        });
         if !reuse_pilot {
-            app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave, handoff::reveal.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal)));
+            app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave::<crate::coop::HoldLeave>, handoff::reveal::<crate::world::Streamer>.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal::<crate::world::Streamer>)));
             handoff::add_end_now(&mut app);
             // A load's new run lowers the old window's cover (handoff/cover.rs).
             app.add_systems(Last, handoff::lower_cover);
@@ -2991,6 +3065,13 @@ impl Plugin for SingleThreadedSchedulesPlugin {
             }
             ScheduleExecutorMode::Multi => {}
         }
+        // Here for the same reason: every schedule is there and none has run.
+        if !system_marks::wanted() {
+            return;
+        }
+        let main = system_marks::install(app.world_mut());
+        let render = app.get_sub_app_mut(bevy::render::RenderApp).map_or(0, |r| system_marks::install(r.world_mut()));
+        info!("stall watch: {main} systems of the main world marked, {render} of the renderer's");
     }
 }
 
@@ -3042,6 +3123,13 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     Ok(nvf_play::save::PendingLoad { path, body, order, code_mod_versions: header.codemods })
 }
 
+fn install_play_plugins(app: &mut App, data: nvf_play::PlayData) -> &mut App {
+    // Discovery has already installed any launch bridges. Keep the schedules
+    // present even without a launch, as for a benchmark or --no-codemods.
+    app.add_plugins(nvf_play::PlayPlugin(data))
+        .add_plugins(nvf_codemods::CodemodsPlugin)
+}
+
 fn install_code_mods(
     app: &mut App,
     args: &Args,
@@ -3053,69 +3141,69 @@ fn install_code_mods(
     }
     let vfs = app.world().resource::<GameData>().vfs.clone();
     let discover = if dev.dev_mode {
-        nvf_play::codemods::Launch::discover_for_development
+        nvf_codemods::codemods::Launch::discover_for_development
     } else {
-        nvf_play::codemods::Launch::discover
+        nvf_codemods::codemods::Launch::discover
     };
     if let Some(mut launch) = discover(home().as_ref(), vfs, &args.plugins, args.codemod.as_deref()) {
         let bridge = app
             .world()
-            .get_resource::<nvf_play::codemod_p2a::Phase2aBridge>()
+            .get_resource::<nvf_codemods::codemod_p2a::Phase2aBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2a_bridge(bridge.clone());
         app.insert_resource(bridge);
         let bridge2b = app
             .world()
-            .get_resource::<nvf_play::codemod_p2b::Phase2bBridge>()
+            .get_resource::<nvf_codemods::codemod_p2b::Phase2bBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2b_bridge(bridge2b.clone());
         app.insert_resource(bridge2b);
         let bridge2b1 = app
             .world()
-            .get_resource::<nvf_play::codemod_p2b1::Phase2b1Bridge>()
+            .get_resource::<nvf_codemods::codemod_p2b1::Phase2b1Bridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2b1_bridge(bridge2b1.clone());
         app.insert_resource(bridge2b1);
         let bridge2c = app
             .world()
-            .get_resource::<nvf_play::codemod_p2c::Phase2cBridge>()
+            .get_resource::<nvf_codemods::codemod_p2c::Phase2cBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2c_bridge(bridge2c.clone());
         app.insert_resource(bridge2c);
         let bridge2c1 = app
             .world()
-            .get_resource::<nvf_play::codemod_p2c1::Phase2c1Bridge>()
+            .get_resource::<nvf_codemods::codemod_p2c1::Phase2c1Bridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2c1_bridge(bridge2c1.clone());
         app.insert_resource(bridge2c1);
         let bridge2d = app
             .world()
-            .get_resource::<nvf_play::codemod_p2d::Phase2dBridge>()
+            .get_resource::<nvf_codemods::codemod_p2d::Phase2dBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase2d_bridge(bridge2d.clone());
         app.insert_resource(bridge2d);
         let bridge3a = app
             .world()
-            .get_resource::<nvf_play::codemod_p3a::Phase3aBridge>()
+            .get_resource::<nvf_codemods::codemod_p3a::Phase3aBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3a_bridge(bridge3a.clone());
         app.insert_resource(bridge3a);
         let bridge3b = app
             .world()
-            .get_resource::<nvf_play::codemod_p3b::Phase3bBridge>()
+            .get_resource::<nvf_codemods::codemod_p3b::Phase3bBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3b_bridge(bridge3b.clone());
         {
             let b3 = bridge3b.clone();
-            if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+            if let Some(b2b) = app.world().get_resource::<nvf_codemods::codemod_p2b::Phase2bBridge>() {
                 b2b.set_terrain_sculpt_provider(Some(std::sync::Arc::new(move |x, y, base_z| {
                     b3.evaluate_terrain_sculpt(x, y, base_z)
                 })));
@@ -3124,7 +3212,7 @@ fn install_code_mods(
         app.insert_resource(bridge3b);
         let bridge3_1_assets = app
             .world()
-            .get_resource::<nvf_play::codemod_p3_1_assets::Phase3_1AssetsBridge>()
+            .get_resource::<nvf_codemods::codemod_p3_1_assets::Phase3_1AssetsBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3_1_assets_bridge(bridge3_1_assets.clone());
@@ -3133,12 +3221,12 @@ fn install_code_mods(
         app.add_plugins(codemod_world_builder::WorldBuilderPlugin);
         let bridge3c = app
             .world()
-            .get_resource::<nvf_play::codemod_p3c::Phase3cBridge>()
+            .get_resource::<nvf_codemods::codemod_p3c::Phase3cBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3c_bridge(bridge3c.clone());
         app.insert_resource(bridge3c);
-        let surface = nvf_play::codemods::SurfaceWeatherBridge::default();
+        let surface = nvf_codemods::codemods::SurfaceWeatherBridge::default();
         launch.set_surface_weather_bridge(surface.clone());
         app.insert_resource(surface);
         nvf_play::save::add_save_hook(app, surface_weather::SAVE_HOOK);
@@ -3146,7 +3234,7 @@ fn install_code_mods(
         app.add_plugins(codemod_render_fx::CodemodRenderFxPlugin);
         let bridge3e = app
             .world()
-            .get_resource::<nvf_play::codemod_p3e::Phase3eBridge>()
+            .get_resource::<nvf_codemods::codemod_p3e::Phase3eBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3e_bridge(bridge3e.clone());
@@ -3154,7 +3242,7 @@ fn install_code_mods(
         app.add_plugins(codemod_anim_ik::CodemodAnimIkPlugin);
         let bridge3f = app
             .world()
-            .get_resource::<nvf_play::codemod_p3f::Phase3fBridge>()
+            .get_resource::<nvf_codemods::codemod_p3f::Phase3fBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3f_bridge(bridge3f.clone());
@@ -3162,26 +3250,26 @@ fn install_code_mods(
         app.add_plugins(codemod_ui_menus::CodemodUiMenusPlugin);
         let bridge3g = app
             .world()
-            .get_resource::<nvf_play::codemod_p3g::Phase3gBridge>()
+            .get_resource::<nvf_codemods::codemod_p3g::Phase3gBridge>()
             .cloned()
             .unwrap_or_default();
         // Before the visual plan is asked: developer mode keeps its adapter ready.
         bridge3g.set_dev_mode(dev.dev_mode);
-        if let Some(b2b) = app.world().get_resource::<nvf_play::codemod_p2b::Phase2bBridge>() {
+        if let Some(b2b) = app.world().get_resource::<nvf_codemods::codemod_p2b::Phase2bBridge>() {
             b2b.set_phase3g_bridge(bridge3g.clone());
         }
         launch.set_phase3g_bridge(bridge3g.clone());
         app.insert_resource(bridge3g);
         let bridge3h = app
             .world()
-            .get_resource::<nvf_play::codemod_p3h::Phase3hBridge>()
+            .get_resource::<nvf_codemods::codemod_p3h::Phase3hBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_phase3h_bridge(bridge3h.clone());
         app.insert_resource(bridge3h);
         let bridge_audio_live = app
             .world()
-            .get_resource::<nvf_play::codemod_audio_live::AudioLiveBridge>()
+            .get_resource::<nvf_codemods::codemod_audio_live::AudioLiveBridge>()
             .cloned()
             .unwrap_or_default();
         launch.set_audio_live_bridge(bridge_audio_live.clone());
@@ -3189,7 +3277,7 @@ fn install_code_mods(
         app.add_plugins(codemod_world_sim::CodemodWorldSimPlugin);
         let bridge4a = app
             .world()
-            .get_resource::<nvf_play::codemod_p4a::Phase4aBridge>()
+            .get_resource::<nvf_codemods::codemod_p4a::Phase4aBridge>()
             .cloned()
             .unwrap_or_default();
         if let Some(home) = fnv_install::EngineHome::user() {
@@ -3202,22 +3290,22 @@ fn install_code_mods(
         app.insert_resource(bridge4a);
         app.add_plugins(codemod_motion::CodemodMotionPlugin);
         app.add_plugins(codemod_rig::CodemodRigPlugin);
-        let bridge4b = nvf_play::codemod_p4b::Phase4bBridge::new();
+        let bridge4b = nvf_codemods::codemod_p4b::Phase4bBridge::new();
         launch.set_phase4b_bridge(bridge4b.clone());
         app.insert_resource(bridge4b);
         app.add_plugins(codemod_destruct::CodemodDestructPlugin);
-        let bridge4c_proc = nvf_play::codemod_p4c_procedural::Phase4cProceduralBridge::new();
+        let bridge4c_proc = nvf_codemods::codemod_p4c_procedural::Phase4cProceduralBridge::new();
         launch.set_phase4c_procedural_bridge(bridge4c_proc.clone());
         app.insert_resource(bridge4c_proc);
         app.add_plugins(codemod_procedural::CodemodProceduralPlugin);
-        let bridge4c_net = nvf_play::codemod_p4c_bridge::Phase4cBridge::new();
+        let bridge4c_net = nvf_codemods::codemod_p4c_bridge::Phase4cBridge::new();
         launch.set_phase4c_bridge(bridge4c_net.clone());
         app.insert_resource(bridge4c_net);
-        let bridge4c_world = nvf_play::codemod_p4c_world::Phase4cWorldBridge::new();
+        let bridge4c_world = nvf_codemods::codemod_p4c_world::Phase4cWorldBridge::new();
         launch.set_phase4c_world_bridge(bridge4c_world.clone());
         app.insert_resource(bridge4c_world);
         codemod_visual::install(app, &mut launch);
-        app.insert_resource(launch);
+        nvf_codemods::install_launch(app, launch);
     }
 }
 
@@ -3232,38 +3320,7 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
 
 /// The arguments handed to the next run (handoff.rs). Drop flags chosen by the save or
 /// the window, and one-time lobby requests (with the co-op follower). An active host carries its lobby separately.
-fn restart_args(args: &[String]) -> Vec<String> {
-    const VALUED: &[&str] = &[
-        "--load", "--load-refused", "--cell", "--pos", "--heading", "--pitch", "--hour", "--weather",
-        #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
-        "--preview-weather",
-        "--world", "--eye-height", "--size", "--window-at", "--handoff", "--handoff-window", "--adaptive-quality-step", "--host", "--join",
-    ];
-    let follower = args.iter().any(|arg| arg == "--pilot-follow");
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let a = &args[i];
-        let name = a.split('=').next().unwrap_or(a);
-        // `--pilot-follow` follows a lobby's host, so it goes with `--join` (which it needs).
-        if a == "--new-game" || a == "--menu" || a == "--window-maximized" || a == "--pilot-follow" {
-            i += 1;
-            continue;
-        }
-        // These options require a pilot mode, which the successor no longer has.
-        if follower && matches!(name, "--pilot-fast-voice" | "--pilot-low-render" | "--pilot-no-god" | "--pilot-save-load") {
-            i += 1;
-            continue;
-        }
-        if VALUED.contains(&name) || (follower && matches!(name, "--pilot-speed" | "--pilot-known")) {
-            i += if a.contains('=') { 1 } else { 2 };
-            continue;
-        }
-        out.push(a.clone());
-        i += 1;
-    }
-    out
-}
+use nvf_platform::seams::restart_args;
 
 /// `--graphics`, or its default: vanilla for the test runs, whose pictures, timings and
 /// expectations were made with it, the play default otherwise (graphics.rs).
@@ -3570,10 +3627,10 @@ pub(crate) fn sky_follows_game(
         sky.keep_weather_once();
     }
     // The weather lists' gating globals as the scripts set them (VStoryEventHooverDamBattleStarted).
-    for id in sky.gate_globals() {
-        if let Ok(v) = sim.world.global(fnv_sim::FormId(id)) {
-            sky.set_live_global(id, v);
-        }
+    // Read-only first, so `SkyState` is not marked changed in frames without a change.
+    let gates: Vec<(u32, f32)> = sky.gate_globals().into_iter().filter_map(|id| sim.world.global(fnv_sim::FormId(id)).ok().map(|v| (id, v))).collect();
+    if gates.iter().any(|&(id, v)| sky.live_global(id) != Some(v)) {
+        sky.set_live_globals(gates);
     }
     // The game's TimeScale, which a stretched fade's 90 real seconds are turned into game hours
     // by (sky.rs `fade_length_hours`, #5492).
@@ -3600,6 +3657,9 @@ pub(crate) fn sky_follows_game(
     // run included, and before the sky follows it, so a roll the step makes reads this frame's.
     if let Ok(c) = sim.world.calendar() {
         sky.note_calendar(&c, sim.world.instance_id());
+        if args.new_game && shown.is_none() {
+            sky.begin_new_game_clock();
+        }
         if !set_by_hand {
             sky.follow_game_clock_with(c.hour, c.days_passed, step_transition);
         }

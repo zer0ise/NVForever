@@ -79,6 +79,9 @@ pub struct CoopStory {
     pub console_counts: bool,
     /// The items the guest was told its own save leaves out ([`CoopStory::untold`]).
     pub told: BTreeSet<FormId>,
+    /// Whether what Doc Mitchell gives was seen to in this run (`crate::coop_opening`):
+    /// given, or found not to be owed.
+    pub opening_kit: bool,
 }
 
 /// What [`CoopStory::undo_on`] took back.

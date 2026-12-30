@@ -1,11 +1,11 @@
-//! Photo mode's lights drawn (`nvf_play::photo_lights` holds their settings): each is one
+//! Photo mode's lights drawn (`nvf_play_photo::photo_lights` holds their settings): each is one
 //! of the engine's dynamic lights, a Bevy point or spot light with the game's attenuation
 //! (`lights.rs`), its colour in display values and its brightness in the game's display
 //! units ([`crate::lights::lumens`]), as a placed LIGH's. They live only while photo mode
 //! is open and are despawned when it closes.
 //!
 //! Shadows: Bevy gives each shadow-casting point light a cube map and each spot light one
-//! map, so [`nvf_play::photo_lights::MAX_LIGHTS`] (4) shadowed lights are well inside what
+//! map, so [`nvf_play_photo::photo_lights::MAX_LIGHTS`] (4) shadowed lights are well inside what
 //! the renderer handles [observed: bevy_pbr 0.20.1 clusters up to 256 lights when storage
 //! buffers are available]. A shadowed photo light carries the sun's render layers
 //! (`sky::SHADOW_LAYER`, `sky::BODY_LAYER`), so the player's body casts its shadow too
@@ -19,8 +19,8 @@
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use nvf_play::photo_lights::{Kind, PhotoLight, PhotoLightSource};
-use nvf_play::photo_mode::PhotoMode;
+use nvf_play_photo::photo_lights::{Kind, PhotoLight, PhotoLightSource};
+use nvf_play_photo::photo_mode::PhotoMode;
 use nvf_play::space;
 
 /// Gizmos for the markers, drawn in front of everything.
@@ -107,7 +107,7 @@ fn sync(mut commands: Commands, photo: Option<Res<PhotoMode>>, mut drawn: Query<
     let Some(photo) = photo else { return };
     let lights = if photo.on { photo.lights.lights.as_slice() } else { &[] };
     let (_, ch, cp) = photo.camera_view();
-    let mut have = [false; nvf_play::photo_lights::MAX_LIGHTS];
+    let mut have = [false; nvf_play_photo::photo_lights::MAX_LIGHTS];
     for (e, src, mut t, pl, sl, mut vis) in &mut drawn {
         let Some(l) = lights.get(src.0) else {
             commands.entity(e).despawn();

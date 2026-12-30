@@ -136,8 +136,13 @@ pub(crate) fn call(g: &mut Game, name: &str, subject: Option<FormId>, args: &[XV
             let n = num(args, 1, 1.0).max(1.0) as i32;
             let pct = num(args, 2, -1.0);
             let cond = if pct >= 0.0 { Some((pct / 100.0) as f32) } else { None };
-            if let Err(e) = g.world.add_item_at_condition(to, item, n, cond) {
-                return Some(Err(e.to_string()));
+            let silent = num(args, 4, 0.0) != 0.0;
+            let added = match g.world.add_item_at_condition(to, item, n, cond) {
+                Ok(added) => added,
+                Err(e) => return Some(Err(e.to_string())),
+            };
+            for (added_item, count) in added {
+                g.emit(fnv_game::trace::EventKind::ItemAdded { to, item: added_item, count, silent });
             }
             if num(args, 3, 0.0) != 0.0 {
                 let _ = fnv_game::functions::console::call_words(g, Some(to), "EquipItem", &[format!("{:08X}", item.0), "0".into(), "1".into()], "AddItemAlt");

@@ -156,6 +156,26 @@ impl Game<'_> {
         self.names_changed();
     }
 
+    /// The reference-only display name set by `SetRefName`, if any.
+    pub fn ref_name(&self, reference: FormId) -> Option<&str> {
+        self.gaps.ref_names.get(&reference).map(String::as_str)
+    }
+
+    /// Sets or clears the reference-only display name (`SetRefName`), without renaming the
+    /// reference's base form or other references of that base. Passing `None` or an empty
+    /// string clears the override and restores the base form's name.
+    pub fn set_ref_name(&mut self, reference: FormId, name: Option<String>) {
+        match name.filter(|s| !s.is_empty()) {
+            Some(n) => {
+                self.gaps.ref_names.insert(reference, n);
+            }
+            None => {
+                self.gaps.ref_names.remove(&reference);
+            }
+        }
+        self.names_changed();
+    }
+
     /// Notes a change to the set names (`name_overrides` or `forms.saved_names`) for
     /// [`Game::sync_world_names`].
     pub fn names_changed(&mut self) {
@@ -312,6 +332,7 @@ impl Game<'_> {
         }
         let mut names = self.forms.saved_names.clone();
         names.extend(self.name_overrides.iter().map(|(&f, n)| (f, n.clone())));
+        names.extend(self.gaps.ref_names.iter().map(|(&f, n)| (f, n.clone())));
         self.world.set_renamed(self.names_stamp, std::sync::Arc::new(names));
     }
 

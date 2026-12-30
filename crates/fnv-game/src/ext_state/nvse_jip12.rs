@@ -101,6 +101,9 @@ pub struct Jip12State {
     pub forced_climate: Option<FormId>,
     /// SetCurrentClimate's climate, and the worldspace it was set in.
     pub set_climate: Option<(FormId, FormId)>,
+    /// Incremented by `RefreshCurrentClimate` so the outdoor sky consumer rebuilds the
+    /// active climate even when its FormID has not changed.
+    pub climate_refresh_gen: u64,
     /// SetWindDirection's angle.
     pub wind: Option<f32>,
     /// SetMoonTexture's paths, by phase.

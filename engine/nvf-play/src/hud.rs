@@ -258,7 +258,7 @@ fn cnd() -> &'static str {
 
 /// The font of every text on the HUD: font 7 [documented: `hudtemplates.xml`;
 /// Fallout_default.ini `sFontFile_7`].
-pub(crate) const FONT: &str = "textures\\fonts\\baked-in_monofonto_large.fnt";
+pub const FONT: &str = "textures\\fonts\\baked-in_monofonto_large.fnt";
 
 const HUD_TEXTURES: &str = "textures\\interface\\hud\\";
 
@@ -282,7 +282,7 @@ pub struct HudView {
     pub detected_by: Option<String>,
     /// The body armour's condition, 0 to 1, under the Armor Condition tweak.
     pub armor: Option<f32>,
-    /// A kill camera has the view, which hides the HUD (`crate::kill_cam`).
+    /// A kill camera has the view, which hides the HUD (`nvf_play_photo::kill_cam`).
     pub kill_cam: bool,
     /// Why the HUD is not shown, in words for the log (`crate::xp_meter`'s level-up wait,
     /// #3882); `None` while it is shown.
@@ -577,9 +577,9 @@ fn gather(
     mut view: ResMut<HudView>,
     (vats, wheel): (Option<Res<crate::vats_mode::VatsMode>>, Option<Res<crate::weapon_wheel::WeaponWheel>>),
     driven: Option<Res<crate::player::ViewDriven>>,
-    kill_cam: Option<Res<crate::kill_cam::KillCam>>,
+    kill_cam: Option<Res<crate::camera_hooks::KillCamState>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
-    arm: Option<Res<crate::armwrestle_coop::ArmSeat>>,
+    minigames: Option<Res<crate::minigame_hooks::MinigameState>>,
 ) {
     // [documented: GECK wiki DisablePlayerControls, the movement flag: "HUD is partially
     // disabled: Action Points, Health, Crosshair".]
@@ -593,7 +593,7 @@ fn gather(
     // wheel is open (docs/design/weapon-wheel.md §7) [design].
     let posed = driven.is_some_and(|d| d.0);
     let wheel_open = wheel.is_some_and(|w| w.is_open());
-    // Nor while a kill camera plays (`crate::kill_cam`) [owner's playtest request #1034].
+    // Nor while a kill camera plays (`nvf_play_photo::kill_cam`) [owner's playtest request #1034].
     // Nor while the classic VATS style plays its queued attacks (`VatsMode::playing_back`).
     let playback = vats.as_ref().is_some_and(|v| v.playing_back());
     let camera = kill_cam.as_deref().is_some_and(|k| k.active());
@@ -602,7 +602,7 @@ fn gather(
     // Nor over an arm-wrestling bout and its result, which the table's own HUD draws
     // (`ArmSeat::hud`): play runs under the match, and Health, AP and the compass sat under
     // the meter [design].
-    let wrestling = arm.is_some_and(|a| a.hud);
+    let wrestling = minigames.is_some_and(|m| m.armwrestle_hud);
     if killcam != view.kill_cam {
         let why = if camera { "the kill camera has the view" } else { "the VATS attacks play" };
         info!("hud: {}", if killcam { format!("hidden: {why}") } else { "back after the kill camera".to_string() });
@@ -624,6 +624,9 @@ fn gather(
     } else {
         None
     };
+    // Nor while this player listens to another's conversation (`crate::coop_listen`), as in
+    // a conversation of its own.
+    let hidden = hidden.or_else(|| crate::coop_listen::holds_input().then_some("listening to another player's conversation"));
     let mut now = HudView { shown: hidden.is_none(), kill_cam: killcam, hidden, ..view.clone() };
     let mut sneak_who: Option<String> = None;
     // [design, #2659] Only the classic enemy piece survives playback, including its
@@ -948,7 +951,7 @@ impl HudHidden {
 /// itself.
 #[allow(clippy::type_complexity)]
 fn hide_parts(
-    (hidden, fx): (Res<HudHidden>, Option<Res<crate::codemod_p3c::Phase3cBridge>>),
+    (hidden, fx): (Res<HudHidden>, Option<Res<crate::codemod_hooks::CodemodFxHooks>>),
     mut ap_meter: Query<&mut Visibility, (With<ApMeter>, Without<AmmoText>, Without<HpPiece>, Without<ApPiece>, Without<SneakText>, Without<crate::tiles::vanilla::WordsRoot>)>,
     mut ammo: Query<&mut Visibility, (With<AmmoText>, Without<HpPiece>, Without<ApPiece>, Without<SneakText>, Without<crate::tiles::vanilla::WordsRoot>)>,
     mut hp: Query<(&mut Visibility, Has<CompassPiece>), (With<HpPiece>, Without<ApPiece>, Without<SneakText>, Without<crate::tiles::vanilla::WordsRoot>)>,

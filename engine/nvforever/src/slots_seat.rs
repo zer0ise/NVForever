@@ -1,5 +1,5 @@
 //! The player at a slot machine in the world (where and when:
-//! `nvf_play::slots::seat`): the body's slot machine idles and the win celebration.
+//! `nvf_minigames::slots::seat`): the body's slot machine idles and the win celebration.
 //!
 //! - **The idles** [observed: FalloutNV.esm IDLE records, findings §4]: `NVSlotMachine`
 //!   (0x0015AB98) is a group with no file of its own under the stool-sitting tree; under it
@@ -14,7 +14,7 @@
 //!   standing idle, so the body neither floats off the stool nor slides (the InsertCoin
 //!   and Loose files are made for the no-lean stool and would set their own seat height
 //!   on the others).
-//! - **The hook** (`nvf_play::slots::SlotsSpin`): InsertCoin on `Started`, Loose on a
+//! - **The hook** (`nvf_minigames::slots::SlotsSpin`): InsertCoin on `Started`, Loose on a
 //!   losing `Result`, the cheer for a winning one's `celebrate` seconds.
 //! - **Holding the seat**: while the menu is open the menu's keys (W spins, S bets the
 //!   most) are not movement: they do not get the player up (`PlayerSeat::leave` cleared).
@@ -30,8 +30,8 @@ use fnv_game::idles::IdleSource;
 use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::anim_play::Clip;
 use nvf_assets::model::ModelCtx;
-use nvf_play::slots::seat::SeatPhase;
-use nvf_play::slots::{SlotsScreen, SlotsSeat, SlotsSpin, SpinPhase};
+use nvf_minigames::slots::seat::SeatPhase;
+use nvf_minigames::slots::{SlotsScreen, SlotsSeat, SlotsSpin, SpinPhase};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -147,7 +147,7 @@ fn get_up(real: Res<Time<Real>>, time: nvf_play::pause::AidTime, mut slots_seat:
         return;
     }
     let stool = match slots_seat.stance {
-        Some(nvf_play::slots::Stance::Seated { stool }) => stool,
+        Some(nvf_minigames::slots::Stance::Seated { stool }) => stool,
         _ => 0,
     };
     info!("slots seat: the player gets up from stool {stool:08X}");

@@ -28,8 +28,8 @@ use fnv_codemod::phase3f::{
     UiGridSlot, UiLayoutMode, UiMenuEvent, UiMenuEventKind, UiPanelSpec, UiPreview3dSpec,
     UiWidgetKind, UiWidgetSpec, UiWidgetValue, MAX_GLOBAL_PREVIEW_3D,
 };
-use nvf_play::codemod_p2a::{fnv_codemod, Phase2aBridge, MAX_MOD_ASSET_BYTES};
-use nvf_play::codemod_p3f::{Phase3fBridge, Phase3fEngineOp};
+use nvf_codemods::codemod_p2a::{fnv_codemod, Phase2aBridge, MAX_MOD_ASSET_BYTES};
+use nvf_codemods::codemod_p3f::{Phase3fBridge, Phase3fEngineOp};
 use nvf_play::ui_pointer::{Button as UiButton, PointerState};
 use std::collections::BTreeMap;
 
@@ -2775,7 +2775,7 @@ fn dispatch_ui_menu_events_system(
         return;
     }
     for ev in events {
-        nvf_play::codemods::dispatch_event_v03(rt, sim_st, EventV03::UiMenu(ev));
+        nvf_codemods::codemods::dispatch_event_v03(rt, sim_st, EventV03::UiMenu(ev));
     }
 }
 
@@ -2822,8 +2822,8 @@ struct DialogueV04OverlayState {
 #[allow(clippy::too_many_arguments)]
 fn sync_dialogue_v04_overlay(
     mut commands: Commands,
-    p4c: Option<Res<nvf_play::codemod_p4c_world::Phase4cWorldBridge>>,
-    p2c: Option<Res<nvf_play::codemod_p2c::Phase2cBridge>>,
+    p4c: Option<Res<nvf_codemods::codemod_p4c_world::Phase4cWorldBridge>>,
+    p2c: Option<Res<nvf_codemods::codemod_p2c::Phase2cBridge>>,
     p3f: Option<Res<Phase3fBridge>>,
     ui_state: Res<CodemodUiMenusState>,
     mut overlay: ResMut<DialogueV04OverlayState>,
@@ -2975,7 +2975,7 @@ fn sync_dialogue_v04_overlay(
         if let (Some(script_st), Some(sim_st)) = (script.as_deref_mut(), sim.as_deref_mut()) {
             if let Some(rt) = script_st.rt.as_mut() {
                 for ev in events {
-                    nvf_play::codemods::dispatch_event_v04(rt, sim_st, ev);
+                    nvf_codemods::codemods::dispatch_event_v04(rt, sim_st, ev);
                 }
             }
         }
@@ -3449,8 +3449,8 @@ mod tests {
             DialogueLayout, DialogueSceneSpec, DialogueStageSpec, Phase4cWorldCommand,
             Phase4cWorldHost,
         };
-        use nvf_play::codemod_p2c::Phase2cBridge;
-        use nvf_play::codemod_p4c_world::Phase4cWorldBridge;
+        use nvf_codemods::codemod_p2c::Phase2cBridge;
+        use nvf_codemods::codemod_p4c_world::Phase4cWorldBridge;
 
         let p4c = Phase4cWorldBridge::new();
         let p2c = Phase2cBridge::default();

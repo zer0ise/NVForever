@@ -590,11 +590,24 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
             }
             zero
         }
-        // `[newParent]`: the reference's enable parent, none removing it [documented:
-        // SetEnableParent, alias SetParentRef; `World::set_enable_parent`].
+        // `[newParent]`: the reference's enable parent; omitting the argument clears it
+        // (`omit(c=1,clr=1)`), whereas an explicit null `0` is a no-op that preserves
+        // the existing parent (`keep(z=1)`), and self-parenting binds `GetParentRef` to
+        // `r` (`sEq=1`, cycle-guarded in `World::enabled_inner`) [documented:
+        // SetEnableParent, alias SetParentRef; observed: fix_sep_01_setenableparent].
         "setenableparent" | "setparentref" => {
             let Some(r) = subject else { return Some(Ok(zero)) };
-            let parent = form(args, 0).filter(|&p| p != r);
+            let parent = if args.is_empty() {
+                None
+            } else {
+                let Some(p) = form(args, 0) else {
+                    return Some(Ok(zero));
+                };
+                if p != FormId::PLAYER_REF && g.world.is_enabled(p).is_err() {
+                    return Some(Ok(zero));
+                }
+                Some(p)
+            };
             if let Err(e) = g.enable_change(r, |g| {
                 g.world.set_enable_parent(r, parent);
                 Ok(())

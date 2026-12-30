@@ -37,6 +37,10 @@ pub struct Roots {
     /// A folder standing for `Data\Config` before the read roots (`fnvtool --config`).
     pub config: Option<PathBuf>,
     pub write: Option<PathBuf>,
+    /// The legacy NVForever layer (`<home>/mods`) kept readable for `GameRoot` files and
+    /// removable by [`ModFiles::delete`] below `write` (`<home>/overwrite`); never a mod
+    /// folder or the game's `Data`.
+    pub legacy: Option<PathBuf>,
     pub lookup: Option<Lookup>,
     pub reader: Option<Reader>,
     /// The host's loose files under a folder ([`Lister`]), for the listings.
@@ -76,6 +80,36 @@ impl Roots {
     /// Whether some read roots are left to the host's index ([`Roots::disk_roots`]).
     fn hosted(&self) -> bool {
         self.disk_roots().len() < self.read.len()
+    }
+
+    /// NVForever's own layer roots in precedence order, without duplicates:
+    /// `write` (`<home>/overwrite`), `legacy` (`<home>/mods`), and any unhosted
+    /// prefix before `hosted_from`.
+    pub fn nvf_roots(&self) -> Vec<&PathBuf> {
+        let mut out: Vec<&PathBuf> = Vec::new();
+        for p in self.write.iter().chain(self.legacy.iter()).chain(
+            self.hosted_from
+                .into_iter()
+                .flat_map(|i| self.read.iter().take(i.min(self.read.len()))),
+        ) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Disk roots [`ModFiles::delete`] may remove files from: `write` and `legacy`,
+    /// only when disk writes are enabled (`write` is `Some`).
+    fn delete_roots(&self) -> Vec<&PathBuf> {
+        let Some(w) = &self.write else {
+            return Vec::new();
+        };
+        let mut out = vec![w];
+        if let Some(l) = self.legacy.as_ref().filter(|l| *l != w) {
+            out.push(l);
+        }
+        out
     }
 }
 
@@ -139,10 +173,14 @@ pub fn files_changed() {
 /// mod writing its INI every few frames would otherwise rebuild each time).
 fn forget_write_root() {
     DISK_WRITES.fetch_add(1, Ordering::Release);
-    let Some(w) = roots().write.clone() else { return };
+    let r = roots();
+    let nvf = r.nvf_roots();
+    if nvf.is_empty() {
+        return;
+    }
     let mut ix = INDEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(ix) = ix.as_mut() {
-        ix.dirs.retain(|dir, _| !path_under(dir, &w));
+        ix.dirs.retain(|dir, _| !nvf.iter().any(|w| path_under(dir, w)));
     }
 }
 
@@ -175,6 +213,9 @@ pub fn data_files(folder: &str) -> Vec<(String, PathBuf)> {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
+            if is_mo_hidden(&n) {
+                continue;
+            }
             if e.path().is_file() && !out.iter().any(|(x, _)| x.eq_ignore_ascii_case(&n)) {
                 out.push((n, e.path()));
             }
@@ -262,6 +303,12 @@ pub fn exists(path: &str) -> bool {
     r.lookup.as_ref().is_some_and(|f| f(path) > 0) || r.disk_roots_for(path).into_iter().any(|root| on_disk(root, path).is_some_and(|p| p.is_file()) || find_file(root, path).is_some())
 }
 
+/// Resolve a lexically safe relative path under `base`, matching directory/file names
+/// case-insensitively on disk when exact case does not exist [design].
+pub fn resolve_disk_any_case(base: &Path, rel: &str) -> Option<PathBuf> {
+    on_disk_any_case(base, rel)
+}
+
 /// Whether the host answers for the archives (the engine, once the game's Data is open):
 /// without, [`exists`] can say no for a file that is in an archive.
 pub fn knows_archives() -> bool {
@@ -335,6 +382,17 @@ fn cell_text(v: &XVal) -> String {
     }
 }
 
+/// Whether a file or folder name ends in `.mohidden` (case-insensitive; MO2 hidden-file
+/// convention, maintainer decision on #7235, 2026-12-29).
+fn is_mo_hidden(name: &str) -> bool {
+    name.len() >= 9 && name.as_bytes()[name.len() - 9..].eq_ignore_ascii_case(b".mohidden")
+}
+
+/// Whether any component of a Data-relative path ends in `.mohidden`.
+fn path_has_mo_hidden(rel: &str) -> bool {
+    rel.split(['\\', '/']).any(is_mo_hidden)
+}
+
 /// `base` joined with a Data-relative path whose parts are split at `\` or `/`: the
 /// same path on Windows, and a real subfolder (not a name with a backslash in it) on
 /// other systems. `None` for a path that could leave `base`: one that starts at a root
@@ -343,7 +401,7 @@ fn cell_text(v: &XVal) -> String {
 /// folder it is meant for (CLAUDE.md charter; PR #1291 review). A part that Windows
 /// would not take as a file of that name is refused too ([`windows_safe_part`], #7911).
 pub(crate) fn on_disk(base: &Path, rel: &str) -> Option<PathBuf> {
-    if rel.starts_with(['\\', '/']) || rel.contains(':') {
+    if rel.starts_with(['\\', '/']) || rel.contains(':') || path_has_mo_hidden(rel) {
         return None;
     }
     let mut p = base.to_path_buf();
@@ -415,6 +473,9 @@ pub fn entries_in(rel: &str) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
+            if is_mo_hidden(&name) {
+                continue;
+            }
             if seen.insert(name.to_ascii_lowercase()) {
                 out.push(name);
             }
@@ -444,6 +505,9 @@ fn walk_files(dir: &Path, prefix: &str, deep: bool, open: &mut Vec<PathBuf>, see
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
+        if is_mo_hidden(&name) {
+            continue;
+        }
         let rel = if prefix.is_empty() { name } else { format!("{prefix}\\{name}") };
         let path = e.path();
         // The listing already says what a plain file or folder is; only a link's target
@@ -676,6 +740,11 @@ impl ModFiles {
         self.generation
     }
 
+    /// Whether a Data-relative path has been written into this session's in-memory overlay.
+    pub(crate) fn has_written(&self, rel: &str) -> bool {
+        self.written.contains_key(&norm(rel))
+    }
+
     /// [`ModFiles::read`] for the other files of the crate: a Data file's text, this
     /// session's write first.
     pub fn read_text(&self, rel: &str) -> Option<String> {
@@ -796,7 +865,7 @@ impl ModFiles {
         }
         let rel = rel.replace('/', "\\");
         let r = roots();
-        if let Some(b) = r.write.as_ref().and_then(|w| find_file(&w.join(GAME_ROOT), &rel)).and_then(|p| std::fs::read(p).ok()) {
+        if let Some(b) = r.nvf_roots().into_iter().find_map(|w| find_file(&w.join(GAME_ROOT), &rel).and_then(|p| std::fs::read(p).ok())) {
             return Some(disk(b));
         }
         let in_data = rel.get(..5).filter(|d| d.eq_ignore_ascii_case("data\\")).map(|_| &rel[5..]);
@@ -876,6 +945,22 @@ impl ModFiles {
         if norm_key == "nvse\\plugins\\ttw.ini" {
             let _ = self.ttw_karma_titles.take();
         }
+    }
+
+    /// Synchronize session INI caches after the host writes a Data/Config INI directly to
+    /// disk (for example a Native MCM JSON save) so subsequent script `GetINI*`, `SetINI*`,
+    /// and cached INI calls observe the saved bytes instead of stale `self.written` text
+    /// [design].
+    pub(crate) fn sync_external_ini_write(&mut self, rel: &str, bytes: &[u8]) {
+        let key = norm(rel);
+        self.invalidate_plugin_ini_cache(&key);
+        if self.written.contains_key(&key) || self.written_bytes.contains_key(&key) {
+            self.written_bytes.insert(key.clone(), bytes.to_vec());
+            self.written.insert(key.clone(), latin1(bytes));
+        }
+        self.cache.remove(&key);
+        self.generation = self.generation.wrapping_add(1);
+        files_changed();
     }
 
     /// Read a plugin INI under `Data` (case-insensitive across read roots and VFS
@@ -962,8 +1047,9 @@ impl ModFiles {
         on_disk(Path::new(""), rel).is_some() && self.write_raw(norm(rel), rel, None, latin1(bytes), bytes)
     }
 
-    /// Remove a Data file NVForever's layer holds (this session's write and its disk
-    /// copy); never a file of the game's own Data. Whether there was one.
+    /// Remove a Data file NVForever's layers hold (this session's write and its disk
+    /// copies in the write root and legacy root); never a file of the game's own Data or
+    /// a mod folder. Whether there was one.
     pub fn delete(&mut self, rel: &str) -> bool {
         if on_disk(Path::new(""), rel).is_none() {
             return false;
@@ -972,13 +1058,20 @@ impl ModFiles {
         self.invalidate_plugin_ini_cache(&key);
         let mut gone = self.written.remove(&key).is_some();
         gone |= self.written_bytes.remove(&key).is_some();
-        if let Some((w, p)) = roots().write.as_ref().and_then(|w| Some((w.clone(), find_file(w, rel)?))) {
-            if has_link_under(&w, &p) || !may_write(&p) {
-                tracing::warn!("mod_files: refusing delete of {} (outside write root or through a link)", p.display());
-            } else if std::fs::remove_file(&p).is_ok() {
-                gone = true;
-                forget_write_root();
+        let r = roots();
+        let mut removed_disk = false;
+        for root in r.delete_roots() {
+            if let Some(p) = find_file(root, rel) {
+                if has_link_under(root, &p) || !may_write(&p) {
+                    tracing::warn!("mod_files: refusing delete of {} (outside write root or through a link)", p.display());
+                } else if std::fs::remove_file(&p).is_ok() {
+                    gone = true;
+                    removed_disk = true;
+                }
             }
+        }
+        if removed_disk {
+            forget_write_root();
         }
         if gone {
             self.generation = self.generation.wrapping_add(1);
@@ -1004,7 +1097,7 @@ impl ModFiles {
             return Some((t.chars().count() as u64, disk));
         }
         let r = roots();
-        let mine = r.write.as_ref().and_then(|w| find_file(&w.join(GAME_ROOT), rel));
+        let mine = r.nvf_roots().into_iter().find_map(|w| find_file(&w.join(GAME_ROOT), rel));
         let game = r.read.last().and_then(|d| d.parent()).and_then(|d| find_file(d, rel));
         let p = mine.or(game)?;
         Some((std::fs::metadata(&p).ok()?.len(), Some(p)))
@@ -1162,21 +1255,24 @@ fn ini_remove_key(text: &str, section: &str, key: &str) -> Option<String> {
 }
 
 /// INI text without a section, its heading and its keys; `None` when it has none.
+/// Preserves retained byte spans and original line terminators verbatim (LF, CRLF,
+/// mixed, comments, indentation, missing final newline) and yields `""` when the
+/// sole section is removed.
 fn ini_remove_section(text: &str, section: &str) -> Option<String> {
     let mut cur = String::new();
-    let mut out: Vec<&str> = Vec::new();
+    let mut out = String::with_capacity(text.len());
     let mut found = false;
-    for line in text.lines() {
+    for line in text.split_inclusive('\n') {
         let l = line.trim();
         if let Some(s) = l.strip_prefix('[') {
             cur = s.trim_end_matches(']').trim().to_ascii_lowercase();
             found |= cur == section;
         }
         if cur != section {
-            out.push(line);
+            out.push_str(line);
         }
     }
-    found.then(|| out.join("\r\n") + "\r\n")
+    found.then_some(out)
 }
 
 /// A number as LU writes it: no decimals for a whole number [observed: "fNum=6",
@@ -2023,14 +2119,22 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
             }
             zero
         }
-        // `section [file]`: the section and its keys removed [documented: RemoveINISection].
+        // `section [file]`: removes the named section and its keys (case-insensitive)
+        // when present, returning 1 whenever the target file exists and 0 only when the
+        // file is absent without creating it [documented: RemoveINISection; observed:
+        // `tools/capture/probes/remove_ini_section/`, `PROBE|remove_ini_section|abs=1,nof=0,hit=1`].
         "removeinisection" => {
             let sec = text(args, 0).unwrap_or_default().trim().to_ascii_lowercase();
             let path = ini_path(g, text(args, 1).as_deref());
-            if let Some(t) = g.mod_files.read(&path).and_then(|t| ini_remove_section(&t, &sec)) {
-                g.mod_files.write(&path, t);
+            match g.mod_files.read(&path) {
+                Some(t) => {
+                    if let Some(updated) = ini_remove_section(&t, &sec) {
+                        g.mod_files.write(&path, updated);
+                    }
+                    XVal::Num(1.0)
+                }
+                None => zero,
             }
-            zero
         }
         "getinisection" => {
             let sec = text(args, 0).unwrap_or_default().to_ascii_lowercase();
@@ -2100,11 +2204,27 @@ pub fn call(g: &mut Game, name: &str, args: &[XVal]) -> Option<Result<XVal, Stri
                 }
             }
         }
+        // `filePath toClearType`: evicts the matching ShowOff file cache entry by exact
+        // canonical normalized key per namespace: `0` INI (`ModFiles::cache`), `1` JSON
+        // (`ModFiles::showoff_json`), other values evict neither and return `0`
+        // [observed: `w4_closefileso_t12`, `w4_closefileso_t0`].
         "clearfilecacheshowoff" => {
-            let path = norm(&text(args, 0).unwrap_or_default());
-            let had = g.mod_files.cache.keys().chain(g.mod_files.showoff_json.keys()).any(|k| k.ends_with(&path) && !path.is_empty());
-            g.mod_files.cache.retain(|k, _| path.is_empty() || !k.ends_with(&path));
-            g.mod_files.showoff_json.retain(|k, _| path.is_empty() || !k.ends_with(&path));
+            let raw = text(args, 0).unwrap_or_default();
+            if raw.trim().is_empty() {
+                return Some(Ok(zero));
+            }
+            let clear_type = num(args, 1, 0.0) as i32;
+            let had = match clear_type {
+                0 => {
+                    let key = norm(&ini_path(g, Some(&raw)));
+                    g.mod_files.cache.remove(&key).is_some()
+                }
+                1 => {
+                    let key = norm(&raw);
+                    g.mod_files.showoff_json.remove(&key).is_some()
+                }
+                _ => false,
+            };
             XVal::Num(f64::from(u8::from(had)))
         }
         // `sectionAndKey [iniPath]`: whether the cached file has the key; the file is
@@ -2335,7 +2455,7 @@ fn fileexists_known(files: &ModFiles, r: &Roots, p: &str, folder: bool, host: u8
 #[cfg(test)]
 fn fileexists_on_disk(r: &Roots, p: &str, folder: bool) -> bool {
     let found = |base: &Path| if folder { find_dir(base, p).is_some() } else { find_file(base, p).is_some() };
-    r.write.as_ref().and_then(|w| find_dir(&w.join(GAME_ROOT), "Data")).is_some_and(|data_dir| found(&data_dir))
+    r.nvf_roots().into_iter().any(|w| find_dir(&w.join(GAME_ROOT), "Data").is_some_and(|data_dir| found(&data_dir)))
         || (if folder { r.disk_roots() } else { r.disk_roots_for(p) }).into_iter().any(|root| found(root.as_path()))
 }
 
@@ -2432,6 +2552,9 @@ impl Listing {
         let mut by_lower: HashMap<String, Vec<usize>> = HashMap::new();
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
+            if is_mo_hidden(&name) {
+                continue;
+            }
             // The entry's own type (no system call on most systems); a link's target's.
             let (dir, file) = match e.file_type() {
                 Ok(t) if !t.is_symlink() => (t.is_dir(), t.is_file()),
@@ -2575,7 +2698,7 @@ impl DiskIndex {
     /// `fileexists_on_disk` from the listings: NVForever's `GameRoot\Data`, then the read
     /// roots (every one for a file at Data's top level, [`DiskIndex::top_file`]).
     fn fileexists_on_disk(&mut self, r: &Roots, p: &str, folder: bool) -> bool {
-        if let Some(w) = &r.write {
+        for w in r.nvf_roots() {
             if let Some(data) = self.find_dir(&w.join(GAME_ROOT), "Data") {
                 if self.found(&data, p, folder) {
                     return true;
@@ -2602,7 +2725,7 @@ impl DiskIndex {
             let mut files = std::collections::HashSet::new();
             let mut live = Vec::new();
             for root in &r.read {
-                if r.write.as_ref().is_some_and(|w| path_under(root, w) || path_under(w, root)) {
+                if r.nvf_roots().into_iter().any(|w| path_under(root, w) || path_under(w, root)) {
                     live.push(root.clone());
                     continue;
                 }
@@ -2679,7 +2802,7 @@ mod fileexists_tests {
     fn eager(files: &ModFiles, r: &Roots, p: &str, folder: bool) -> bool {
         let hosted = if folder { r.hosted() && !host_listing(r, p).is_empty() } else { r.lookup.as_ref().is_some_and(|f| f(p) == 1) };
         let written_root_data = !folder && files.written.contains_key(&format!("<root>\\data\\{}", norm(p)));
-        let in_game_root_data = r.write.as_ref().and_then(|w| find_dir(&w.join(GAME_ROOT), "Data")).is_some_and(|d| if folder { find_dir(&d, p).is_some() } else { find_file(&d, p).is_some() });
+        let in_game_root_data = r.nvf_roots().into_iter().any(|w| find_dir(&w.join(GAME_ROOT), "Data").is_some_and(|d| if folder { find_dir(&d, p).is_some() } else { find_file(&d, p).is_some() }));
         hosted
             || (!folder && files.written.contains_key(&norm(p)))
             || written_root_data
@@ -2991,5 +3114,270 @@ mod on_disk_tests {
             let _ = std::fs::remove_dir(&gr_link);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Exact-byte survival controls for `ini_remove_section`: original line endings
+    /// (LF-only, CRLF, mixed), unrelated comments/indentation, and missing final
+    /// newlines are preserved byte-for-byte; removing the sole section yields `""`.
+    #[test]
+    fn ini_remove_section_exact_bytes_and_sole_section() {
+        let lf = "[KeepSec]\nkeepKey=1\n\n[TargetSec]\nfoo=bar\n";
+        assert_eq!(super::ini_remove_section(lf, "absentsec"), None);
+        assert_eq!(super::ini_remove_section(lf, "targetsec").as_deref(), Some("[KeepSec]\nkeepKey=1\n\n"));
+
+        let mixed = "; header comment\n[KeepA]\n  indented = 1\r\n; keep comment\r\n[TargetSec]\r\nfoo=bar\n[KeepB]\nk2=2";
+        assert_eq!(
+            super::ini_remove_section(mixed, "targetsec").as_deref(),
+            Some("; header comment\n[KeepA]\n  indented = 1\r\n; keep comment\r\n[KeepB]\nk2=2")
+        );
+        assert_eq!(
+            super::ini_remove_section(mixed, "keepb").as_deref(),
+            Some("; header comment\n[KeepA]\n  indented = 1\r\n; keep comment\r\n[TargetSec]\r\nfoo=bar\n")
+        );
+
+        assert_eq!(super::ini_remove_section("[OnlySec]\nk=1\n", "onlysec").as_deref(), Some(""));
+        assert_eq!(super::ini_remove_section("[OnlySec]\r\nk=1", "onlysec").as_deref(), Some(""));
+    }
+
+    /// Serializes tests in this module that mutate the process-wide `ROOTS`.
+    static ROOTS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn legacy_gameroot_fallback_and_delete_across_nvf_roots() {
+        use super::{fileexists_loose, set_roots, update_roots, DiskIndex, ModFiles, Roots, GAME_ROOT};
+        let _lock = ROOTS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut prev = None;
+        update_roots(|r| prev = Some(std::mem::take(r)));
+        struct Guard {
+            root: std::path::PathBuf,
+            prev: Option<Roots>,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Some(p) = self.prev.take() {
+                    set_roots(p);
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-legacy-gr-del-{}-{stamp}", std::process::id()));
+        let overwrite = root.join("home/overwrite");
+        let legacy = root.join("home/mods");
+        let mod_a = root.join("home/mods/ModA");
+        let data = root.join("game/Data");
+        let _guard = Guard { root: root.clone(), prev };
+
+        for d in [
+            overwrite.join(GAME_ROOT).join("Data/NVSE"),
+            overwrite.join("Config"),
+            legacy.join(GAME_ROOT).join("Data/NVSE"),
+            legacy.join("Config"),
+            mod_a.join("Config"),
+            data.join("Config"),
+        ] {
+            std::fs::create_dir_all(&d).unwrap();
+        }
+        std::fs::write(legacy.join(GAME_ROOT).join("legacy_only.txt"), b"legacy-root").unwrap();
+        std::fs::write(legacy.join(GAME_ROOT).join("shared.txt"), b"from-legacy").unwrap();
+        std::fs::write(overwrite.join(GAME_ROOT).join("shared.txt"), b"from-overwrite").unwrap();
+        std::fs::write(legacy.join(GAME_ROOT).join("Data/NVSE/legacy_data.txt"), b"legacy-data").unwrap();
+        std::fs::write(overwrite.join("Config/both.ini"), b"over").unwrap();
+        std::fs::write(legacy.join("Config/both.ini"), b"leg").unwrap();
+        std::fs::write(legacy.join("Config/legacy_del.ini"), b"leg-only").unwrap();
+        std::fs::write(legacy.join("TopOnly.ini"), b"top-leg").unwrap();
+        std::fs::write(mod_a.join("Config/mod_file.ini"), b"mod").unwrap();
+        std::fs::write(data.join("Config/game_file.ini"), b"game").unwrap();
+
+        let r = Roots {
+            read: vec![overwrite.clone(), legacy.clone(), mod_a.clone(), data.clone()],
+            write: Some(overwrite.clone()),
+            legacy: Some(legacy.clone()),
+            hosted_from: Some(2),
+            ..Roots::default()
+        };
+        set_roots(r.clone());
+
+        let mut files = ModFiles::default();
+        // Item 1: legacy GameRoot fallback order for read, size, and FileExists.
+        assert_eq!(files.read_root_text("legacy_only.txt").as_deref(), Some("legacy-root"));
+        assert_eq!(files.read_root_text("shared.txt").as_deref(), Some("from-overwrite"));
+        assert_eq!(files.read_root_text("Data\\NVSE\\legacy_data.txt").as_deref(), Some("legacy-data"));
+        let (sz, disk) = files.root_file("legacy_only.txt").expect("legacy_only size");
+        assert_eq!(sz, b"legacy-root".len() as u64);
+        assert_eq!(disk, Some(legacy.join(GAME_ROOT).join("legacy_only.txt")));
+        let (sz_shared, disk_shared) = files.root_file("shared.txt").expect("shared size");
+        assert_eq!(sz_shared, b"from-overwrite".len() as u64);
+        assert_eq!(disk_shared, Some(overwrite.join(GAME_ROOT).join("shared.txt")));
+        assert!(fileexists_loose(&files, &r, "NVSE\\legacy_data.txt", false, 0));
+        assert!(DiskIndex::default().fileexists(&files, &r, "NVSE\\legacy_data.txt", false, 0));
+
+        // Warm the memo before deleting.
+        assert!(super::with_index(|ix, r| ix.fileexists(
+            &files, r, "Config\\both.ini", false, 0
+        )));
+        assert!(super::with_index(|ix, r| ix.fileexists(
+            &files, r, "TopOnly.ini", false, 0
+        )));
+
+        // Item 2: delete removes copies in BOTH overwrite and legacy, invalidating the memo.
+        assert!(files.delete("Config\\both.ini"));
+        assert!(!overwrite.join("Config/both.ini").exists());
+        assert!(!legacy.join("Config/both.ini").exists());
+        assert_eq!(files.read("Config\\both.ini"), None);
+        assert!(!super::with_index(|ix, r| ix.fileexists(
+            &files, r, "Config\\both.ini", false, 0
+        )));
+
+        assert!(files.delete("Config\\legacy_del.ini"));
+        assert!(!legacy.join("Config/legacy_del.ini").exists());
+        assert_eq!(files.read("Config\\legacy_del.ini"), None);
+
+        assert!(files.delete("TopOnly.ini"));
+        assert!(!legacy.join("TopOnly.ini").exists());
+        assert!(!super::with_index(|ix, r| ix.fileexists(
+            &files, r, "TopOnly.ini", false, 0
+        )));
+
+        // Never deletes from game Data.
+        assert!(!files.delete("Config\\game_file.ini"));
+        assert!(data.join("Config/game_file.ini").exists());
+
+        // When write is None (unattended/benchmark), delete does not touch disk.
+        std::fs::write(legacy.join("Config/keep_ro.ini"), b"keep").unwrap();
+        update_roots(|roots| roots.write = None);
+        assert!(!files.delete("Config\\keep_ro.ini"));
+        assert!(legacy.join("Config/keep_ro.ini").exists());
+        // Read/size/exists still see legacy GameRoot when write is None via `legacy` / `hosted_from`.
+        assert_eq!(files.read_root_text("legacy_only.txt").as_deref(), Some("legacy-root"));
+        assert_eq!(files.root_file("legacy_only.txt").map(|(n, _)| n), Some(b"legacy-root".len() as u64));
+    }
+
+    #[test]
+    fn mohidden_paths_are_skipped_by_disk_queries() {
+        let _lock = ROOTS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = std::env::temp_dir().join(format!("nvf-modfiles-mohidden-{}", std::process::id()));
+        let data = root.join("Data");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(data.join("Config/sub.mohidden")).unwrap();
+        std::fs::create_dir_all(data.join("Config/SUB.MOHIDDEN")).unwrap();
+        std::fs::create_dir_all(data.join("Config/sub")).unwrap();
+        std::fs::write(data.join("Config/visible.ini"), b"ok").unwrap();
+        std::fs::write(data.join("Config/hidden.ini.mohidden"), b"no").unwrap();
+        std::fs::write(data.join("Config/sub.mohidden/a.ini"), b"no").unwrap();
+        std::fs::write(data.join("Config/SUB.MOHIDDEN/b.ini"), b"no").unwrap();
+        std::fs::write(data.join("Config/sub/keep.ini"), b"ok").unwrap();
+
+        let mut prev = None;
+        super::update_roots(|r| {
+            prev = Some(r.clone());
+            *r = super::Roots { read: vec![data.clone()], ..Default::default() };
+        });
+        struct Guard(Option<super::Roots>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Some(r) = self.0.take() {
+                    super::set_roots(r);
+                }
+            }
+        }
+        let _guard = Guard(prev);
+
+        assert!(super::exists("Config\\visible.ini"));
+        assert!(!super::exists("Config\\hidden.ini.mohidden"));
+        assert!(!super::exists("Config\\sub.mohidden\\a.ini"));
+        assert!(!super::exists("Config\\SUB.MOHIDDEN\\b.ini"));
+        assert_eq!(super::read_loose_data_file("Config\\visible.ini").as_deref(), Some(&b"ok"[..]));
+        assert!(super::read_loose_data_file("Config\\hidden.ini.mohidden").is_none());
+        assert!(super::read_loose_data_file("Config\\sub.mohidden\\a.ini").is_none());
+
+        let df: Vec<String> = super::data_files("Config").into_iter().map(|(n, _)| n).collect();
+        assert_eq!(df, ["visible.ini"]);
+        let mut ei = super::entries_in("Config");
+        ei.sort();
+        assert_eq!(ei, ["sub", "visible.ini"]);
+        let mut fu = super::files_under("Config");
+        fu.sort();
+        assert_eq!(fu, ["sub\\keep.ini", "visible.ini"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overwrite_skips_mohidden_files_and_folders() {
+        use super::{set_roots, update_roots, DiskIndex, ModFiles, Roots, GAME_ROOT};
+        let _lock = ROOTS_TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut prev = None;
+        update_roots(|r| prev = Some(std::mem::take(r)));
+        struct Guard {
+            root: std::path::PathBuf,
+            prev: Option<Roots>,
+        }
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                if let Some(p) = self.prev.take() {
+                    set_roots(p);
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("nvf-overwrite-mohidden-{}-{stamp}", std::process::id()));
+        let overwrite = root.join("home/overwrite");
+        let data = root.join("game/Data");
+        let _guard = Guard { root: root.clone(), prev };
+
+        std::fs::create_dir_all(overwrite.join("Config/sub.mohidden")).unwrap();
+        std::fs::create_dir_all(overwrite.join("Config/SUB.MOHIDDEN")).unwrap();
+        std::fs::create_dir_all(overwrite.join("Config/visible_sub")).unwrap();
+        std::fs::create_dir_all(overwrite.join(GAME_ROOT)).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(overwrite.join("Config/visible.ini"), b"ok").unwrap();
+        std::fs::write(overwrite.join("Config/hidden.ini.mohidden"), b"no").unwrap();
+        std::fs::write(overwrite.join("Config/sub.mohidden/a.ini"), b"no").unwrap();
+        std::fs::write(overwrite.join("Config/SUB.MOHIDDEN/b.ini"), b"no").unwrap();
+        std::fs::write(overwrite.join("Config/visible_sub/keep.ini"), b"ok").unwrap();
+        std::fs::write(overwrite.join(GAME_ROOT).join("hidden.txt.mohidden"), b"no").unwrap();
+        std::fs::write(overwrite.join(GAME_ROOT).join("visible.txt"), b"ok").unwrap();
+
+        let r = Roots {
+            read: vec![overwrite.clone(), data],
+            write: Some(overwrite),
+            ..Roots::default()
+        };
+        set_roots(r.clone());
+
+        assert!(super::exists("Config\\visible.ini"));
+        assert!(!super::exists("Config\\hidden.ini.mohidden"));
+        assert!(!super::exists("Config\\sub.mohidden\\a.ini"));
+        assert!(!super::exists("Config\\SUB.MOHIDDEN\\b.ini"));
+        assert!(super::read_loose_data_file("Config\\hidden.ini.mohidden").is_none());
+        assert!(super::read_loose_data_file("Config\\sub.mohidden\\a.ini").is_none());
+        assert!(super::read_loose_data_file("Config\\SUB.MOHIDDEN\\b.ini").is_none());
+
+        let df: Vec<String> = super::data_files("Config").into_iter().map(|(n, _)| n).collect();
+        assert_eq!(df, ["visible.ini"]);
+        let mut ei = super::entries_in("Config");
+        ei.sort();
+        assert_eq!(ei, ["visible.ini", "visible_sub"]);
+        let mut fu = super::files_under("Config");
+        fu.sort();
+        assert_eq!(fu, ["visible.ini", "visible_sub\\keep.ini"]);
+
+        let mut ix = DiskIndex::default();
+        assert_eq!(ix.names_in_folder(&r, "Config", "*", false), ["visible.ini"]);
+        assert_eq!(ix.names_in_folder(&r, "Config", "*", true), ["visible_sub"]);
+
+        let files = ModFiles::default();
+        assert_eq!(files.read_root_text("visible.txt").as_deref(), Some("ok"));
+        assert_eq!(files.read_root_text("hidden.txt.mohidden"), None);
+        assert_eq!(files.root_file("hidden.txt.mohidden"), None);
+        assert!(!ix.fileexists(&files, &r, "Config\\hidden.ini.mohidden", false, 0));
     }
 }

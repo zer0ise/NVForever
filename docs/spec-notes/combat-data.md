@@ -227,6 +227,15 @@ later gore step and is read in code then.
    captured]. Ammo Swap takes the next carried entry down the list, wrapping
    (`next_ammo`) [design]. `chain` takes the ammo explicitly. Without one, it uses the
    first entry.
+
+   A type the player picked with Ammo Swap is not kept when they switch to another
+   weapon, unequip the weapon or drop it (#9778) [documented: the mod Remember Selected
+   Ammo, https://www.nexusmods.com/newvegas/mods/66335, version 1.0, whose description
+   states its purpose as "Not let the game forget your selected ammo type after
+   switching, unequipping or dropping the gun"; as quoted in #3305, the page was not
+   opened again for this note]. So the choice above is made anew on each equip. Which
+   type the original then loads is the hypothesis above, not part of that source. The
+   Keep Chosen Ammo tweak (off by default, docs/design/tweaks.md) keeps the picked type.
 2. **Projectile.** The ammo's, if set, else the weapon's [documented]. The same goes
    for the count.
 3. **Damage per projectile** = base damage ÷ the count [documented].

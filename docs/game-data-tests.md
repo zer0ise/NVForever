@@ -15,8 +15,9 @@ tests have to run without it too. They find the `Data` folder through one helper
   (the game's development variable) and `NVF_DATA` (the smoke runner's) that is set. The
   game's own folder works too: its `Data` is used.
 
-How to run them: [below](#running-them); why nothing runs them on a schedule yet:
-[development.md](development.md#tests-that-need-game-data-7913).
+How to run them: [below](#running-them); all of them in one command, one line per test
+binary: `python tools/smoke data-tests --data <Data>`, which reads the table below
+([development.md](development.md#tests-that-need-game-data-7913)).
 
 ## Running them
 

@@ -1146,6 +1146,8 @@ fn a_joiner_is_called_against_the_first_of_the_foes_to_start() {
     assert_eq!(g.first_starter(FormId::PLAYER_REF), FormId::PLAYER_REF, "nobody of its side fighting: itself");
     fighting(&mut g, OWN_REF, LIST_REF);
     let now = g.time;
+    // Own detects the wolf itself, or it would call nobody (#9213).
+    g.detection.record(own, wolf, Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now);
     g.awareness.changes.push(Change { actor: own, from: State::Normal, to: State::Combat, time: now, about: Some(wolf), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
     let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(own, [0.0; 3]), (helper, [1000.0, 0.0, 0.0]), (wolf, [500.0, 0.0, 0.0]), (leader, [800.0, 0.0, 0.0])].into_iter().collect();
     assert!(!g.would_attack(helper, wolf) && !g.would_attack(helper, leader), "the helper (Rats) is neutral to the Raiders");
@@ -1178,6 +1180,8 @@ fn a_starter_out_cold_is_passed_over() {
     assert_eq!(g.first_starter(wolf), wolf, "the leader lies out cold: the wolf is the first still fighting");
     fighting(&mut g, OWN_REF, LIST_REF);
     let now = g.time;
+    // Own detects the wolf itself, or it would call nobody (#9213).
+    g.detection.record(own, wolf, Detection { value: 5.0, band: Band::Detected, ..Default::default() }, now);
     g.awareness.changes.push(Change { actor: own, from: State::Normal, to: State::Combat, time: now, about: Some(wolf), cause: None, at: Some([500.0, 0.0, 0.0]), value: Some(5.0) });
     let near: std::collections::BTreeMap<FormId, [f32; 3]> = [(own, [0.0; 3]), (helper, [1000.0, 0.0, 0.0]), (wolf, [500.0, 0.0, 0.0]), (leader, [800.0, 0.0, 0.0])].into_iter().collect();
     assert_eq!(g.raise_alarms(&near), 1);
@@ -1405,6 +1409,124 @@ fn a_teammates_stray_hit_counts_as_the_players_friendly_fire() {
     assert!(g3.holds_fire_for(loafer, own) && g3.holds_fire_for(loafer, watchman) && g3.holds_fire_for(loafer, player));
     assert!(!g3.holds_fire_for(loafer, bandit));
     assert!(!g3.holds_fire_for(bandit, own) && g3.holds_fire_for(own, helper));
+}
+
+#[test]
+fn a_stray_hit_on_the_players_teammate_starts_no_fight_with_the_players_friends() {
+    // #10679: the loafer is the player's teammate, its factions naming nobody. A stray hit
+    // on it, fighting or not, is judged by how the shooter stands to the player: the
+    // watchman (of the player's faction) may hit it any number of times, Own (neutral)
+    // 3 times within fFriendHitTimer. Before, the first hit was a grudge.
+    let f = fixture();
+    let (loafer, own, watchman, player) = (FormId(LOAFER_REF), FormId(OWN_REF), FormId(WATCHMAN_REF), FormId::PLAYER_REF);
+    let mut g = game(&f);
+    g.extra.entry(loafer).or_default().teammate = true;
+    for i in 0..5 {
+        g.time += 1.0;
+        assert!(!g.attacked_by(loafer, watchman));
+        assert_eq!(g.attacked_by(loafer, own), i == 3, "hit {i}");
+    }
+    assert!(!g.would_attack(loafer, watchman) && !g.would_attack(watchman, loafer));
+    assert!(g.would_attack(loafer, own) && !g.would_attack(loafer, player));
+    // One told to ignore friendly hits lets them all pass.
+    let mut g = game(&f);
+    let e = g.extra.entry(loafer).or_default();
+    (e.teammate, e.ignore_friendly_hits) = (true, true);
+    for _ in 0..6 {
+        g.time += 1.0;
+        assert!(!g.attacked_by(loafer, own));
+    }
+    // A hit by the player's enemy, or meant for the teammate, is no stray.
+    let mut g = game(&f);
+    g.extra.entry(loafer).or_default().teammate = true;
+    assert!(g.attacked_by(own, player));
+    assert!(g.would_attack(loafer, own), "the player's foe is its foe");
+    let mut g = game(&f);
+    g.extra.entry(loafer).or_default().teammate = true;
+    fighting(&mut g, OWN_REF, LOAFER_REF);
+    assert!(g.attacked_by(loafer, own));
+}
+
+#[test]
+fn the_players_friends_and_teammates_do_not_join_a_fight_against_each_other() {
+    // #10679: Own holds a grudge against the player's teammate, the loafer, and the helper
+    // (Own's faction, Assistance 1) detects Own. Neutral to the player it helps Own; as the
+    // player's ally it does not, though the loafer's own factions name nobody.
+    let f = fixture();
+    let (loafer, own, helper) = (FormId(LOAFER_REF), FormId(OWN_REF), FormId(HELPER_REF));
+    for ally in [false, true] {
+        let mut g = game(&f);
+        g.extra.entry(loafer).or_default().teammate = true;
+        if ally {
+            g.forms.faction_reactions.entry(FormId(RATS)).or_default().insert(FormId(PLAYER_FACTION), 2);
+        }
+        assert_eq!(g.comrades(helper, loafer), ally);
+        assert_eq!(g.comrades(loafer, helper), ally);
+        assert_eq!(g.help_reaction(helper, loafer), fnv_game::provocation::NEUTRAL, "it recruits nobody");
+        g.provocations.grudges.insert((own, loafer), Grudge { why: Why::Assault, since: 0.0 });
+        fighting(&mut g, OWN_REF, LOAFER_REF);
+        g.detection.pairs.insert((helper, own), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+        g.call_allies();
+        assert_eq!(g.provocations.holds(helper, loafer), !ally);
+        // A Very Aggressive teammate attacks neutrals, not the player's allies.
+        call(&mut g, 0x100F, LOAFER_REF, &[ArgValue::Enum(av::AGGRESSION), ArgValue::Value(Value::Num(2.0))]);
+        assert_eq!(g.would_attack(loafer, helper), !ally);
+    }
+}
+
+#[test]
+fn a_friend_or_ally_that_turned_on_the_player_is_the_teammates_foe() {
+    // #10679: the helper's faction names the player's a friend (3) or an ally (2); the
+    // loafer is the player's teammate. Once the helper holds a grudge against the player or a
+    // script set it on the player, it is the teammate's friend no more: the teammate fights
+    // it, does not hold fire for it, and its stray hits count.
+    let f = fixture();
+    let (mate, helper, player) = (FormId(LOAFER_REF), FormId(HELPER_REF), FormId::PLAYER_REF);
+    for relation in [2, 3] {
+        for scripted in [false, true] {
+            let what = format!("relation {relation}, scripted {scripted}");
+            let friend = || {
+                let mut g = game(&f);
+                g.forms.faction_reactions.entry(FormId(RATS)).or_default().insert(FormId(PLAYER_FACTION), relation);
+                g.extra.entry(mate).or_default().teammate = true;
+                g
+            };
+            let turn = |g: &mut Game| {
+                if scripted {
+                    g.awareness.forced.insert((helper, player));
+                } else {
+                    g.provocations.grudges.insert((helper, player), Grudge { why: Why::Assault, since: 0.0 });
+                }
+                fighting(g, HELPER_REF, PLAYER);
+            };
+            let mut g = friend();
+            assert!(g.comrades(mate, helper) && g.holds_fire_for(mate, helper) && !g.would_attack(mate, helper), "{what}");
+            assert!(!g.attacked_by(mate, helper), "{what}: a friend's stray hit");
+            turn(&mut g);
+            assert!(!g.comrades(mate, helper) && !g.comrades(helper, mate), "{what}");
+            assert!(g.would_attack(mate, helper), "{what}: the teammate fights it");
+            assert!(!g.holds_fire_for(mate, helper), "{what}: its shots are not held back");
+            // The teammate takes the fight up when it detects the player.
+            g.detection.pairs.insert((mate, player), (Detection { value: 5.0, band: Band::Detected, ..Default::default() }, g.time));
+            g.teammates_assist();
+            assert!(g.awareness.get(mate).is_some_and(|a| a.targets.contains_key(&helper) || a.alarms.iter().any(|x| x.owner == helper)), "{what}: joins");
+            // Hits either way are between foes: no allowance lets them pass.
+            g.provocations.notes.clear();
+            g.attacked_by(mate, helper);
+            g.attacked_by(helper, mate);
+            assert!(!g.provocations.notes.iter().any(|n| matches!(n, Note::Tolerated { .. } | Note::Ignored { .. })), "{what}: {:?}", g.provocations.notes);
+        }
+        // A coward a script set on the player is not the teammate's foe (#6091), but no
+        // friend either: its first hit on the teammate counts.
+        let mut g = game(&f);
+        g.forms.faction_reactions.entry(FormId(RATS)).or_default().insert(FormId(PLAYER_FACTION), relation);
+        g.extra.entry(mate).or_default().teammate = true;
+        call(&mut g, 0x100F, HELPER_REF, &[ArgValue::Enum(av::CONFIDENCE), ArgValue::Value(Value::Num(0.0))]);
+        g.awareness.forced.insert((helper, player));
+        assert!(!g.would_attack(mate, helper) && !g.comrades(mate, helper) && !g.holds_fire_for(mate, helper), "relation {relation}");
+        assert!(g.attacked_by(mate, helper), "relation {relation}: the first hit counts");
+        assert!(g.provocations.holds(mate, helper));
+    }
 }
 
 #[test]

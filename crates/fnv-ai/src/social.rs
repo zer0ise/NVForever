@@ -199,6 +199,9 @@ pub(crate) struct Social {
     next_chat: BTreeMap<FormId, f64>,
     /// Actors that said hello, or missed it, and wait for the player to go away.
     greeted: BTreeSet<FormId>,
+    /// Actors whose body the last frame turned to a listener, a speaker or a Look's target
+    /// ([`Ai::turned_to_someone`]).
+    turned: BTreeSet<FormId>,
     /// When (`Game::time`) the loaded area may next hear an idle line ([`IDLE_LINE_GAP`]).
     next_idle_line: f64,
     /// Until when each actor that said an idle line says no other ([`IDLE_LINE_AGAIN`]).
@@ -258,6 +261,7 @@ impl Default for Social {
             next_try: None,
             next_chat: BTreeMap::new(),
             greeted: BTreeSet::new(),
+            turned: BTreeSet::new(),
             next_idle_line: 0.0,
             quiet: BTreeMap::new(),
             rng: Rng(0x5EED_C0DE),
@@ -875,7 +879,11 @@ impl Ai {
     /// partner turns to it as it comes. Not on furniture, on its way, or turning with its
     /// Dialogue package already; nor to one in another interior or worldspace, whose
     /// coordinates are not this space's [design: as a script's Look, #7056].
+    ///
+    /// The heading of the marker it stands at waits meanwhile, and is taken again once the
+    /// line is over, for as long as it stands there [design, #10468].
     fn face_listeners(&mut self, game: &mut Game, dt: f32) {
+        self.social.turned.clear();
         let mut pairs: Vec<(FormId, FormId)> = game.facings().into_iter().filter(|f| f.body).map(|f| (f.who, f.to)).collect();
         pairs.extend(self.agents.iter().filter_map(|(id, a)| match a.chat {
             Some(Chat::Waiting { starter }) => Some((*id, starter)),
@@ -890,9 +898,23 @@ impl Ai {
                 continue;
             }
             if let Some(at) = goal::place_of_ref(game, to).filter(|at| at.space == a.walker.space) {
+                let a = self.agents.get_mut(&who).expect("listed");
+                if a.face_to.is_none() && a.activity == Activity::There {
+                    // Only while it stands as the marker had it: one a script has turned
+                    // since does not go back to the marker's heading.
+                    a.face_to = a.faced.filter(|(h, feet)| *feet == a.walker.feet && heading_delta(a.walker.heading, *h).abs() < 1e-3).map(|(h, _)| h);
+                }
+                self.social.turned.insert(who);
                 self.face(game, who, at, dt);
             }
         }
+    }
+
+    /// Whether `actor`'s body is turned to someone now, so that the heading of the place it
+    /// stands at ([`crate::Agent::face_to`]) has to wait: it says a line to someone, hears
+    /// one in a conversation, waits for a partner, or a script's Look turns it whole.
+    pub(crate) fn turned_to_someone(&self, actor: FormId) -> bool {
+        self.social.turned.contains(&actor) || self.agents.get(&actor).is_some_and(|a| a.talk == Some(Talking::Speaking))
     }
 }
 
@@ -952,6 +974,7 @@ impl Ai {
             // space's, so the body is not turned to them (#7056).
             let Some(at) = goal::place_of_ref(game, to).filter(|at| at.space == a.walker.space) else { continue };
             let (feet, space, walking) = (a.walker.feet, a.walker.space, a.activity == Activity::Travelling);
+            self.social.turned.insert(who);
             let d = [at.pos[0] - feet[0], at.pos[1] - feet[1]];
             if d[0].hypot(d[1]) < 1.0 {
                 continue;

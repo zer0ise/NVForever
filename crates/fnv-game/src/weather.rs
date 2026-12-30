@@ -82,6 +82,23 @@ impl WeatherState {
         self.last_confirmed = None;
         self.itr_changes.clear();
     }
+
+    /// Weather returned by ClimateControl's `GetOutgoingWeather`: the outgoing weather
+    /// while transitioning (`settled == false`), or the current shown weather once
+    /// settled (including cold start and instant `ForceWeather 1`) [observed:
+    /// `fix_ow_01_getoutgoingweather`].
+    pub fn outgoing_weather(&self) -> Option<FormId> {
+        let settled = self
+            .measured_classification
+            .map(|(_, s)| s)
+            .or_else(|| self.measured_fraction.map(|f| f >= 1.0))
+            .unwrap_or(false);
+        if settled {
+            self.shown.or(self.outgoing)
+        } else {
+            self.outgoing.or(self.shown)
+        }
+    }
 }
 
 impl Game<'_> {

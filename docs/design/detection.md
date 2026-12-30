@@ -52,6 +52,8 @@ leaves open:
   controlled probes above contradict it; why that capture showed no difference is not
   known [hypothesis: the probe's sneak state or Sneak value did not take].
 
+What the original showed for each term (#9907): actor-behaviour.md §2.1b.
+
 ## 3. What the engine measures
 
 Each is also listed in the module notes of `detection.rs`.
@@ -61,7 +63,7 @@ Each is also listed in the module notes of `detection.rs`.
 | Distance | feet to feet | — |
 | Reach | fSneakMaxDistance, × fSneakExteriorDistanceMult outside | [documented] |
 | Line of sight | a ray through the collision world from the detector's eyes to the target's chest (¾ of its eye height), and when that is blocked one to its eyes (§7); for the player's GetLineOfSight from the camera; world shapes block it; actors and their capsules do not (the ray goes on past them), nor do the transparent layers, invisible walls, clutter, small debris and shell casings (docs/design/alert.md §7). Where either end is out of the loaded collision (3 × 3 cells around the player), only the landscape blocks it (§7) | [engineering choice]; the layers: [hypothesis] |
-| Field of view | 95° either side of where the actor's body faces, horizontally; for the player, of where the camera looks. Half of fDetectionViewCone where the load order or a run-time change sets it | [documented: GECK wiki GetLineOfSight]; using it for detection: [hypothesis]; the setting: [hypothesis: its name, #7365] |
+| Field of view | 95° either side of where the actor's body faces, horizontally; for the player, of where the camera looks. Half of fDetectionViewCone where the load order or a run-time change sets it | [documented: GECK wiki GetLineOfSight]; using it for detection, and the setting: [observed: #9907, det_02 and det_10; actor-behaviour.md §2.1b] |
 | Light at the target, 0–100 | outdoors 100 × the brightest channel of the weather's sunlight colour ÷ 255, its times of day blended on the stored bytes, day and night alike (the ambient is not counted); indoors the brightest channel of the cell's ambient colour; plus each point or spot light that reaches the target, its brightest channel × (1 − (d/r)²); capped at 100. Outdoors the sunlight counts only when a ray from the target's chest towards the sun meets nothing within 8,192 units (§8); a shaded target gets the weather's ambient instead. While the Pip-Boy light is on, the game's PipboyLight640 counts as a light at the player's chest (§9) | the sun and ambient terms: [observed: fitted to the original, below]; the lamps, the shade and the Pip-Boy light: [hypothesis] |
 | Moving, running | from the distance moved since the last measurement: moving above 10 units/s; actors run above 215 units/s; the player moves only while its movement controls are held, and runs when moving without holding Walk, sneaking or not | [engineering choice]; sneak-running counts as running: [hypothesis]; no footsteps from the player's capsule settling after a placement, a push or a slide: [hypothesis, #2286: p1/p3 at HELIOS One's pods noticed such a drift, which the original's stay undetected for] |
 | Sneaking | the player's sneak toggle; actors never sneak (Always Sneak packages are not acted on) | — |
@@ -480,7 +482,8 @@ player, player's Sneak 60, one run each of about 7 s, #9149]. Read: `GetDetected
 So in the original the Stealth Boy hides a player who stands still without sneaking, and
 the noise of running gives them away. Ours holds the same standing player at *noticed* near a
 hostile (visual 0, but the detector's skill term alone passes −20) [documented: §2's
-formula]: the original's state stayed hidden. Not checked: a walk (the moving trial was
+formula]: the original's state stayed hidden. (How that hostile stood to the player was not
+recorded; later trials with a real enemy say the opposite, and ours follows those: below.) Not checked: a walk (the moving trial was
 a run), and the captives' [DANGER] of #9149.
 
 **The same, moving, close, fighting and shooting** [observed: capture job
@@ -506,7 +509,8 @@ times with the Stealth Boy on. Being detected with it on never began a fight in 
 What the hostile did meanwhile (searching or walking up) was not read.
 
 **Against the measurement of every term** (#10085) [observed: the original, jobs det_01 to
-det_13, three runs each; the numbers are in #9907's last comment].
+det_13, three runs each; the numbers are in #9907's comment of 2026-12-25, the jobs in
+`tools/capture/jobs/make_detection_jobs.py`].
 
 Matched:
 
@@ -524,20 +528,29 @@ Matched:
   searches, also where the formula had it hidden. Shots, impacts and explosions keep the
   formula: real shots do detect.
 
+- **What starts and ends a fight with a cloaked target** (owner decision 2026-12-27, #10085:
+  the observations win over the captures above and over #9149's report). The trials: cloaked
+  and not sneaking, a fight began in 48 of 48 (Chameleon 75, at 300 and 1,000 units, the
+  player and an NPC), in 19 without a reading of detected; sneaking too, in 7 of 48. A cloak
+  alone ended no fight within 28 s; with sneaking, 11 of 12 ended after about 19 to 25 s. The
+  repeat of 2026-12-27: 30 of 30 at 500 units, 8 of 24 at 1,500, 0 of 41 fights ended in 25 s
+  (actor-behaviour.md, "A cloaked hostile") [observed].
+  Built (`fnv_game::awareness`, `cloaked_in_the_open`) [design, the simplest rule that fits]:
+  a cloaked target that does not sneak and is *noticed* (above fSneakNoticedMin) in plain view
+  is taken up, and held, as a detected one. The pair keeps its measured band, so GetDetected
+  reads 0. By the formula's defaults a detector of Perception 5 notices a silent, standing
+  target outdoors out to about 1,100 units, one of Perception 10 to about 2,100, so distance
+  decides as it did there [hypothesis: that this is why 1,500 units went either way].
+  Everything else goes by the value as for any target. How long a fight with one who sneaks
+  under a cloak goes on is our timers', not fitted to the 19 to 25 s. Between NPCs the wider
+  rule of #9213 holds: noticed is enough, in view or not (actor-behaviour.md §2.3).
+
 Known differences, nothing changed:
 
 - **A detector that fights someone else**: the few trials that do not match are 2 to 8 off.
   No cause is known, and most trials match.
 - **An NPC target at 5,200 units** reads −50, ours −35. One distance, beyond the reach, no
   cause known; both are hidden, so nothing follows from it.
-- **What starts and ends a fight with a cloaked target**: cloaked and not sneaking, a fight
-  began in 48 of 48 trials (Chameleon 75), in 19 without a reading of detected; sneaking too,
-  in 7 of 48. A cloak alone ended no fight within 28 s; with sneaking, 11 of 12 ended after
-  about 19 to 25 s. The Stealth Boy captures above say the opposite (no fight began, one under
-  way ended in 1 to 2 s), and the rules of #9149, #9881 and #9213 rest on those and on player
-  reports. They stay until the owner decides (#10085). The repeat of 2026-12-27 agrees with the
-  first set: a real enemy at 500 units fought a standing, cloaked player in 30 of 30 trials, and
-  no cloak ended a fight within 25 s (actor-behaviour.md, "A cloaked hostile") [observed].
 
 ## 10. Light and noise gauges (owner request 2026-10-24)
 
