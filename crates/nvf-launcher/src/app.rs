@@ -37,6 +37,7 @@ mod sorting;
 mod themes;
 mod toolbar;
 mod upkeep;
+mod xediting;
 pub use parts::default_icon;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -450,6 +451,7 @@ pub struct App {
     flag_new: Option<String>,
     flag_box: Option<String>,
     upkeep: upkeep::Upkeep,
+    xediting: xediting::XEditing,
     sorting: sorting::Sorting,
     /// Top Model's page, while it is open over the mod list.
     compare: Option<compare::Compare>,
@@ -1252,6 +1254,7 @@ impl App {
             flag_new: None,
             flag_box: None,
             upkeep: Default::default(),
+            xediting: Default::default(),
             sorting: Default::default(),
             compare: None,
             mods_split: MODS_SPLIT_DEFAULT,
@@ -5234,7 +5237,7 @@ impl App {
     /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
     /// layers are not visible to it.
     fn tools_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Programs started here see the game folder's Data as it is: files a mod adds are not visible to them yet.").small().color(theme::p().weak)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
+        ui.label(RichText::new("xEdit opens with your own plugins, in your order. Any other program sees the game folder's Data as it is, without your mods.").small().color(theme::p().weak)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
@@ -5499,7 +5502,13 @@ impl App {
     fn ask_or_run_tool(&mut self, ctx: &egui::Context, index: usize) {
         let Some(tool) = self.tools.get(index) else { return };
         let game_root = self.game().map(|g| g.root);
-        let found = tools::resolved_path(&tool.path, game_root.as_deref()).is_file();
+        let path = tools::resolved_path(&tool.path, game_root.as_deref());
+        let found = path.is_file();
+        // It gets copies, so there is nothing to warn about.
+        if found && crate::xedit::is_xedit(&path) {
+            self.open_xedit(ctx, Some(index));
+            return;
+        }
         if !found || self.tool_acks.contains(tool.path.trim()) {
             self.run_tool(ctx, index);
         } else {
@@ -6446,6 +6455,7 @@ impl App {
             if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
                 self.open_sort(false);
             }
+            self.xedit_button(ui);
             if left_out > 0 {
                 warn_mark(ui, theme::p().bad);
                 ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))

@@ -33,6 +33,7 @@ pub(super) fn buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
 impl App {
     /// Draws the open question, one at a time, or the running install.
     pub(super) fn ask_boxes(&mut self, ctx: &egui::Context) {
+        self.poll_xedit();
         if self.install_job.is_some() {
             self.install_box(ctx);
         } else if self.root_ask.is_some() {
@@ -67,6 +68,8 @@ impl App {
             self.flag_box(ctx);
         } else if self.sorting.asks() {
             self.sort_box(ctx);
+        } else if self.xediting.asks() {
+            self.xedit_box(ctx);
         } else if self.upkeep.asks() {
             self.upkeep_box(ctx);
         } else {

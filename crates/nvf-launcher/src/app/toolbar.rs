@@ -83,6 +83,9 @@ impl App {
         if item(ui, true, "Top Model", "Compare models and textures side by side, and pick the ones the game uses.") {
             self.open_compare(ui.ctx(), None, None);
         }
+        if item(ui, self.mods.is_some() && self.game().is_some(), "Open in xEdit…", "Looks into your plugins and changes them, for patches and fixes. It works on copies: when you close it, you pick what to save.") {
+            self.open_xedit(ui.ctx(), None);
+        }
         if item(ui, !running && self.game().is_some(), "Find new files…", "Looks for files that a tool or a mod's own installer left in the game's Data folder, and makes a mod from them.") {
             self.find_new_files();
         }

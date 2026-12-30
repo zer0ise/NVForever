@@ -83,6 +83,7 @@ mod top_model;
 mod update;
 pub mod viewer;
 pub mod watch;
+mod xedit;
 
 #[cfg(feature = "desktop")]
 pub use app::App;

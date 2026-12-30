@@ -1,0 +1,244 @@
+//! xEdit on the player's own list: starting it, and the box that asks what to do with what it
+//! changed (`crate::xedit`).
+
+use super::ask_boxes::{ask_box, small};
+use super::*;
+use crate::xedit::{self, Change, Item, Kind};
+
+enum Step {
+    Open,
+    Ended(Result<Vec<Change>, String>),
+}
+
+#[derive(Default)]
+pub(super) struct XEditing {
+    job: Option<Receiver<Step>>,
+    /// What it changed, each with whether to save it.
+    found: Option<Vec<(Change, bool)>>,
+}
+
+impl XEditing {
+    pub(super) fn asks(&self) -> bool {
+        self.found.is_some()
+    }
+}
+
+/// Starts the program with `args` as they are written: xEdit reads quotes its own way.
+fn start(program: &Path, args: &str) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(program);
+    if let Some(dir) = program.parent() {
+        command.current_dir(dir);
+    }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::raw_arg(&mut command, args);
+    #[cfg(not(windows))]
+    command.args(tools::split_args(args));
+    command.spawn()
+}
+
+impl App {
+    pub(super) fn xedit_button(&mut self, ui: &mut egui::Ui) {
+        let open = self.xediting.job.is_some();
+        let tip = "Opens xEdit with every plugin that is on, in this order. It works on copies: when you close it, you pick what to save.";
+        let button = ui.add_enabled(!open && self.mods.is_some(), theme::button(theme::Kind::Regular, RichText::new("xEdit…").small()));
+        if button.on_hover_text(tip).on_disabled_hover_text("xEdit is open. Close it to save what you changed.").clicked() {
+            self.open_xedit(ui.ctx(), None);
+        }
+    }
+
+    /// Starts xEdit: the tool at `index`, or the first in the Tools list, or one to be picked.
+    pub(super) fn open_xedit(&mut self, ctx: &egui::Context, index: Option<usize>) {
+        if self.xediting.job.is_some() {
+            self.message = Some(("xEdit is open already. Close it to save what you changed.".into(), false));
+            return;
+        }
+        let (Some(home), Some(game)) = (self.home.clone(), self.game()) else { return };
+        let dir = home.root.join(xedit::DIR);
+        // From a time that the launcher was closed first.
+        if self.ask_about(xedit::changes(&dir)) {
+            return;
+        }
+        let root = Some(game.root.as_path());
+        let is_here = |t: &Tool| Some(tools::resolved_path(&t.path, root)).filter(|p| xedit::is_xedit(p) && p.is_file());
+        let known = index.map_or_else(|| self.tools.iter().find_map(|t| Some((is_here(t)?, t.args.clone()))), |i| self.tools.get(i).and_then(|t| Some((is_here(t)?, t.args.clone()))));
+        let (program, own) = match known {
+            Some(known) => known,
+            None => {
+                let Some(path) = pick_file("Where is xEdit? Pick FNVEdit.exe or xFOEdit.exe") else { return };
+                if !xedit::is_xedit(&path) {
+                    self.message = Some(("That isn't xEdit for New Vegas. It's called FNVEdit.exe or xFOEdit.exe.".into(), true));
+                    return;
+                }
+                self.tool_name = "xEdit".into();
+                self.add_tool(&path);
+                (path, String::new())
+            }
+        };
+        let items = xedit::with_masters(self.plugins_on(&home, &game));
+        if let Err(e) = guard_write(&dir, Some(&game)) {
+            self.message = Some((e.to_string(), true));
+            return;
+        }
+        let (tx, rx) = channel();
+        let (ctx, ini, count) = (ctx.clone(), game.root.join("Fallout_default.ini"), items.len());
+        std::thread::spawn(move || {
+            let run = || {
+                xedit::prepare(&dir, &items, &ini)?;
+                let mut child = start(&program, &xedit::arguments(&program, &dir, &own)).map_err(|e| format!("{}: {e}", program.display()))?;
+                let _ = tx.send(Step::Open);
+                ctx.request_repaint();
+                child.wait().map_err(|e| e.to_string())?;
+                Ok(xedit::changes(&dir))
+            };
+            let _ = tx.send(Step::Ended(run()));
+            ctx.request_repaint();
+        });
+        self.xediting.job = Some(rx);
+        self.message = Some((format!("Opening xEdit with {count} plugins…"), false));
+    }
+
+    /// Every plugin that is on, in order, with the file the game reads.
+    fn plugins_on(&self, home: &EngineHome, game: &GameInstall) -> Vec<Item> {
+        let mods = home.mods();
+        let files = master_sources(Some(&mods), &self.mod_rows, &data_plugin_files(&game.data));
+        let entries = self.mods.iter().flat_map(|l| &l.entries).filter(|e| e.active);
+        entries
+            .filter_map(|e| {
+                let from = files.get(&e.name.to_ascii_lowercase())?.clone();
+                let owner = from.strip_prefix(&mods).ok().and_then(|p| p.components().next()).map_or(String::new(), |c| c.as_os_str().to_string_lossy().into_owned());
+                let name = from.file_name()?.to_string_lossy().into_owned();
+                Some(Item { name, from, owner })
+            })
+            .collect()
+    }
+
+    /// Opens the box when there is something in `found`.
+    fn ask_about(&mut self, found: Vec<Change>) -> bool {
+        self.box_error = None;
+        self.xediting.found = (!found.is_empty()).then(|| found.into_iter().map(|c| (c, true)).collect());
+        self.xediting.found.is_some()
+    }
+
+    pub(super) fn poll_xedit(&mut self) {
+        let Some(step) = self.xediting.job.as_ref().and_then(|rx| match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Ok(step) => Some(step),
+            Err(_) => Some(Step::Ended(Err("xEdit could not be watched any longer. Press xEdit again to save what you changed.".into()))),
+        }) else {
+            return;
+        };
+        match step {
+            Step::Open => self.message = Some(("xEdit is open. When you close it, you pick what to save.".into(), false)),
+            Step::Ended(result) => {
+                self.xediting.job = None;
+                match result {
+                    Err(e) => self.message = Some((e, true)),
+                    Ok(found) => {
+                        if !self.ask_about(found) {
+                            self.clear_xedit();
+                            self.message = Some(("xEdit closed. Nothing was changed.".into(), false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_xedit(&self) {
+        if let Some(home) = &self.home {
+            let _ = xedit::clear(&home.root.join(xedit::DIR));
+        }
+    }
+
+    pub(super) fn xedit_box(&mut self, ctx: &egui::Context) {
+        let Some(mut found) = self.xediting.found.take() else { return };
+        let (mut save, mut later) = (false, false);
+        let picked = found.iter().filter(|(_, on)| *on).count();
+        let escape = ask_box(ctx, "box-xedit", "Save what you changed in xEdit?", 520.0, |ui| {
+            ui.add(egui::Label::new("Your mods haven't been touched yet. Untick what you don't want.").wrap());
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (change, on) in &mut found {
+                    ui.checkbox(on, RichText::new(&change.file).strong());
+                    let said = match &change.kind {
+                        Kind::Back(item, false) => format!("Changed. Goes back into {}.", item.owner),
+                        Kind::Back(item, true) => format!("Changed, and so was the one in {} while xEdit was open. Yours replaces it.", item.owner),
+                        Kind::OfGame => "One of the game's own. Yours becomes a mod, and the game's folder stays as it is.".to_string(),
+                        Kind::New => "New. Becomes a mod of its own, switched on.".to_string(),
+                        Kind::Other => "New. Goes into a mod called xEdit output.".to_string(),
+                    };
+                    ui.indent(&change.file, |ui| ui.add(egui::Label::new(small(said)).wrap()));
+                    ui.add_space(4.0);
+                }
+            });
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(small("The old version of everything you replace is kept, and so is anything you untick: both are in the xedit folder, beside your settings.")).wrap());
+            self.box_error_line(ui);
+            ui.add_space(12.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                later = ui.add(theme::button(theme::Kind::Regular, "Not now")).on_hover_text("You're asked again the next time you press xEdit.").clicked();
+                let words = if picked == 0 { "Save nothing".to_string() } else { format!("Save {picked}") };
+                save = ui.add(gold_button(&words, true)).clicked();
+            });
+        });
+        if save {
+            match self.save_xedit(&found) {
+                Ok(said) => {
+                    self.box_error = None;
+                    self.message = Some((said, false));
+                    return;
+                }
+                Err(e) => self.box_error = Some(e),
+            }
+        } else if later || escape {
+            return;
+        }
+        self.xediting.found = Some(found);
+    }
+
+    fn save_xedit(&mut self, found: &[(Change, bool)]) -> Result<String, String> {
+        if self.running() {
+            return Err("The game is running: close it first.".into());
+        }
+        let (Some(home), game) = (self.home.clone(), self.game()) else { return Ok(String::new()) };
+        let (dir, mods, stamp) = (home.root.join(xedit::DIR), home.mods(), backup_stamp());
+        let mut made: Vec<String> = Vec::new();
+        let mut output = None;
+        let mut saved = Vec::new();
+        for (change, on) in found {
+            if !on {
+                xedit::put_aside(&dir, change, &stamp)?;
+                continue;
+            }
+            let stem = Path::new(&change.file).file_stem().map_or_else(|| "xEdit".into(), |s| s.to_string_lossy().into_owned());
+            let owner = match &change.kind {
+                Kind::Back(item, _) => item.owner.clone(),
+                Kind::OfGame => self.free_mod_name(&home, &format!("{stem} - edited")),
+                Kind::New => self.free_mod_name(&home, &stem),
+                Kind::Other => output.get_or_insert_with(|| self.free_mod_name(&home, "xEdit output")).clone(),
+            };
+            let to = match &change.kind {
+                Kind::Back(item, _) => item.from.clone(),
+                _ => mods.join(&owner).join(&change.file),
+            };
+            guard_write(&to, game.as_ref()).map_err(|e| e.to_string())?;
+            xedit::keep(&dir, change, &to, &dir.join("backups").join(&stamp).join(&owner).join(&change.file))?;
+            self.log_mod(&format!("saved {} from xEdit into {owner}", change.file));
+            if !matches!(change.kind, Kind::Back(..)) && !made.contains(&owner) {
+                self.mod_rows.push(ModRow::module(owner.clone(), true));
+                made.push(owner);
+            }
+            saved.push(change.file.as_str());
+        }
+        xedit::clear(&dir)?;
+        self.adopt_new_plugins();
+        // Their headers may have other masters now.
+        self.master_cache.clear();
+        (self.master_key, self.master_files_key) = (None, None);
+        Ok(match saved.as_slice() {
+            [] => "Nothing saved. What you made is in the xedit folder, under not saved.".into(),
+            [one] => format!("Saved {one} from xEdit."),
+            all => format!("Saved {} files from xEdit.", all.len()),
+        })
+    }
+}
