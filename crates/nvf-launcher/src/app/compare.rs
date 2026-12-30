@@ -722,7 +722,7 @@ impl App {
                             "No picture.".into()
                         }
                         None => {
-                            ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0)), egui::Spinner::new());
+                            egui::Spinner::new().paint_at(ui, egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0)));
                             if c.game && top::is_model(&key) { "The game is drawing it. About 4 seconds.".into() } else { "Reading it…".into() }
                         }
                     };

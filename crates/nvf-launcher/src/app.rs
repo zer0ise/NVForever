@@ -5467,7 +5467,7 @@ impl App {
             ui.add(egui::Label::new(RichText::new(theme::heading_text(&heading)).heading()).truncate()).on_hover_text(help);
             // Left out where it would run under the buttons; the page's name shows the whole hint.
             if ui.available_width() > 720.0 {
-                ui.add(egui::Label::new(RichText::new("drag to reorder; lower mods win a shared file").small().color(theme::p().weak)).truncate()).on_hover_text(help);
+                ui.add(egui::Label::new(RichText::new("drag to reorder; if two mods have the same file, the lower one is used").small().color(theme::p().weak)).truncate()).on_hover_text(help);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 theme::menu_button(ui, "…", |ui| {
