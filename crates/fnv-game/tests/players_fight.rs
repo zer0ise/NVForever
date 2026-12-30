@@ -270,6 +270,80 @@ fn an_enemy_fights_a_cloaked_player_it_has_in_plain_view() {
     }
 }
 
+/// #10426, the original's captures p210c and p210d: a gunman that has only noticed the player
+/// is in the fight and holds its fire. Detected for one round, the player is fired at from then
+/// on, undetected again or not. An NPC as the target is as before.
+#[test]
+fn a_gun_waits_until_a_player_only_noticed_is_detected_once() {
+    let f = fixture();
+    let cloaked = measured(true, Situation { distance: 600.0, ..Default::default() });
+    let waits = |g: &Game, who: FormId| g.awareness.get(FIRST).unwrap().only_notices(who);
+    let mut g = game(&f);
+    watches(&mut g, &cloaked, 8.0);
+    assert_eq!(g.combat_target_of(FIRST), Some(PLAYER), "in the fight all along");
+    assert!(g.fighter_sees(FIRST, PLAYER) && waits(&g, PLAYER));
+    watches(&mut g, &measured(false, Situation { distance: 600.0, ..Default::default() }), 0.25);
+    assert!(!waits(&g, PLAYER));
+    watches(&mut g, &cloaked, 20.0);
+    assert_eq!(g.awareness.state(FIRST), State::Combat);
+    assert!(!waits(&g, PLAYER), "detected once is enough");
+
+    // A fight that began uncloaked goes on firing, and one let go begins anew.
+    let mut g = game(&f);
+    watches(&mut g, &measured(false, Situation { distance: 600.0, ..Default::default() }), 0.25);
+    watches(&mut g, &cloaked, 5.0);
+    assert!(!waits(&g, PLAYER));
+    g.stop_combat(FIRST);
+    watches(&mut g, &cloaked, 0.25);
+    assert!(waits(&g, PLAYER));
+
+    let mut g = game(&f);
+    g.extra.entry(COMPANION).or_default().teammate = true;
+    measures(&mut g, &[(FIRST, COMPANION, cloaked)], 0.5);
+    assert_eq!(g.combat_target_of(FIRST), Some(COMPANION));
+    assert!(!waits(&g, COMPANION));
+}
+
+/// #10426: a neutral the cloaked player attacks fights them by its grudge, which leaves it to
+/// search first. Its gun does not wait: not when it was hurt before it noticed them, nor once
+/// it is hurt after. A script's order frees a waiting gun as well.
+#[test]
+fn a_gunman_the_cloaked_player_hurt_or_a_script_ordered_does_not_wait() {
+    let f = fixture();
+    let cloaked = measured(true, Situation { distance: 600.0, ..Default::default() });
+    let notices = |g: &mut Game| {
+        g.time += 0.25;
+        g.observe_threat(BYSTANDER, PLAYER, &cloaked, AT);
+        g.settle_awareness();
+    };
+    let waits = |g: &Game, who: FormId| g.awareness.get(who).unwrap().only_notices(PLAYER);
+
+    let mut g = game(&f);
+    assert!(g.attacked_by(BYSTANDER, PLAYER), "a grudge");
+    assert!(g.hurt_by(BYSTANDER, PLAYER, AT));
+    notices(&mut g);
+    assert_eq!(g.awareness.state(BYSTANDER), State::Combat);
+    assert!(!waits(&g, BYSTANDER), "hurt before it noticed them");
+
+    // Turned on them without a wound (a missed blow, a crime): it waits until it is hurt.
+    let mut g = game(&f);
+    assert!(g.attacked_by(BYSTANDER, PLAYER));
+    notices(&mut g);
+    assert_eq!(g.awareness.state(BYSTANDER), State::Combat);
+    assert!(waits(&g, BYSTANDER));
+    assert!(g.hurt_by(BYSTANDER, PLAYER, AT));
+    assert!(!waits(&g, BYSTANDER));
+    notices(&mut g);
+    assert!(!waits(&g, BYSTANDER));
+
+    let mut g = game(&f);
+    watches(&mut g, &cloaked, 1.0);
+    assert!(waits(&g, FIRST));
+    assert!(g.start_combat(FIRST, PLAYER));
+    watches(&mut g, &cloaked, 1.0);
+    assert!(!waits(&g, FIRST));
+}
+
 /// Behind a wall, or behind the enemy's back, a cloaked player it notices is something to
 /// look for; one that is nobody's enemy lets the player be, cloaked or not.
 #[test]

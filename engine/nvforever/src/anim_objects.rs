@@ -470,7 +470,7 @@ mod tests {
                 RigNode { name: Some("Plate".into()), parent: Some(0), local: Transform::from_xyz(3.0, 40.0, 50.0), hidden: false, billboard: None },
             ],
             shapes: vec![RigShape { node: 1, mesh: default(), material: default(), skin: None, morph: None,
-                look: ("Plate".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, animated: false, block: 0 }],
+                look: ("Plate".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, external_emittance: false, animated: false, block: 0 }],
             idle: None, door: None, groups: Vec::new(), effect: None,
         }), ..default() };
         let clip = |accum: Option<&str>| Arc::new(Clip::from_sequence(&Sequence {
@@ -567,7 +567,7 @@ mod tests {
                 RigNode { name: Some("OwnedGlow".into()), parent: Some(0), local: Transform::IDENTITY, hidden: false, billboard: None },
             ],
             shapes: vec![RigShape { node: 1, mesh: default(), material: default(), skin: None, morph: None,
-                look: ("OwnedGlow".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, animated: true, block: 0 }],
+                look: ("OwnedGlow".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, external_emittance: false, animated: true, block: 0 }],
             idle: None, door: None, groups: Vec::new(), effect: None,
         }), ..default() };
         let mut queue = CommandQueue::default();
@@ -638,7 +638,7 @@ mod tests {
                     RigNode { name: Some("OwnedGlow".into()), parent: Some(0), local: Transform::IDENTITY, hidden: false, billboard: None },
                 ],
                 shapes: vec![RigShape { node: 1, mesh: default(), material: default(), skin: None, morph: None,
-                    look: ("OwnedGlow".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, animated: true, block: 0 }],
+                    look: ("OwnedGlow".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, external_emittance: false, animated: true, block: 0 }],
                 idle: None, door: None, groups: Vec::new(), effect: None,
             }), ..default() };
             let mut queue = CommandQueue::default();
@@ -697,7 +697,7 @@ mod tests {
                 RigNode { name: Some("ItemShape".into()), parent: Some(0), local: Transform::IDENTITY, hidden: false, billboard: None },
             ],
             shapes: vec![RigShape { node: 1, mesh: default(), material: mat_handle.clone(), skin: None, morph: None,
-                look: ("ItemShape".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, animated: false, block: 0 }],
+                look: ("ItemShape".into(), [0.0; 3], 1.0, 1.0), refraction: 0.0, external_emittance: false, animated: false, block: 0 }],
             idle: None, door: None, groups: Vec::new(), effect: None,
         }), ..default() };
 

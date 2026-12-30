@@ -1332,6 +1332,23 @@ pub(crate) fn shape_emissive(props: &Props, alpha_mode: AlphaMode) -> Option<Lin
     Some(LinearRgba::rgb(value(e[0]), value(e[1]), value(e[2])))
 }
 
+/// What a lit shape with External Emittance and a glow map emits per unit of its source's
+/// colour when its own emissive colour is black: the source's colour then stands in for it,
+/// at the shape's multiplier [hypothesis, docs/spec-notes/world.md §8 "External emittance"].
+/// `None` for every other shape: one without a glow map would light up whole and stays dark
+/// until the original is compared; one with a colour of its own keeps it, scaled by the source; a black
+/// unlit one already draws its surface colour ([`unlit_emissive`]); one whose emissive colour
+/// or multiplier a controller drives keeps to its keys.
+pub(crate) fn shape_outside_glow(props: &Props, alpha_mode: AlphaMode) -> Option<f32> {
+    let black = props.emissive.is_some_and(|e| e.iter().all(|&c| c <= 0.0));
+    if !black || !props.external_emittance || props.glow.is_none() || props.unlit || props.animated_emissive {
+        return None;
+    }
+    let m = shape_emissive_mult(props, alpha_mode);
+    let level = if emissive_in_display(alpha_mode) { display_emissive(m) } else { m };
+    (level > 0.0).then_some(level)
+}
+
 /// Static and live unlit additive materials share one display transfer.
 /// The hue is already raised to the display gamma, so raise the brightness too.
 pub fn unlit_additive_emission(e: [f32; 3], m: f32) -> LinearRgba {
@@ -1958,6 +1975,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     let glow = props.glow.as_deref()
         .filter(|_| bind_glow)
         .and_then(|t| textures.texture(t, true));
+    let outside_glow = shape_outside_glow(props, alpha_mode)
+        .and_then(|level| Some(crate::nif_material::OutsideGlow { level, mask: textures.texture(props.glow.as_deref()?, true)? }));
     let (reflectance, masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();
@@ -2008,6 +2027,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     if !bind_glow && props.actor_clip_target {
         material.extension.actor_clip_glow_path = props.glow.as_deref().map(std::sync::Arc::from);
     }
+    material.extension.outside_glow = outside_glow;
     if let Some(f) = shape_falloff(props, alpha_mode) {
         material.extension.falloff = f.params;
     }
@@ -3782,6 +3802,38 @@ mod tests {
             assert_eq!(shape_emissive(&lit, AlphaMode::Opaque).unwrap().red, 30.0);
             assert_eq!(shape_emissive_rule(&Props { emissive_mult: Some(4.0), ..lit }, AlphaMode::Mask(0.5)), Vec4::ZERO);
         }
+    }
+
+    /// A lit shape with External Emittance and a black emissive colour stays dark by itself and
+    /// keeps its multiplier and glow map for an emittance source (nvforever `emittance.rs`);
+    /// no other shape does.
+    #[test]
+    fn a_black_flagged_shape_keeps_its_glow_for_a_source() {
+        let mut sink = ActorGlowAssets { mask: Handle::Uuid(bevy::asset::uuid::Uuid::from_u128(7), default()), ..default() };
+        let mut build = |p: &Props| shape_material_with(p, &mut crate::texture::bc5_tests::triangle(), &mut sink, Tangents::Generate).0;
+        let pane = Props {
+            textures: vec!["pane.dds".into(), String::new(), "pane_g.dds".into()], glow: Some("pane_g.dds".into()),
+            external_emittance: true, emissive: Some([0.0; 3]), emissive_mult: Some(6.0), ..Default::default()
+        };
+        let m = build(&pane);
+        assert_eq!((m.base.emissive, m.base.emissive_texture.is_none()), (LinearRgba::BLACK, true), "dark without a source");
+        let glow = m.extension.outside_glow.clone().expect("kept for a source");
+        assert_eq!(glow.level, 6.0);
+        assert!(crate::release::material_images(&m).any(|h| h == &glow.mask), "its glow map is counted");
+        for (what, other) in [
+            ("no flag", Props { external_emittance: false, ..pane.clone() }),
+            ("no glow map", Props { glow: None, ..pane.clone() }),
+            ("a colour of its own", Props { emissive: Some([0.0, 0.1, 0.0]), ..pane.clone() }),
+            ("no material", Props { emissive: None, ..pane.clone() }),
+            ("multiplier 0", Props { emissive_mult: Some(0.0), ..pane.clone() }),
+            ("unlit", Props { unlit: true, ..pane.clone() }),
+            ("keyed", Props { animated_emissive: true, ..pane.clone() }),
+        ] {
+            assert_eq!(build(&other).extension.outside_glow, None, "{what}");
+        }
+        // Blending that forms light in display values takes the multiplier so.
+        let level = shape_outside_glow(&pane, AlphaMode::Add).unwrap();
+        assert!((level - 6f32.powf(2.2)).abs() < 1e-2);
     }
 
     #[test]

@@ -21,7 +21,8 @@
 //!   sniper rifle far, a launcher clear of its own blast).
 //! - **When it fires**: only while it detects and sees its target (the latest
 //!   detection of the pair: above 0, in sight; one it detected in the last 10 s it also
-//!   sees undetected, in plain view: `Game::fighter_sees`, #9213), after a reaction time from the moment it
+//!   sees undetected, in plain view: `Game::fighter_sees`, #9213; with a gun, not a player it
+//!   has only noticed so far: `Awareness::only_notices`, #10426), after a reaction time from the moment it
 //!   first saw it in this fight, with its weapon drawn, and a gun only facing it (within
 //!   [`FIRE_FACING`] of straight ahead; owner's playtest list 5 item 33). A gun keeps its own cycle
 //!   (`fnv_combat::attack::Cycle`: fire rate, magazine, reload) as the player's does;
@@ -727,6 +728,8 @@ struct Fighter {
     velocity: [f32; 2],
     /// Why its gun held fire by its reach last frame (§16), for the log.
     range_held: Option<RangeHold>,
+    /// Its gun waits for the first detection of a player it has only noticed, as last logged.
+    gun_waits: bool,
     /// It has fired at its target in this fight (the first shot's distance is logged).
     opened_fire: bool,
     /// The maneuver decision's idle or dodge runs until then (clock); the dodge's post,
@@ -2474,7 +2477,7 @@ pub(crate) fn fight(
     // Bonus as one recoiling does [documented: GECK wiki Combat Style] (#7379).
     let staggering_now: std::collections::HashSet<u32> =
         actors.iter().filter(|(.., flinch, _, _)| flinch.is_some_and(|fl| staggers(fl.at, fl.clip.clip.length(), clock))).map(|(_, rig, ..)| rig.reference).collect();
-    let player_staggering = c.player_flinching();
+    let player_staggering = c.player_flinching() || c.player_recoiling();
     with_world(rt, &mut sim, |rt| {
         // Each actor's factions, read by every comrade and hostility check below, are kept
         // for the frame (`Game::begin_faction_frame`). Begun on the played world: it reads
@@ -2491,6 +2494,10 @@ pub(crate) fn fight(
                 x.last_blow_at = None;
                 f.stats.recoils += 1;
                 info!("npc combat: {} recoils: its blow was blocked by {}", tactics::who(g, b.attacker), tactics::who(g, b.blocker));
+                anims.write(PlayAttack { actor: b.attacker.0, weapon: weapons.get(&b.attacker.0).copied(), melee: true, sights: false, kind: Move::Recoil, power: None, swing: None });
+            } else if f.puppets.contains_key(&b.attacker.0) && !weapons.get(&b.attacker.0).is_some_and(|w| c.forms.weapons.get(w).is_some_and(|w| w.automatic)) {
+                // A co-op guest's blow: its own game has it recoil, and so does its stand-in.
+                info!("npc combat: a guest's stand-in {} recoils: its blow was blocked by {}", b.attacker, tactics::who(g, b.blocker));
                 anims.write(PlayAttack { actor: b.attacker.0, weapon: weapons.get(&b.attacker.0).copied(), melee: true, sights: false, kind: Move::Recoil, power: None, swing: None });
             }
             // A co-op guest's stand-in blocks, too (`Fighters::puppets`): it plays its block hit.
@@ -2766,6 +2773,7 @@ pub(crate) fn fight(
                         gun_blind_for: 0.0,
                         no_blow_for: 0.0,
                         range_held: None,
+                        gun_waits: false,
                         opened_fire: false,
                         maneuver_until: 0.0,
                         dodge: None,
@@ -3030,7 +3038,13 @@ pub(crate) fn fight(
                 g.awareness.engage.remove(&me);
             }
             // Can it see its target? (Test aid: it does, whatever detection says.)
-            let sees = sees_through_walls() || g.fighter_sees(me, target);
+            // A gun waits until a player its owner only noticed has been detected once (#10426);
+            // whether a blow does is not measured, so it does not [design].
+            let waits = matches!(arm, Arm::Gun(_)) && g.awareness.get(me).is_some_and(|a| a.only_notices(target));
+            let sees = sees_through_walls() || (g.fighter_sees(me, target) && !waits);
+            if std::mem::replace(&mut fighter.gun_waits, waits) != waits {
+                info!("npc combat: {me_name} {} ({away:.0} units away)", if waits { format!("keeps its gun quiet: it has only noticed {target_name}") } else { format!("may fire at {target_name} now") });
+            }
             fighter.seen_for = if sees { fighter.seen_for + dt } else { 0.0 };
             // A wall that stopped its shot (`combat_tactics`): forgotten for a target it
             // no longer sees or no longer fights; with no step aside that clears it, it
@@ -6343,6 +6357,7 @@ mod tests {
             gun_blind_for: 0.0,
             no_blow_for: 0.0,
             range_held: None,
+            gun_waits: false,
             opened_fire: true,
             maneuver_until: 0.0,
             dodge: None,

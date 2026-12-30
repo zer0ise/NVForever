@@ -99,7 +99,7 @@ the bullet and note the ruling in the spec it links to.
    - Crouch beyond 600 units, rolled every 1.5–4 s at 25–90 % by temperament. Up to
      40 % extra cover chance.
    - Melee block 80 %/40 % with a 0.12–0.35 s reaction. A blocked blow does 60 % less
-     damage and the attacker recoils for 1 s.
+     damage and the attacker recoils: 1.39 s until its next swing [observed: `p214d`, #10777].
    - Dodges about half the time while holding, about 87 units. Combos run 2–3 blows
      (55 % chance to chain).
    - Gunmen stop at 80 % of their reach (400–2,500 units). Flamers stop at 320, shotguns
@@ -172,6 +172,13 @@ the bullet and note the ruling in the spec it links to.
     formula's base force). Our reading of the formula, not measured in the original:
     more, less, only on power attacks, and should a block take the push too?
     ([combat-rules, Knockback](spec-notes/combat-rules.md))
+- **Should a power attack that breaks a block recoil too (#10777)?** Your ordinary blow that
+  is blocked now makes you recoil for 1.24 to 1.36 s, as in the original. A blocked power
+  attack recoils there as well (24 of 24) [observed: captures `p214fists`, `p214knife`,
+  `p214bat`]. Here a power attack breaks the block (your rule of 2026-10-16), so it has no
+  recoil. If you rule otherwise: with a recoil added to the break, you lose the opening you
+  just made; as in the original, power attacks are blocked and recoil, and no longer open a
+  guard. ([combat-ai](design/combat-ai.md))
 46. **NPC automatic fire comes in bursts (#1448).** An NPC's automatic gun (Securitrons'
     and other embedded weapons too) fires a V.A.T.S.-sized burst (0.4 s of its fire rate,
     3 to 8 rounds), then lets go for 0.5–1.5 s (scaled by the combat style's semi-auto

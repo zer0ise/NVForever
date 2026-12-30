@@ -4920,6 +4920,14 @@ fn start_mark(v: &mut VatsMode, i: usize, script: Option<&mut ScriptState>, sim:
 fn melee_step(v: &mut VatsMode, dt: f32, combat: &Combat, mut script: Option<&mut ScriptState>, sim: &mut SimState, phys: &mut PhysState, player: &mut Player, control: &PlayerControl, sounds: &mut Sounds) {
     let Some(Run::Melee(run)) = v.run.as_mut() else { return };
     let i = run.current.min(run.marks.saturating_sub(1));
+    // Recoiling from a blocked blow, the player cannot swing: the queue waits, or the next
+    // tap of Use would be lost. The recoil ends by itself (`Combat::player_recoiling`, #10777).
+    if combat.player_recoiling() {
+        if let Some(p) = v.spots.get(i).map(|s| s.point).filter(|_| v.striking == Some(i)) {
+            face(player, control, p);
+        }
+        return;
+    }
     let eye = player.eye();
     let across = v.spots.get(i).map_or(f32::INFINITY, |s| ((s.point[0] - eye[0]).powi(2) + (s.point[1] - eye[1]).powi(2)).sqrt());
     let close = across <= v.weapon.as_ref().map_or(0.0, |w| w.melee_reach) + CLOSE_SLACK;
@@ -8153,6 +8161,67 @@ End)"#,
             assert!(v.run.as_ref().is_some_and(Run::all_fired), "kill={kill}: melee_step must advance on pace (0.5 * 4.0 = 2.0 >= SWING_LIMIT)");
             assert_eq!(v.phase, Phase::Firing, "kill={kill}: still waiting AFTER_LAST or kill cam");
         }
+    }
+
+    /// #10777: while the player recoils from a blocked blow the queue waits, however long,
+    /// and goes on to its next mark after it.
+    #[test]
+    fn a_blocked_blow_holds_the_melee_queue_until_the_recoil_is_over() {
+        use crate::camera_hooks::KillCamState as KillCam;
+        use std::time::Duration;
+
+        let mut run = MeleeRun::new(2, MeleeLimits { approach: APPROACH_LIMIT, swing: SWING_LIMIT, after: AFTER_LAST });
+        assert_eq!(run.step(0.0, true, false), Some(MeleeAction::Swing(0)));
+        let mut vats = VatsMode { phase: Phase::Firing, style: VatsStyle::Classic, queue: MarkQueue::new(40.0, 1, 10), weapon: None, run: Some(Run::Melee(run)), started: 1, fired: 1, striking: Some(0), ..Default::default() };
+        for _ in 0..2 {
+            vats.queue.push(FormId(0x550), None, f32::INFINITY).unwrap();
+            vats.spots.push(Spot { point: [40.0, 0.0, 60.0], ..Default::default() });
+        }
+
+        let script = ScriptState::over_no_plugins();
+        let (forms, refs) = {
+            let g = &script.rt.as_ref().unwrap().game;
+            (g.world.forms, g.world.placed)
+        };
+        let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<Time>()
+            .insert_resource(State::new(PlayState::Playing))
+            .insert_resource(VatsStyle::Classic)
+            .init_resource::<VatsSlowdown>()
+            .insert_resource(KillCam::default())
+            .insert_resource(vats)
+            .insert_resource(Combat::from_forms(fnv_combat::CombatForms::default()))
+            .init_resource::<WeaponAnim>()
+            .init_resource::<ActorParts>()
+            .insert_resource(sim)
+            .insert_resource(script)
+            .insert_resource(PhysState::default())
+            .insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 112.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None })
+            .insert_resource(PlayerControl { weapon_out: true, ..Default::default() })
+            .init_resource::<ControlLocks>()
+            .init_resource::<HudMessage>()
+            .add_message::<PlaySound>()
+            .add_message::<LoopSound>()
+            .add_message::<ActorFire>()
+            .add_systems(Update, update);
+        app.world_mut().resource_mut::<Combat>().set_test_recoil(true);
+        let on = |app: &mut App, secs: f32| {
+            app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_secs_f32(secs));
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(secs));
+            app.update();
+            match &app.world().resource::<VatsMode>().run {
+                Some(Run::Melee(r)) => r.current,
+                _ => panic!("the melee run goes on"),
+            }
+        };
+        for _ in 0..4 {
+            assert_eq!(on(&mut app, SWING_LIMIT), 0, "no tap of Use is spent on a recoil");
+        }
+        app.world_mut().resource_mut::<Combat>().set_test_recoil(false);
+        assert_eq!(on(&mut app, SWING_LIMIT + 0.1), 1, "then the next mark");
     }
 
     #[test]

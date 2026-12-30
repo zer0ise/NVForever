@@ -733,10 +733,11 @@ nearer the sun than those away. Smoke `freeside-store-shadow` keeps the frame.
 
 ### 3.3 Bloom (`bloom`)
 
-On the tonemapped picture (linear values 0..1): the brightest channel over 0.82 with a soft knee
-of 0.12 is kept at a quarter of the size (four bilinear taps over 4 × 4 pixels), blurred across
-and down with a 9-tap Gaussian two texels a step (about 34 quarter-size texels wide, ~136 pixels
-of the full picture), and added back at 0.9. This is how bloom was done in the original's era,
+On the tonemapped picture (linear values 0..1, with HDR output values above 1 held to white
+while preserving hue): the brightest channel over 0.82 with a soft knee of 0.12 is kept at a
+quarter of the size (four bilinear taps over 4 × 4 pixels), blurred across and down with a
+9-tap Gaussian 1.5 texels a step (about 26 quarter-size texels wide, ~102 pixels of the full
+picture), and added back at 0.9. This is how bloom was done in the original's era,
 on display values; it does not touch the HDR parameters of the game's image spaces, which are
 still not decoded (image-modifiers.md §5).
 

@@ -429,6 +429,8 @@ pub struct RigShape {
     pub look: (String, [f32; 3], f32, f32),
     /// Its stored refraction strength (0 unless it refracts).
     pub refraction: f32,
+    /// As [`PreparedShape::external_emittance`].
+    pub external_emittance: bool,
     /// A clip of the rig drives the shape's material.
     pub animated: bool,
     /// [design, #2685] Manager morphs bound by sequence name, sampled per instance.
@@ -2875,7 +2877,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                 let animated = animated_shapes.contains(&shape_name);
                 let (e, m) = props.emissive_parts();
                 let look = (shape_name.clone(), e, m, props.alpha_part());
-                r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), animated, morph: managed_morph, block: o.block as u32 });
+                r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), external_emittance: props.external_emittance(), animated, morph: managed_morph, block: o.block as u32 });
             }
         }
         // A shape only a visibility track shows is the rig's alone.
