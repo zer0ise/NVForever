@@ -312,6 +312,8 @@ pub struct App {
     /// The [`theme::revision`] egui's style was last set for: [`theme::apply`] runs again
     /// when it changes.
     theme_applied: u64,
+    /// The window's title as last set.
+    title: String,
     /// The player's themes, the dropdown's state and the theme editor (src/app/themes.rs).
     themes: themes::Themes,
     pictures: pictures::Pictures,
@@ -1231,6 +1233,7 @@ impl App {
             ini: IniForm::default(),
             scanlines: theme::Scanlines::Strong,
             theme_applied: u64::MAX,
+            title: String::new(),
             themes: themes::Themes::default(),
             pictures: pictures::Pictures::default(),
             skins: crate::skin::Skins::new(crate::skin::STYLES),
@@ -2409,7 +2412,12 @@ impl eframe::App for App {
             Some(name) if self.page == Page::Mods => format!("NVForever Launcher — {name}"),
             _ => "NVForever Launcher".into(),
         };
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
+        // Only a new one: each command draws the window again, and one every frame kept it
+        // drawing 150 times a second with nobody there.
+        if self.title != title {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
         let ctx = &ui.ctx().clone();
         // First, since a style that was read may change the colours.
         self.background_picture(ctx);
