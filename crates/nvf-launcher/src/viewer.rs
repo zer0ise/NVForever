@@ -47,7 +47,8 @@ pub fn photograph(data: &Path, mesh: &str, out: &Path, stop: &dyn Fn() -> bool) 
     args.extend(["--screenshot".into(), out.into()]);
     let began = Instant::now();
     let mut run = hidden::Run::start(&program, &args)?;
-    while !run.ended() {
+    // The viewer stays open for three seconds after the picture, so it isn't waited for.
+    while !run.ended() && !is_whole(out) {
         if stop() {
             return Ok(false);
         }
@@ -56,7 +57,14 @@ pub fn photograph(data: &Path, mesh: &str, out: &Path, stop: &dyn Fn() -> bool) 
         }
         std::thread::sleep(Duration::from_millis(40));
     }
+    drop(run);
     if out.is_file() { Ok(true) } else { Err("The viewer could not draw this model.".into()) }
+}
+
+/// Whether the PNG at `path` is written to its end, which is the same twelve bytes in every PNG.
+fn is_whole(path: &Path) -> bool {
+    const END: [u8; 12] = [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82];
+    std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(&END))
 }
 
 /// The middle of a photograph, without the viewer's words over it.
@@ -224,6 +232,18 @@ mod hidden {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_counts_once_it_is_whole() {
+        let path = std::env::temp_dir().join(format!("nvf-whole-{}.png", std::process::id()));
+        assert!(!is_whole(&path));
+        image::RgbaImage::new(3, 2).save(&path).unwrap();
+        assert!(is_whole(&path));
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(!is_whole(&path));
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn the_textures_a_model_names_are_found() {
