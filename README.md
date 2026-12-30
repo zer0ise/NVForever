@@ -1,5 +1,19 @@
 # NVForever
 
+> **This is SerCupCakes' version of [NVForever](https://github.com/LootJunkieAzza/NVForever).** The engine is
+> theirs, unchanged. The launcher's Mods page is reworked:
+>
+> - **xEdit** on your own mod list, working on copies
+> - **Top Model**: compare models and textures side by side, and pick the one the game uses
+> - **Sort** for mods and plugins, shown before anything moves, with locks and anchors
+> - **Save Cleaner**, settings presets, and a shader cache button
+> - Columns you can choose, move and resize, a compact view, tags, and a log you can filter
+> - Mod names, updates and downloads from Nexus Mods, with your own key
+> - A searchable help page for every tab and button
+>
+> Take whatever is useful. There are no ready-made downloads here: build it as
+> [docs/development.md](docs/development.md) says. Written with Claude.
+
 An open-source, clean-room reimplementation of the **Fallout: New Vegas** engine, in the
 spirit of OpenMW. It runs on the data files of *your own copy* of the game; it ships no
 Bethesda content and contains no Bethesda or Gamebryo code.
