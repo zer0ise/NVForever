@@ -2778,6 +2778,12 @@ impl App {
                             self.upd_open = true;
                         }
                     }
+                    if self.test_exe.is_some() {
+                        let mut on = self.test_engine();
+                        if ui.checkbox(&mut on, "Test engine").on_hover_text("On: the game starts with nvforever-test.exe, the test build beside the launcher.\nOff: it starts with the usual nvforever.exe.").changed() {
+                            self.set_launcher_key("TestEngine", if on { "1" } else { "0" });
+                        }
+                    }
                 });
                 let right = buttons.response.rect.left();
                 // The countdown (styled readout or plain pill) stands between the title and the buttons, so it waits for both.
@@ -3071,12 +3077,6 @@ impl App {
                                 if resp.clicked() {
                                     self.start(ctx, Start::Load(s.path));
                                 }
-                            }
-                        }
-                        if self.test_exe.is_some() {
-                            let mut on = self.test_engine();
-                            if ui.checkbox(&mut on, "Test engine").on_hover_text("On: the game starts with nvforever-test.exe, the test build beside the launcher.\nOff: it starts with the usual nvforever.exe.").changed() {
-                                self.set_launcher_key("TestEngine", if on { "1" } else { "0" });
                             }
                         }
                     });
