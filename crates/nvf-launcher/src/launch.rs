@@ -142,6 +142,13 @@ pub fn find_game(configured: Option<&Path>, game: Option<&fnv_install::GameInsta
     ["release", "release-quick"].iter().map(|p| root.join("engine").join("target").join(p).join(GAME_EXE)).find(|p| p.is_file())
 }
 
+/// A test build of the game put beside the launcher (`nvforever-test`): the bottom bar's Test
+/// engine box starts it in place of the usual one.
+pub fn test_game(here: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "nvforever-test.exe" } else { "nvforever-test" };
+    Some(here.join(name)).filter(|p| p.is_file())
+}
+
 /// Whether `program` is inside the game folder `game`, so [`find_game`] passes over it.
 pub fn in_game_folder(program: &Path, game: Option<&fnv_install::GameInstall>) -> bool {
     game.is_some_and(|g| g.contains(program))
@@ -337,6 +344,17 @@ mod tests {
     /// A first launch (#9903): no home folder yet. The INI is what the game's own first write
     /// makes, with no settings and no word on reports.
     #[cfg(feature = "desktop")]
+    #[test]
+    fn a_test_build_is_found_beside_the_launcher() {
+        let d = std::env::temp_dir().join(format!("nvf-test-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(test_game(&d), None);
+        let p = d.join(if cfg!(windows) { "nvforever-test.exe" } else { "nvforever-test" });
+        std::fs::write(&p, "MZ").unwrap();
+        assert_eq!(test_game(&d), Some(p));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_first_launch_makes_the_ini_the_game_would() {
         use fnv_install::{first_start_pending, ini_get, ini_pairs, reports::Reports, Config, EngineHome};

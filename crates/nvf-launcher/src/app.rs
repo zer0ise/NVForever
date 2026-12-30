@@ -269,6 +269,7 @@ fn auto_update(aid: Option<&str>, test_aids: bool, mut args: impl Iterator<Item 
 
 /// The message line while the game starts, cleared when it ends without an error.
 const STARTING: &str = "The game is starting…";
+const STARTING_TEST: &str = "The game is starting with the test engine…";
 
 /// Play listed hand-copied mod folders off instead of loading them, so say so where Play is
 /// pressed (#8237 review): before this they loaded, now they wait ticked on the Mods page.
@@ -754,6 +755,8 @@ pub struct App {
     /// Saves in the home, newest first. Continue loads `newest`.
     saves: Vec<NewestSave>,
     exe: Option<PathBuf>,
+    /// The test build beside the launcher, when there is one.
+    test_exe: Option<PathBuf>,
     /// The INI's `[Launcher] Exe` is inside the game folder and so not used
     /// ([`launch::find_game`]).
     exe_in_game_folder: bool,
@@ -1469,6 +1472,7 @@ impl App {
             newest: None,
             saves: Vec::new(),
             exe: None,
+            test_exe: None,
             exe_in_game_folder: false,
             exe_outside_appimage: false,
             appimage: update::appimage(),
@@ -1754,6 +1758,11 @@ impl App {
         self.exe_in_game_folder = configured.as_deref().is_some_and(|p| launch::in_game_folder(p, game.as_ref()));
         self.exe = launch::find_game(configured.as_deref(), game.as_ref());
         let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+        // A test build beside the launcher is what starts, until its box is unticked.
+        self.test_exe = here.as_deref().and_then(launch::test_game);
+        if self.test_engine() {
+            self.exe = self.test_exe.clone();
+        }
         self.exe_outside_appimage = self.appimage.is_some() && configured.is_some() && self.exe == configured && !here.is_some_and(|h| self.exe.as_deref().is_some_and(|e| in_tree(e, &h)));
         // The game folder may have changed: the Benchmark page looks for its quality presets again.
         self.bench_tiers = None;
@@ -1773,6 +1782,11 @@ impl App {
 
     fn launcher_flag(&self, key: &str, default: bool) -> bool {
         ini_get(&self.ini_text, LAUNCHER, key).map_or(default, |v| v != "0")
+    }
+
+    /// Whether Play starts the test build beside the launcher ([`launch::test_game`]).
+    fn test_engine(&self) -> bool {
+        self.test_exe.is_some() && self.launcher_flag("TestEngine", true)
     }
 
     fn game(&self) -> Option<GameInstall> {
@@ -2063,7 +2077,8 @@ impl App {
                     crate::skin::clear_marker(&h.root);
                 }
                 if !listed_message {
-                    self.message = Some((STARTING.into(), false));
+                    let with = if self.test_engine() { STARTING_TEST } else { STARTING };
+                    self.message = Some((with.into(), false));
                 }
                 if self.launcher_flag("CloseOnPlay", false) {
                     self.close_self(ctx, "The game started, and \"Close the launcher when the game starts\" is on.", false);
@@ -3056,6 +3071,12 @@ impl App {
                                 if resp.clicked() {
                                     self.start(ctx, Start::Load(s.path));
                                 }
+                            }
+                        }
+                        if self.test_exe.is_some() {
+                            let mut on = self.test_engine();
+                            if ui.checkbox(&mut on, "Test engine").on_hover_text("On: the game starts with nvforever-test.exe, the test build beside the launcher.\nOff: it starts with the usual nvforever.exe.").changed() {
+                                self.set_launcher_key("TestEngine", if on { "1" } else { "0" });
                             }
                         }
                     });
