@@ -491,13 +491,44 @@ fn headgear_rules() {
     assert!(roles(&hatted).contains(&"hair haira.nif".to_string()));
     assert!(roles(&hatted).contains(&"body:upper_body upperbody.nif".to_string()));
 
+    assert_eq!(hatted.hair_under, [r"meshes\armor\cowboyhat.nif"], "the full hair is fitted under it");
+
     let helmeted = r.resolve(FormId(HELMETED), FormId(0x902)).unwrap();
+    assert!(helmeted.hair_under.is_empty());
     assert!(roles(&helmeted).iter().all(|p| !p.starts_with("head") && !p.starts_with("hair")), "{:?}", roles(&helmeted));
 
     let wigged = r.resolve(FormId(WIGGED), FormId(0x903)).unwrap();
     assert!(!wigged.hat);
     assert!(roles(&wigged).iter().all(|p| !p.starts_with("hair")));
     assert!(roles(&wigged).contains(&"armor wig.nif".to_string()));
+    assert!(wigged.hair_under.is_empty());
+
+    // A wig, or a helmet, with a hat: the hair is not drawn full.
+    let both = r.resolve_wearing(FormId(HATTED), FormId(0x901), Some(&[FormId(COWBOY_HAT), FormId(HELMET)])).unwrap();
+    assert!(both.hair_under.is_empty());
+}
+
+/// Hats, headbands and masks sit on the hair; helmets, hoods, wigs and sealed suits do not.
+#[test]
+fn what_sits_on_hair() {
+    use fnv_actor::{records::Armor, resolve::sits_on_hair};
+    const CROWN: u32 = slot::HAIR | slot::HEADBAND | slot::HAT;
+    let sits = |edid: &str, slots: u32, dt: f32, model: &str| {
+        let a = Armor { edid: Some(edid.into()), slots, worn: [Some(model.into()), None], dt, dr_raw: 0, power_armor: false, ragdoll_template: None, addons: Vec::new() };
+        sits_on_hair(&a, model)
+    };
+    assert!(sits("CowboyHat", CROWN, 1.0, r"headgear\cowboyhat.nif"));
+    assert!(sits("Bandana", slot::HEADBAND, 0.0, r"headgear\bandana.nif"));
+    assert!(sits("Hockey", slot::HEADBAND | slot::HAT | slot::MASK, 1.0, r"headgear\hockeymask.nif"));
+    assert!(sits("ConstructionHat", CROWN, 2.0, r"headgear\hardcap.nif"), "a hat by its name, whatever its armour");
+    assert!(!sits("CombatArmorLid", CROWN, 3.0, r"headgear\combat.nif"), "armoured");
+    assert!(!sits("FiendHelmet", CROWN, 1.0, r"headgear\fiend.nif"));
+    assert!(!sits("Khan", CROWN, 1.0, r"headgear\hats\khanhelmet.nif"));
+    assert!(!sits("Hood", CROWN | slot::MASK, 1.0, r"headgear\hood.nif"), "a hood");
+    assert!(!sits("Suit", CROWN | slot::UPPER_BODY, 0.0, r"armor\suit.nif"));
+    assert!(!sits("LegateHair", slot::HAT, 0.0, r"headgear\x.nif"), "a wig");
+    assert!(!sits("Wig", slot::HAIR, 0.0, r"headgear\x.nif"));
+    assert!(!sits("Glasses", 1 << 11, 0.0, r"headgear\glasses.nif"));
 }
 
 #[test]

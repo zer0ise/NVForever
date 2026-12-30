@@ -33,7 +33,32 @@ pub mod slot {
     pub const PIPBOY: u32 = 1 << 6;
     /// Biped slot 7 [documented: xEdit wbDefinitionsFNV.pas BMDT biped flags].
     pub const BACKPACK: u32 = 1 << 7;
+    /// Biped slots 9 and 14, likewise.
+    pub const HEADBAND: u32 = 1 << 9;
     pub const HAT: u32 = 1 << 10;
+    pub const MASK: u32 = 1 << 14;
+}
+
+/// Whether a worn piece is a hat, a headband or a mask, which sits on a full head of hair,
+/// and not a helmet, a hood or a wig, which takes its place [design]. The biped slots do not
+/// say: cowboy hats and combat helmets cover the same three, and there is no helmet slot. A
+/// piece on Headband, Hat or Mask is taken for one that sits on the hair unless
+/// - it covers the head or the body (a sealed suit), or the hair and the face (a hood);
+/// - it is a helmet by its editor ID or its model's file name, or a wig;
+/// - it is armoured (Damage Threshold 2 or more) and neither name calls it a hat, a beret or
+///   a mask [observed: the headgear of `FalloutNV.esm` and its add-ons].
+pub fn sits_on_hair(a: &crate::records::Armor, model: &str) -> bool {
+    let has = |slots: u32| a.slots & slots != 0;
+    if !has(slot::HEADBAND | slot::HAT | slot::MASK) || has(slot::HEAD | slot::UPPER_BODY) || (has(slot::HAIR) && has(slot::MASK)) {
+        return false;
+    }
+    let file = model.rsplit(['\\', '/']).next().unwrap_or(model).to_ascii_lowercase();
+    let edid = a.edid.as_deref().unwrap_or("").to_ascii_lowercase();
+    let says = |word: &str| edid.contains(word) || file.contains(word);
+    if says("hair") || says("wig") {
+        return false;
+    }
+    file.contains("mask") || !says("helm") && (a.dt < 2.0 || says("hat") || says("beret"))
 }
 
 /// Template chains and nested leveled NPCs deeper than this are reported as cycles.
@@ -88,6 +113,12 @@ pub struct Appearance {
     pub worn: Vec<FormId>,
     /// Whether worn headgear selects the hair model's `Hat` shape (§2.4).
     pub hat: bool,
+    /// The models of the hats, headbands and masks worn over the full head of hair
+    /// ([`sits_on_hair`]), which is fitted under them: the hair keeps its `NoHat` shape then.
+    /// Empty when nothing is, or when a helmet hides the hair as in the game [design]. Not
+    /// part of the appearance report.
+    #[serde(skip)]
+    pub hair_under: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair_color: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -704,7 +735,17 @@ impl<'a> Resolver<'a> {
             model.hair.or(race.default_hair[sex])
         };
         let hat = covered & slot::HAT != 0;
-        if !head_covered && (hat || covered & slot::HAIR == 0) {
+        let mut hair_under = Vec::new();
+        for (w, a) in drawn.iter().filter_map(|w| Some((w, self.actors.armors.get(w)?))) {
+            let Some(m) = armor_model(w).map(mesh_path) else { continue };
+            if sits_on_hair(a, &m) {
+                hair_under.push(m);
+            } else if a.slots & (slot::HEAD | slot::HAIR | slot::HAT) != 0 {
+                hair_under.clear();
+                break;
+            }
+        }
+        if !head_covered && (hat || covered & slot::HAIR == 0 || !hair_under.is_empty()) {
             if let Some((id, h)) = hair.and_then(|id| Some((id, self.actors.hairs.get(&id)?))) {
                 if let Some(m) = &h.model {
                     parts.push(Part { role: "hair".into(), form: id, model: mesh_path(m), texture: h.texture.as_deref().map(texture_path) });
@@ -728,6 +769,7 @@ impl<'a> Resolver<'a> {
             parts,
             worn,
             hat,
+            hair_under,
             hair_color: model.hair_color,
             facegen: model.facegen.clone(),
             race_facegen: race.facegen[sex].clone(),

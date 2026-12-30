@@ -1524,7 +1524,7 @@ pub fn rigid_local(skel: &PreparedSkeleton, b: usize, root: &Affine3A, shape: &A
 /// its authored frame; otherwise retain `rigid_local`'s rule for the whole part.
 /// [hypothesis: actors.md §1.2] This distinguishes bone-local caps from skeleton-axis
 /// hats without model names; skinned shapes never enter this attachment path.
-fn rigid_part_frame(skel: &PreparedSkeleton, b: usize, part: &PreparedPart) -> Affine3A {
+pub fn rigid_part_frame(skel: &PreparedSkeleton, b: usize, part: &PreparedPart) -> Affine3A {
     let fallback = || rigid_local(skel, b, &part.root, &Affine3A::IDENTITY);
     if skel.names.get(b).and_then(|n| n.as_deref()) != Some(DEFAULT_RIGID_BONE) {
         return fallback();

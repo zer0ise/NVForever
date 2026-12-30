@@ -250,7 +250,9 @@ pub fn part_key(a: &Appearance, p: &Part, pipboy: bool) -> String {
         "armor" => pipboy,
         _ => false,
     };
-    format!("{}|{}|{}|{}|{shows}", p.role, p.form, p.model, p.texture.as_deref().unwrap_or(""))
+    // Hair fitted under a hat is fitted again for another.
+    let under = if p.role == "hair" { a.hair_under.join("|") } else { String::new() };
+    format!("{}|{}|{}|{}|{shows}|{under}", p.role, p.form, p.model, p.texture.as_deref().unwrap_or(""))
 }
 
 /// Counts for the summary line.

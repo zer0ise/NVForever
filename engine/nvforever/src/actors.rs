@@ -781,7 +781,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             layers = worn_cores(ctx, &part, &mut materials);
         }
         // The hair model holds a `NoHat` and a `Hat` shape (actors.md §2.4).
-        let mut hidden_shapes = if p.role == "hair" { vec![if a.hat { "NoHat" } else { "Hat" }.to_string()] } else { Vec::new() };
+        let mut hidden_shapes = if p.role == "hair" { vec![if a.hat && a.hair_under.is_empty() { "NoHat" } else { "Hat" }.to_string()] } else { Vec::new() };
         // The Pip-Boy light's glow shows only with the light on, which only the player has
         // (the player's third-person rig draws it then: player_body.rs `keep_light_glow`,
         // flashlight.rs), and outfits hold a left sleeve for wearing a Pip-Boy and one for
@@ -789,7 +789,34 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         hidden_shapes.extend(part.shapes.iter().filter_map(|s| s.name.clone().filter(|n| fnv_actor::mesh::hidden_for_pipboy(n, pipboy))));
         uses.push((pi, PartUse { shaped, meshes, part, materials, layers, hidden_shapes, hidden_indices: Vec::new(), allow_partial_skin: false, by_ancestor: false, no_shadow: is_internal_head_part(&p.role) }));
     }
+    fit_hair(a, world, ctx, shape.as_ref(), &mut uses);
     uses
+}
+
+/// The full hair under the hats, headbands and masks worn over it ([`Appearance::hair_under`]):
+/// what would come through them drawn in to just under them (`nvf_assets::hair_fit`), once,
+/// as its parts are made.
+fn fit_hair(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, shape: Option<&fnv_actor::records::FaceGen>, uses: &mut [(usize, PartUse)]) {
+    let Some(hair) = uses.iter().position(|(pi, _)| a.parts[*pi].role == "hair").filter(|_| !a.hair_under.is_empty()) else { return };
+    let Some(skel) = ctx.skeleton(&a.skeleton) else { return };
+    let _span = info_span!("actor::fit_hair").entered();
+    // The bare head, whose scalp the hair stays off.
+    let head = world.actors.races.get(&a.race).and_then(|r| r.head[usize::from(a.female)].iter().find(|p| p.index == 0)?.model.as_deref()).map(fnv_actor::resolve::mesh_path);
+    let (mut shell, mut scalp) = (nvf_assets::hair_fit::Shell::default(), nvf_assets::hair_fit::Shell::default());
+    for (model, to) in a.hair_under.iter().map(|m| (m, true)).chain(head.iter().map(|m| (m, false))) {
+        // A redress puts on only what changed: a piece already on is read again.
+        let (part, shaped) = match uses.iter().find(|(pi, _)| a.parts[*pi].model == *model) {
+            Some((_, u)) => (u.part.clone(), u.shaped.clone()),
+            None => {
+                let Some(part) = ctx.part(model) else { continue };
+                let morphed = shape.map(|fg| world.facegen.lock().expect("facegen cache").morph(ctx, &part, model, fg));
+                (part, morphed.unwrap_or_default().into_iter().map(|m| m.map(|(_, points)| points)).collect())
+            }
+        };
+        nvf_assets::hair_fit::measure(if to { &mut shell } else { &mut scalp }, &skel, &part, &shaped, &ctx.models.bindposes);
+    }
+    let u = &mut uses[hair].1;
+    nvf_assets::hair_fit::fit_part(&shell, &scalp, &skel, u, &mut ctx.models.meshes, &ctx.models.bindposes);
 }
 
 /// Spawn the actor placed by `reference` under `parent` with the reference transform

@@ -13,6 +13,7 @@ pub mod data;
 pub mod env_map;
 mod field_clock;
 pub mod guard;
+pub mod hair_fit;
 pub mod load_times;
 pub mod material_anim;
 pub mod model;

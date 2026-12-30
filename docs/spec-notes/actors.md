@@ -596,6 +596,10 @@ smoke log and frame, 2026-11-02, #1366]. Smoke: `pipboy-glove-vault-suit`,
    role `hair`, `texture` the HAIR's ICON. `hat` is true when `covered` has Hat: the
    hair model's `Hat` shape is shown instead of `NoHat` [hypothesis]. Covered Hair
    without Hat (a wig, a bandana) hides the hair.
+   The engine departs from this under hats, headbands and masks (`hair_under`,
+   `resolve::sits_on_hair`): the full hair is drawn, with what would come through the
+   headwear drawn in to just under it (`nvf_assets::hair_fit`) [design]. Helmets, hoods
+   and wigs hide the hair as above.
 5. **Worn armour**, in `worn` order: the item's `MOD3` for a female actor when present,
    else `MODL`; role `armor`, no `texture`.
 
