@@ -1201,7 +1201,30 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   read from the view's depth prepass. Where the shape lies along that surface (the
   shape's and the surface's facings, both from screen derivatives, within about 25°;
   full fade-out from 18° to 32°) it is not faded, so light spots and haze cards laid on
-  a floor or a wall stay. The rule is by blend and shader only: no model is named. Survey
+  a floor or a wall stay.
+  A volume of light of several panels (light rays, a lamp's beam: an additive shape with the
+  view-angle falloff and without the decal flags whose mesh leaves its own plane by more than 8 units and a twentieth of its
+  largest side) does not lie along a round surface
+  behind it (#8594) [engineering choice; a flat card, such as a pool of light, still lies on
+  a kerb or a table's rounded edge]: the
+  facing is each triangle's own, so where the window rays of the Goodsprings General Store
+  (`IndFXLightRaysLeft01`, 0x0010A4BA and 0x0010A4BB) pass through Chet in his seat, the
+  triangles of his face that happened to face the way the ray does kept all of the light
+  and their neighbours none, in hard grey patches [observed: our pictures with and without
+  `--hide indfxlightrays`, 2026-12-30; the player report's picture shows the same]. The
+  surface counts as round where, 2 or 6 units to both sides of the pixel, left and right or
+  up and down, it leaves the pixel's plane and goes on leaving it further out (full from a
+  sine of 0.12). An edge does so on one side only, and past a raised board the surface lies a
+  step lower and stays there, so both stay flat; past the outline of a head the other side
+  alone tells. There the shape fades by distance alone. The rule reaches 204 shapes in 123
+  models of `Fallout - Meshes.bsa` and `Update.bsa` and leaves 147 flat ones alone
+  [observed 2026-12-30, `crates/fnv-nif/examples/soft_volume_survey.rs`]: explosions, light
+  rays and glows of `effects\ambient` and lamp beams (`scol\freesidelightbeam.nif`).
+  Without the falloff in the rule it took the glowing wall panels of the mothership's rooms
+  too, which lie on curved walls and went dark along their edges [observed: our pictures of
+  DLC05CryoLab01 and DLC05RobotAssembly, 2026-12-30]. How the original draws the rays over a body in that seat was not looked
+  at.
+  The rule is by blend and shader only: no model is named. Survey
   of the shapes it covers in the placed models of `FalloutNV.esm` [observed,
   `crates/fnv-nif/examples/fx_audit.rs` over `Fallout - Meshes.bsa` and `Update.bsa`,
   joined with `fnvtool world refs` of every worldspace and interior]: 316 additive

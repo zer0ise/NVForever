@@ -970,7 +970,9 @@ impl Game<'_> {
             }
         }
         // Held by a menu, or a chain that does not end: the talk ends here.
+        // The guest did not close it, so what its line teaches is not lost (#10550).
         if self.dialogue.as_ref().is_some_and(|c| c.line.is_some()) {
+            self.teach_cut_line();
             self.end_dialogue_as(ended::LEFT);
         }
     }

@@ -40,7 +40,9 @@
 //! own rule is not known; docs/spec-notes/nif.md §6 "Soft intersections"]. Where the
 //! shape lies along that surface (its facing within about 25° of the surface's, both
 //! taken from screen derivatives) it is not faded, so light pools and grime cards laid on
-//! a floor or wall stay. One rule for every such shape, not a setting per model. The same
+//! a floor or wall stay; not so for a volume of several panels (light rays, a lamp's beam:
+//! [`SOFT_VOLUME`]) on a round surface (a head, a limb: `roundness_behind` in the shader),
+//! whose triangles face every way and would each fade or stay by themselves (#8594). One rule for every such shape, not a setting per model. The same
 //! shapes fade out near the eye (gone within 8 units, whole from 32: `NEAR_FADE_GONE`,
 //! `NEAR_FADE_FULL` in the shader), so a beam the camera runs through is not cut along the
 //! near plane [design, #5500].
@@ -1087,7 +1089,8 @@ pub struct NifSurface {
     /// units over which the shape fades out towards the opaque surface behind it, 0 for
     /// none; y the shape's largest side in its own units ([`soft_distance`]'s extent),
     /// stored only for a billboard glow card whose scale no clip animates
-    /// (`nif_spawn::billboard_glow_card`), 0 for every other shape; z the scale its model
+    /// (`nif_spawn::billboard_glow_card`), [`SOFT_VOLUME`] for a volume of several panels,
+    /// which fades on a round surface too, 0 for every other shape; z the scale its model
     /// gives the shape, from the model's root, stored by the model loader where y is (0
     /// otherwise). With y and z the shader scales the fade by the reference's scale
     /// ([`placed_soft_distance`]); without them x is used as it is. w unused.
@@ -1263,6 +1266,10 @@ pub fn soft_distance(extent: f32) -> f32 {
     }
     (extent * SOFT_SIZE_SHARE).clamp(1.0, SOFT_DISTANCE)
 }
+
+/// In the place of a soft shape's side ([`NifSurface::soft`]'s y): not a billboard glow card
+/// but a volume of several panels (`nif_spawn::soft_volume`, #8594).
+pub const SOFT_VOLUME: f32 = -1.0;
 
 /// How far the scale a shape is drawn at may be from the scale its model gives it and
 /// still count as the same: within it the stored distance is used as it is, so a world

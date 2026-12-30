@@ -354,6 +354,10 @@ Drawn here [hypothesis or design where marked]:
 - The holes cover the meshes the membrane covers (§4) and last while the play does;
   when it ends the meshes get their own materials back [hypothesis]. `HaroldLiniment`'s
   0 to 127 would start with the whole body a hole; no script plays it.
+- Open: `NVDLC03HoloRmShader` plays without a duration on the still shell of the X-13 VR room,
+  so by these rules the room is gone some 7 s after the player enters and stays gone
+  [observed: our pictures, 2026-12-30, #9774]. Whether the original shows the same is not
+  known (observer check 9774-holodeck-room-holes).
 - Not combined: `SetActorAlpha` on a reference while it has holes takes the holed
   material as its own [design: no record does both].
 

@@ -112,6 +112,7 @@ import bevy_pbr::{
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY) import nvf_assets::surface_buffer::{nvf_surface_bounce, nvf_surface_fog_share, MARK_VIEW_CUBE, MARK_PROBES};
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH && NVF_PBR_REFLECT && ENVIRONMENT_MAP && !NVF_SKIN_SSS && !NVF_EYE && !NVF_HAIR && !STANDARD_MATERIAL_CLEARCOAT && !STANDARD_MATERIAL_ANISOTROPY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
 @if(!PREPASS_PIPELINE && DEPTH_PREPASS) import bevy_pbr::prepass::utils as prepass_utils;
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) import bevy_pbr::render::view_transformations::position_ndc_to_view;
 @if(!PREPASS_PIPELINE) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(!PREPASS_PIPELINE) import nvf_assets::first_person_depth;
 @if(!PREPASS_PIPELINE) import nvf_assets::tone_input::tony_inverse_each;
@@ -669,6 +670,53 @@ const SOFT_SCALE_UNIFORM: f32 = 0.01;
     return select(soft.x, placed, soft.x > 0.0 && soft.y > 0.0 && soft.z > 0.0 && uniform && abs(ratio - 1.0) > SOFT_SCALE_SAME);
 }
 
+// How round the surface behind a soft shape is at this fragment (nif_material.rs module
+// notes, "Soft intersections", #8594): 0 on a flat wall or floor, 1 on a head or a limb.
+// From this pixel's facing (`n`, in view space), how far the surface leaves the plane some
+// units to either side, as the sine of the angle; the smaller of two opposite sides, so the
+// edge of a wall or an object in front of it (one side only) is not round, and the rounder of
+// the two screen directions. Measured close by (BEND_NEAR: a head is some 8 units wide) and
+// further out (BEND_FAR: a body, whose triangles are larger). A side counts only if the
+// surface goes on leaving the plane further out, as a curve does: past the edge of a raised
+// board it lies a step lower and stays there. Where one side finds something BEND_AWAY times
+// further off than the units asked for (past the outline of a head, in the gap beside a
+// plank), the other side alone tells; where both do, neither. Nothing is measured where the units are too few pixels. No screen derivatives: `n` brings the only ones. The numbers are [engineering choices].
+const BEND_NEAR: f32 = 2.0;
+const BEND_FAR: f32 = 6.0;
+const BEND_FLAT: f32 = 0.04;
+const BEND_ROUND: f32 = 0.12;
+const BEND_AWAY: f32 = 3.0;
+const BEND_ON: f32 = 1.5;
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) fn behind_in_view(xy: vec2<f32>) -> vec3<f32> {
+    let depth = first_person_depth::unsqueeze(prepass_utils::prepass_depth(vec4(xy, 0.0, 1.0), 0u));
+    return position_ndc_to_view(frag_coord_to_ndc(vec4(xy, max(depth, 1e-7), 1.0)));
+}
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) fn leaves_plane(units: f32, at: vec3<f32>, n: vec3<f32>, xy: vec2<f32>, side: vec2<f32>) -> vec2<f32> {
+    let to = behind_in_view(xy + side) - at;
+    let on = behind_in_view(xy + round(side * BEND_ON)) - at;
+    let off = abs(dot(n, to));
+    let bend = off / max(length(to), 1e-6);
+    let goes_on = smoothstep(1.01, 1.08, abs(dot(n, on)) / max(off, 1e-6));
+    return vec2(bend * goes_on, step(BEND_AWAY * units, length(to)));
+}
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) fn both_sides(units: f32, at: vec3<f32>, n: vec3<f32>, xy: vec2<f32>, side: vec2<f32>) -> f32 {
+    let a = leaves_plane(units, at, n, xy, side);
+    let b = leaves_plane(units, at, n, xy, -side);
+    return min(mix(a.x, b.x, a.y), mix(b.x, a.x, b.y)) * (1.0 - a.y * b.y);
+}
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) fn bend_within(units: f32, at: vec3<f32>, n: vec3<f32>, xy: vec2<f32>) -> f32 {
+    let pixel = 2.0 * abs(at.z) / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
+    let reach = units / max(pixel, 1e-6);
+    if reach < 2.0 { return 0.0; }
+    let across = vec2(round(min(reach, 256.0)), 0.0);
+    let bend = max(both_sides(units, at, n, xy, across), both_sides(units, at, n, xy, across.yx));
+    return bend * smoothstep(2.0, 4.0, reach);
+}
+@if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) fn roundness_behind(xy: vec2<f32>, n: vec3<f32>) -> f32 {
+    let at = behind_in_view(xy);
+    return smoothstep(BEND_FLAT, BEND_ROUND, max(bend_within(BEND_NEAR, at, n, xy), bend_within(BEND_FAR, at, n, xy)));
+}
+
 @if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, soft: vec4<f32>, ii: u32) -> f32 {
     // The distance as drawn (`placed_soft_distance`).
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let distance = placed_soft_distance(soft, ii);
@@ -693,7 +741,12 @@ const SOFT_SCALE_UNIFORM: f32 = 0.01;
     // Near the eye too (#5500): a beam the camera runs through fades out before the near
     // plane cuts it, gone within NEAR_FADE_GONE and whole from NEAR_FADE_FULL.
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let near = smoothstep(NEAR_FADE_GONE, NEAR_FADE_FULL, length(world_pos - view.world_position));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along));
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) var flat_on = smoothstep(0.85, 0.95, along);
+    // A volume of several panels (soft.y below 0: light rays, a lamp's beam) does not lie on
+    // a round surface (a head): its triangles face every way, and each would be faded or not
+    // by itself (#8594).
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) if soft.y < 0.0 && flat_on > 0.0 { flat_on *= 1.0 - roundness_behind(frag_coord.xy, normalize((view.view_from_world * vec4(scene_n, 0.0)).xyz)); }
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, flat_on);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(select(fade * near, near, depth <= 0.0), 1.0, distance <= 0.0);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return select(near, 1.0, distance <= 0.0);
     // A shape without a soft distance (NifSurfaceKey::soft, #2868): the fade above is 1.

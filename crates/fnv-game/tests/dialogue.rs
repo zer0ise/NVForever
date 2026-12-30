@@ -5783,6 +5783,38 @@ fn a_choice_asked_for_by_the_talks_last_line_comes_after_the_packages_end() {
     assert_eq!(package_ends_asked_by(K_LAST), (1.0, 1.0));
 }
 
+/// The end script of the talk's last line, a Goodbye line, calls ResetAI on its speaker: the
+/// package is done with the talk, its end script run, and is then to be taken up afresh. Its
+/// goal stays forgotten when the next choice comes, or it would never talk again (#9673).
+#[test]
+fn a_reset_ai_by_the_talks_last_line_leaves_the_package_to_be_begun_afresh() {
+    let mut f = leaving_speaker_fixture();
+    let count = f.data.infos[&FormId(B_BYE)].end;
+    let reset = unit(0, &[le16(0x1C), le16(1), st(0x11FA, &le16(0))].concat(), &[], &[NPC1_REF]);
+    let with_reset = fixture_bytes(&[plugin_bytes(), top(b"DIAL", &topic(0x9B0, "Resets", "", topic_type::TOPIC, 0, 50.0, vec![L { id: 0xFB2, quest: QA, begin_raw: Some(reset), ..L::default() }]))].concat());
+    let unit_of = with_reset.data.infos[&FormId(0xFB2)].begin;
+    assert!(unit_of.is_some() && count.is_some());
+    f.data.units = with_reset.data.units;
+    f.data.infos.get_mut(&FormId(K_LAST)).unwrap().end = unit_of;
+    f.data.packages.insert(FormId(P_STAY), [None, count, None]);
+    let (a, b) = (FormId(NPC1_REF), FormId(NPC2_REF));
+    let mut g = game(&f);
+    g.cfg.package_interval = Some(10_000.0);
+    g.evaluate_package(a);
+    g.start_ai_conversation(a, b, Some(FormId(T_ARGUE))).unwrap();
+    g.begin_package_talk(a, FormId(P_STAY), b, None);
+    for _ in 0..20_000 {
+        if g.speech.is_empty() {
+            break;
+        }
+        g.tick();
+    }
+    g.update_package(a);
+    let e = g.extra.get(&a).unwrap();
+    assert_eq!((e.current_package, e.package_goal_met, e.ai_reset), (Some(FormId(P_STAY)), false, true));
+    assert_eq!(g.world.global(FormId(G_COUNT)).unwrap(), 1.0, "its end script ran once");
+}
+
 /// Asked for by an earlier line, the talk still going on, the choice drops the package at
 /// once, without its end (GECK wiki: EvaluatePackage drops even a Must Complete package).
 #[test]
