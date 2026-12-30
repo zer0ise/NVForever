@@ -216,13 +216,13 @@ impl App {
         // Whether there are files to go, and so a choice of how.
         let files = many || !(separator || gone);
         let (title, what) = if many {
-            (format!("Delete {} mods?", self.mod_selected.len()), "Their folders go, with everything in them.".to_string())
+            (format!("Delete {} mods?", self.mod_selected.len()), "Their folders are deleted, with everything in them.".to_string())
         } else if separator {
             ("Remove this separator?".to_string(), format!("{name}. The mods under it stay."))
         } else if gone {
             ("Remove from the list?".to_string(), format!("{name}. Its folder is already gone."))
         } else {
-            ("Delete this mod?".to_string(), format!("{name}. Its folder goes, with everything in it."))
+            ("Delete this mod?".to_string(), format!("{name}. Its folder is deleted, with everything in it."))
         };
         let mut answer = (None, false);
         let escape = ask_box(ctx, "box-remove", &title, 420.0, |ui| {
@@ -247,7 +247,7 @@ impl App {
         let name = self.profile_pick.clone().unwrap_or_default();
         let mut answer = (None, false);
         let escape = ask_box(ctx, "box-profile", "Delete this profile?", 460.0, |ui| {
-            ui.add(egui::Label::new(format!("{name}. Its mod list and load order go. The mods stay.")).wrap());
+            ui.add(egui::Label::new(format!("{name}. Its mod list and load order are deleted. The mods stay.")).wrap());
             self.box_error_line(ui);
             answer = delete_buttons(ui);
         });
@@ -304,7 +304,7 @@ impl App {
         let (title, what, yes) = if restore {
             ("Restore this save's backup?", format!("{name}. Your backup takes its place, and the save as it is now goes to {BIN}."), "Restore")
         } else {
-            ("Delete this save?", format!("{name}. Its backups go with it."), "")
+            ("Delete this save?", format!("{name}. Its backups are deleted too."), "")
         };
         let mut answer = (None, false);
         let escape = ask_box(ctx, "box-save", title, 460.0, |ui| {
@@ -352,10 +352,10 @@ impl App {
         let Some(ask) = self.list_ask.clone() else { return };
         let n = self.mod_rows.iter().filter(|r| !r.separator).count();
         let (title, what, yes) = match &ask {
-            ListAsk::All(true) => (format!("Turn on all {}?", mods(n)), "Their plugins go on with them, as you last had them.".to_string(), "Turn on"),
-            ListAsk::All(false) => (format!("Turn off all {}?", mods(n)), "Their plugins go off with them. The order is kept.".to_string(), "Turn off"),
+            ListAsk::All(true) => (format!("Turn on all {}?", mods(n)), "Their plugins are turned on too, the way you last had them.".to_string(), "Turn on"),
+            ListAsk::All(false) => (format!("Turn off all {}?", mods(n)), "Their plugins are turned off too. Your order stays the same.".to_string(), "Turn off"),
             ListAsk::NewMod => ("New empty mod".to_string(), "A folder in the mods folder. It starts off, at the bottom of the list.".to_string(), "Make"),
-            ListAsk::Restore(label) => (format!("Restore the backup of {}?", log_tab::local_time(label)), format!("Its mod list and load order come onto the page as a profile named backup {label}. Changes on the page that you have not saved are lost. The mods' files are not touched."), "Restore"),
+            ListAsk::Restore(label) => (format!("Restore the backup of {}?", log_tab::local_time(label)), format!("You get its mod list and load order back, as a profile named backup {label}. Changes you haven't saved are lost. The mods' files aren't touched."), "Restore"),
         };
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-list", &title, 440.0, |ui| {
@@ -527,7 +527,7 @@ impl App {
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-tag-delete", "Delete this tag?", 340.0, |ui| {
             let n = self.mods_with_tag(&tag);
-            let what = if n == 0 { format!("{tag}. No mod has it.") } else { format!("{tag}. It comes off {}.", mods(n)) };
+            let what = if n == 0 { format!("{tag}. No mod has it.") } else { format!("{tag}. It's removed from {}.", mods(n)) };
             ui.add(egui::Label::new(what).wrap());
             self.box_error_line(ui);
             answer = buttons(ui, "Delete", "Cancel");
@@ -590,7 +590,7 @@ impl App {
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 done = ui.add(gold_button("Done", true)).clicked();
-                if ui.add(theme::button(theme::Kind::Regular, "Default colour")).on_hover_text("Back to the page's gold.").clicked() {
+                if ui.add(theme::button(theme::Kind::Regular, "Default colour")).on_hover_text("Puts back the launcher's own colour.").clicked() {
                     let [red, green, blue, _] = theme::p().separator.to_srgba_unmultiplied();
                     self.sep_colour_edit = [red, green, blue];
                     picked = Some(None);

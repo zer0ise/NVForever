@@ -574,7 +574,7 @@ pub(crate) fn download(link: &Link, key: &str, dir: &Path, part: impl Fn(&Path) 
     say(p, &about.name);
     let pass = link.pass.as_ref().map(|(k, e)| format!("?key={k}&expires={e}")).unwrap_or_default();
     let from: Vec<From> = keyed(&format!("{base}/download_link.json{pass}"), key)?;
-    let from = from.first().ok_or("Nexus gave no place to download it from.")?.uri.replace(' ', "%20");
+    let from = from.first().ok_or("Nexus did not say where to download it from.")?.uri.replace(' ', "%20");
     if !of_nexus(&from) {
         return Err("Nexus's answer pointed somewhere that isn't Nexus, so nothing was downloaded.".into());
     }

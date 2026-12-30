@@ -379,13 +379,13 @@ pub fn anim_fights(mods: &[(&str, &[String], &AnimFiles)]) -> Vec<AnimFight> {
         .map(|((winner, loser), f)| {
             let how = if f.higher { "Its kNVSE file has the higher priority." } else { "Both have the same priority, and its kNVSE file comes later by name." };
             let when = match (f.while_holds, f.both_hold) {
-                (_, true) => " Each has a condition of its own: they only meet while both hold.",
-                (true, _) => " Only while its condition holds: the other plays the rest of the time.",
+                (_, true) => " Each has its own condition, so they only clash while both apply.",
+                (true, _) => " It only plays while its condition applies. The other plays the rest of the time.",
                 _ => "",
             };
             let mut clips: Vec<String> = f.clips.iter().map(|id| names[id].to_string()).collect();
             clips.sort();
-            AnimFight { winner: winner.into(), loser: loser.into(), clips, why: format!("The same clips from different folders. {how}{when} The order in the mod list does not decide this.") }
+            AnimFight { winner: winner.into(), loser: loser.into(), clips, why: format!("The same animations from different folders. {how}{when} The order in the mod list does not decide this.") }
         })
         .collect();
     out.sort_by(|a, b| b.clips.len().cmp(&a.clips.len()).then_with(|| (&a.winner, &a.loser).cmp(&(&b.winner, &b.loser))));
@@ -568,8 +568,8 @@ mod tests {
         assert_eq!(run(r#"{"folder":"one","priority":3}"#, r#"[{"folder":"two"}]"#)[0].winner, "A");
         // Another weapon: no fight. Conditions: still one, and it says when.
         assert!(run(r#"[{"folder":"one","mod":"X.esp","form":"0x12"}]"#, r#"[{"folder":"two"}]"#).is_empty());
-        assert!(run(r#"[{"folder":"one","condition":"a"}]"#, r#"[{"folder":"two","condition":"b"}]"#)[0].why.contains("both hold"));
-        assert!(run(r#"[{"folder":"one"}]"#, r#"[{"folder":"two","condition":"b"}]"#)[0].why.contains("Only while"));
+        assert!(run(r#"[{"folder":"one","condition":"a"}]"#, r#"[{"folder":"two","condition":"b"}]"#)[0].why.contains("both apply"));
+        assert!(run(r#"[{"folder":"one"}]"#, r#"[{"folder":"two","condition":"b"}]"#)[0].why.contains("only plays while"));
         // Broken files say nothing.
         assert!(run("[{", r#"[{"folder":"two"}]"#).is_empty());
     }

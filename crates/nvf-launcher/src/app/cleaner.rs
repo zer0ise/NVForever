@@ -64,7 +64,7 @@ impl App {
                 let (from, dir) = (stem(&c.path), c.path.parent().map(Path::to_path_buf).unwrap_or_default());
                 self.cleaner = None;
                 self.log_mod(&format!("cleaned the save {from} into {}: {} to {}", done.name, byte_size(done.before), byte_size(done.after)));
-                self.message = Some((format!("Made {}: {}, was {}. Continue is set to it, and {from} is as it was.", done.name, byte_size(done.after), byte_size(done.before)), false));
+                self.message = Some((format!("Made {}: {}, down from {}. Continue now loads it. {from} hasn't changed.", done.name, byte_size(done.after), byte_size(done.before)), false));
                 self.find_newest_save();
                 // The one to play next.
                 let new = dir.join(format!("{}.{}", done.name, fnv_save::EXTENSION));
@@ -147,7 +147,7 @@ impl App {
         }
         if !found.gone.is_empty() {
             let names = found.gone.join(", ");
-            ui.add(egui::Label::new(small(format!("Plugins that are off or gone: {names}. The game removes what's theirs when you load this save, so there's nothing to do here."))).wrap());
+            ui.add(egui::Label::new(small(format!("Plugins that are off or gone: {names}. The game removes what they left when you load this save, so there's nothing to do here."))).wrap());
             ui.add_space(6.0);
         }
         egui::CollapsingHeader::new("Remove a mod's scripts").id_salt("cleaner-scripts").show(ui, |ui| {

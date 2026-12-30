@@ -3167,6 +3167,7 @@ dependencies = [
  "fnv-bsa",
  "fnv-dds",
  "fnv-install",
+ "fnv-nif",
  "fnv-save",
  "fnv-util",
  "image",

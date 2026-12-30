@@ -54,7 +54,7 @@ impl Plan {
         self.moves.extend(order.iter().filter(|i| !stay.contains(i)).map(|&i| (names[i].to_string(), i, now[i])));
         for way in ways {
             let on = now[way.clash.above] > now[way.clash.below];
-            let why = way.why.or_else(|| on.then(|| "It follows from the other moves.".to_string()));
+            let why = way.why.or_else(|| on.then(|| "It moves because the others do.".to_string()));
             if let Some(why) = why {
                 self.flips.push(Flip { above: names[way.clash.above].to_string(), below: names[way.clash.below].to_string(), count: way.clash.count, plugins, why, on });
             }
@@ -324,7 +324,7 @@ impl App {
                 again |= ui.checkbox(&mut open.mods, "Mods").changed();
                 again |= ui.checkbox(&mut open.plugins, "Plugins").changed();
                 let heads = !grouped && !self.mod_rows.iter().any(|r| r.locked);
-                let (words, tip) = if heads { ("Group by kind", "Puts mods of a kind together, with a separator over each kind.") } else { ("Put each kind together", "Under each separator, textures go with textures and so on. It only looks tidier: no winner changes by it.") };
+                let (words, tip) = if heads { ("Group by kind", "Puts mods of a kind together, with a separator over each kind.") } else { ("Put each kind together", "Under each separator, textures go with textures and so on. It's only tidier: the game still uses the same files.") };
                 again |= ui.add_enabled(open.mods, egui::Checkbox::new(&mut open.kinds, words)).on_hover_text(tip).changed();
                 rules = ui.add(theme::button(theme::Kind::Regular, "Rules…")).on_hover_text("See the order the kinds go in, and change it.").clicked();
             });
@@ -334,15 +334,15 @@ impl App {
             ui.add_space(8.0);
             let plan = &open.plan;
             let title = match plan.flips.iter().filter(|f| f.on).count() {
-                0 => "No winner changes".to_string(),
+                0 => "The game uses the same files as now".to_string(),
                 1 => "1 winner changes".to_string(),
-                n => format!("{n} winners change"),
+                n => format!("{n} changes to which mod the game uses"),
             };
             ui.label(RichText::new(title).strong());
             if plan.flips.is_empty() {
-                ui.label(small("Where mods share files or records, the same one is used as now."));
+                ui.label(small("Where two mods have the same file or record, the same mod is still used."));
             } else {
-                ui.label(small("Where two have the same thing, the ticked ones change which is used. The rest stay as they are."));
+                ui.label(small("In each line, two of them have the same thing. Ticked: the game will use the other one. Not ticked: it stays as it is."));
                 egui::ScrollArea::vertical().id_salt("sort-flips").max_height((fit_to_screen(ctx).y - 420.0).clamp(150.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for flip in &plan.flips {
                         let pair = (flip.above.clone(), flip.below.clone());
@@ -375,7 +375,7 @@ impl App {
             }
             ui.add_space(8.0);
             let moves = plan.moves.len();
-            ui.label(RichText::new(if moves == 0 { "Nothing moves: it is in order".into() } else { format!("{} and {} move", many(plan.mods, "mod"), many(plan.plugins, "plugin")) }).strong());
+            ui.label(RichText::new(if moves == 0 { "Nothing to move: it's all in order".into() } else { format!("{} and {} move", many(plan.mods, "mod"), many(plan.plugins, "plugin")) }).strong());
             if moves > 0 {
                 ui.checkbox(&mut open.all_moves, RichText::new("Show them").small());
                 if open.all_moves {
@@ -416,7 +416,7 @@ impl App {
         spare.dedup();
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-sort-rules", "Sorting rules", 520.0, |ui| {
-            ui.add(egui::Label::new("Kinds go in this order, by the mods' tags. A mod with several tags goes by the one lowest here. Right-click a mod, Tags, to change what it counts as.").wrap());
+            ui.add(egui::Label::new("Mods are put in this order, by their tags. If a mod has several tags, the one lowest here decides. To change a mod's tags, right-click it and choose Tags.").wrap());
             ui.add_space(6.0);
             let (mut swap, mut gone) = (None, None);
             egui::ScrollArea::vertical().max_height((fit_to_screen(ctx).y - 330.0).clamp(160.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
@@ -434,7 +434,7 @@ impl App {
                         } else {
                             ui.label(tag);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(theme::button(theme::Kind::Regular, "Remove").small()).on_hover_text("Mods with this tag go by their other tags, or with everything else.").clicked() {
+                                if ui.add(theme::button(theme::Kind::Regular, "Remove").small()).on_hover_text("Takes this tag out of the rules. Mods that have it are sorted by their other tags, or go under Everything else.").clicked() {
                                     gone = Some(i);
                                 }
                             });
@@ -458,8 +458,8 @@ impl App {
                     }
                 });
             }
-            ui.checkbox(&mut rules.small, "Point out a much smaller mod that loses to a big one").on_hover_text("A mod for one gun is often meant to win over a pack for all of them. Sort shows these without a tick: you decide.");
-            ui.add(egui::Label::new(small("What a mod is for decides who wins: weather over textures, a patch over everything, and everything over the big bug-fix patches. What files it has only says where it goes, until you move those kinds yourself.")).wrap());
+            ui.checkbox(&mut rules.small, "Point out a much smaller mod that loses to a big one").on_hover_text("A mod for one gun is often meant to win over a pack for all of them. Sort lists these without a tick, so you decide.");
+            ui.add(egui::Label::new(small("What a mod is for decides which one the game uses: weather beats textures, a patch beats everything, and everything beats the big bug-fix patches. What kind of files a mod has only decides where it sits, unless you move those kinds yourself.")).wrap());
             ui.add(egui::Label::new(small("For plugins only fixes, weather and lighting count: the rest keep your order. A plugin always stays below the ones it needs, whatever the rules say.")).wrap());
             self.box_error_line(ui);
             ui.add_space(12.0);

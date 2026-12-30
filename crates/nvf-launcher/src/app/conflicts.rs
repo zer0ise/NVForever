@@ -105,7 +105,7 @@ impl App {
         let hidden = self.conflict_groups.iter().flat_map(|(_, g)| g).flat_map(|g| &g.lines).filter(|l| acked.contains_key(&l.mark)).count();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Winner").small().color(theme::p().winner));
-            ui.label(RichText::new("beats").small().color(theme::p().weak)).on_hover_text("A lower mod in the list wins a file it shares with a higher one. Open a line for the files.");
+            ui.label(RichText::new("beats").small().color(theme::p().weak)).on_hover_text("When two mods have the same file, the game uses the lower mod's. Open a line to see the files.");
             ui.label(RichText::new("losers").small().color(theme::p().loser));
             if ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).").changed() {
                 self.conflict_folds.clear();
@@ -113,7 +113,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 // Over the groups' buttons, which stand this far in.
                 ui.add_space(6.0);
-                top_model = ui.add(theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small()).on_hover_text("Every model and texture of your mods and of the game: look at them, and pick the ones the game uses.").clicked();
+                top_model = ui.add(theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small()).on_hover_text("Look at your models and textures side by side, and pick the ones the game uses.").clicked();
                 let words = if self.show_acks { format!("Hide acknowledged ({hidden})") } else { format!("Show acknowledged ({hidden})") };
                 let tip = "The conflicts you acknowledged. Right-click one to bring it back.";
                 if ui.add_enabled(hidden > 0, theme::button(theme::Kind::Regular, RichText::new(words).small()).small()).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
@@ -160,7 +160,7 @@ impl App {
                     self.conflict_folds.insert(group.kind);
                 }
                 head.context_menu(|ui| {
-                    if ui.add(theme::button(theme::Kind::Regular, "Acknowledge all")).on_hover_text("Hides every conflict in this group. One that changes later comes back.").clicked() {
+                    if ui.add(theme::button(theme::Kind::Regular, "Acknowledge all")).on_hover_text("Hides every conflict in this group. One comes back if its mods or files change.").clicked() {
                         ack = Some((lines.iter().map(|l| (l.mark, l.words())).collect(), true));
                         ui.close();
                     }
@@ -180,7 +180,7 @@ impl App {
                                 compare = Some((group.kind, Some((files, line.words()))));
                                 ui.close();
                             }
-                            let (words, tip) = if done { ("Bring back", "Shows this conflict in the list again.") } else { ("Acknowledge", "Hides this conflict: you have seen it and it is fine. It comes back when its mods or files change.") };
+                            let (words, tip) = if done { ("Bring back", "Shows this conflict in the list again.") } else { ("Acknowledge", "Hides this conflict, because you're happy with it. It comes back if its mods or files change.") };
                             if ui.add(theme::button(theme::Kind::Regular, words)).on_hover_text(tip).clicked() {
                                 ack = Some((vec![(line.mark, line.words())], !done));
                                 ui.close();
@@ -239,7 +239,7 @@ impl App {
         let Some(path) = self.home.as_ref().map(|h| h.root.join(ACKS)) else { return };
         let done = guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| write_whole(&path, text.as_bytes()).map_err(|e| e.to_string()));
         if let Err(e) = done {
-            self.message = Some((format!("Not remembered for next time: {e}"), true));
+            self.message = Some((format!("This could not be saved for next time: {e}"), true));
         }
     }
 
@@ -401,7 +401,7 @@ fn conflict_line(ui: &mut egui::Ui, line: &Line, stripe: bool, open: bool, done:
     let whole: Vec<&str> = line.losers.iter().map(|(name, _)| name.as_str()).collect();
     let tip = match &line.why {
         Some(why) => format!("{}\nbeats\n{}\n{} clips. {why}", line.winner, whole.join("\n"), line.files),
-        None => format!("{}\nbeats\n{}\n{} shared files. The losers' copies are not used.", line.winner, whole.join("\n"), line.files),
+        None => format!("{}\nbeats\n{}\n{} shared files. The game uses the first one's.", line.winner, whole.join("\n"), line.files),
     };
     resp.on_hover_text(tip)
 }

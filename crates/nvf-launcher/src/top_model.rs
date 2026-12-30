@@ -224,7 +224,7 @@ impl Index {
     }
 
     /// What the game reads for `key`.
-    fn used(&self, key: &str) -> Option<Vec<u8>> {
+    pub fn used(&self, key: &str) -> Option<Vec<u8>> {
         self.copies(key).into_iter().find(|c| c.live).and_then(|c| self.read(key, &c).ok())
     }
 
@@ -303,12 +303,12 @@ impl Index {
     /// the mod order is. None when nothing is in its way.
     pub fn choose(&self, key: &str, copy: &Copy) -> Result<Vec<Rename>, String> {
         if copy.owner.is_some_and(|i| !self.on(i)) {
-            return Err("Its mod is off. Turn the mod on first.".into());
+            return Err("This mod is off. Turn it on first.".into());
         }
         if let At::Packed(_) = copy.at {
             let first = self.copies(key).into_iter().find(|c| c.live && matches!(c.at, At::Packed(_)));
             if first.as_ref() != Some(copy) {
-                return Err("Another archive's copy comes before it, and files in archives can't be hidden.".into());
+                return Err("The game uses a copy inside another .bsa archive, and files inside archives can't be hidden.".into());
             }
         }
         // Any loose copy beats an archive's, its own mod's too.

@@ -76,14 +76,14 @@ impl App {
             self.list_ask_text.clear();
             self.list_ask = Some(ListAsk::NewMod);
         }
-        if item(ui, true, "New separator…", "A named line in the list, over the picked mod, or at the top when none is picked.") {
+        if item(ui, true, "New separator…", "A heading to group mods under. It goes above the selected mod, or at the top if none is selected.") {
             let at = self.mod_rows.iter().position(|r| self.mod_selected.contains(&r.name)).unwrap_or(0);
             self.apply_mod_act(ModAct::Separator(at, true));
         }
         if item(ui, true, "Top Model", "Compare models and textures side by side, and pick the ones the game uses.") {
             self.open_compare(ui.ctx(), None, None);
         }
-        if item(ui, self.mods.is_some() && self.game().is_some(), "Open in xEdit…", "Looks into your plugins and changes them, for patches and fixes. It works on copies: when you close it, you pick what to save.") {
+        if item(ui, self.mods.is_some() && self.game().is_some(), "Open in xEdit…", "For making patches and fixing plugins. It works on copies: when you close it, you pick what to save.") {
             self.open_xedit(ui.ctx(), None);
         }
         if item(ui, !running && self.game().is_some(), "Find new files…", "Looks for files that a tool or a mod's own installer left in the game's Data folder, and makes a mod from them.") {
@@ -104,7 +104,7 @@ impl App {
             self.list_ask = Some(ListAsk::All(false));
         }
         ui.separator();
-        if item(ui, true, "Refresh", "Picks up new mod folders, their plugins and the profiles.") {
+        if item(ui, true, "Refresh", "Looks at the mods folder again, for anything you put there yourself.") {
             self.rescan_mods();
         }
         if item(ui, !self.checking() && !self.mod_rows.is_empty(), "Check for updates", "Asks Nexus about every mod that came from there. No account needed. The Update column shows the answers.") {
@@ -164,7 +164,7 @@ impl App {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Keep").small().color(theme::p().weak)).on_hover_text("The most backups kept: the oldest goes when there are more.");
+            ui.label(RichText::new("Keep").small().color(theme::p().weak)).on_hover_text("How many backups to keep. When there are more, the oldest is deleted.");
             for &n in BACKUP_MAX {
                 if ui.add(theme::selectable(theme::Kind::Regular, self.backup_max == n, RichText::new(n.to_string()).small())).clicked() {
                     self.choose_backup_max(n);

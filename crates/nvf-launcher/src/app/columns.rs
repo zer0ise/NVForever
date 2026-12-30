@@ -30,8 +30,8 @@ impl ModCol {
     fn about(self) -> (&'static str, &'static str, f32, bool, &'static str) {
         match self {
             ModCol::Tags => ("tags", "Tags", 106.0, true, "What the mod's files are, or your own tags."),
-            ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods it shares files with: how many it wins over and loses to."),
-            ModCol::Priority => ("priority", "Load Order", 78.0, true, "A higher number sits lower and wins a loose-file conflict."),
+            ModCol::Conflicts => ("conflicts", "Conflicts", 118.0, true, "Mods that have some of the same files: how many this one wins over, and how many win over it."),
+            ModCol::Priority => ("priority", "Load Order", 78.0, true, "The mod's place in the list. When two mods have the same file, the game uses the one with the higher number."),
             ModCol::Functions => ("flags", "Functions", 118.0, true, "Whether the mod's script extender functions and DLLs work in NVForever: Working, Partly, Does nothing, Unknown, or Built in: you don't need the mod. Hover a word for the numbers. Empty: there is nothing in the mod for the game."),
             ModCol::Plugins => ("plugins", "Plugins", 80.0, false, "How many plugins the mod has."),
             ModCol::Version => ("version", "Version", 87.0, false, "From the name of the mod's download."),

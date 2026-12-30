@@ -123,7 +123,7 @@ impl App {
         let Some(step) = self.xediting.job.as_ref().and_then(|rx| match rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Ok(step) => Some(step),
-            Err(_) => Some(Step::Ended(Err("xEdit could not be watched any longer. Press xEdit again to save what you changed.".into()))),
+            Err(_) => Some(Step::Ended(Err("The launcher lost track of xEdit. When xEdit is closed, press xEdit here again to save what you changed.".into()))),
         }) else {
             return;
         };
@@ -161,11 +161,11 @@ impl App {
                 for (change, on) in &mut found {
                     ui.checkbox(on, RichText::new(&change.file).strong());
                     let said = match &change.kind {
-                        Kind::Back(item, false) => format!("Changed. Goes back into {}.", item.owner),
-                        Kind::Back(item, true) => format!("Changed, and so was the one in {} while xEdit was open. Yours replaces it.", item.owner),
-                        Kind::OfGame => "One of the game's own. Yours becomes a mod, and the game's folder stays as it is.".to_string(),
-                        Kind::New => "New. Becomes a mod of its own, switched on.".to_string(),
-                        Kind::Other => "New. Goes into a mod called xEdit output, with the date.".to_string(),
+                        Kind::Back(item, false) => format!("Changed. It replaces the one in {}.", item.owner),
+                        Kind::Back(item, true) => format!("Changed. The one in {} also changed while xEdit was open, and yours replaces it.", item.owner),
+                        Kind::OfGame => "One of the game's own files. Your version becomes a mod, so the game's folder isn't changed.".to_string(),
+                        Kind::New => "New. It becomes a mod of its own, turned on.".to_string(),
+                        Kind::Other => "New. It goes into a mod called xEdit output, with the date.".to_string(),
                     };
                     ui.indent(&change.file, |ui| ui.add(egui::Label::new(small(said)).wrap()));
                     ui.add_space(4.0);

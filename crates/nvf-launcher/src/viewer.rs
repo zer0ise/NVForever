@@ -3,14 +3,13 @@
 //! takes the keyboard. It reads a small `Data` folder made for the one model.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// How long a photograph may take.
 const MOST: Duration = Duration::from_secs(60);
 
 /// The colour behind a model.
-const BEHIND: [u8; 3] = [46, 48, 53];
+pub const BEHIND: [u8; 3] = [46, 48, 53];
 
 /// The viewer beside the launcher, when it is there.
 pub fn program() -> Option<PathBuf> {
@@ -23,20 +22,6 @@ pub fn program() -> Option<PathBuf> {
 fn arguments(program: &Path, data: &Path, mesh: &str) -> Vec<std::ffi::OsString> {
     let schema = program.parent().unwrap_or(Path::new("")).join("schemas").join("nif");
     vec!["--data".into(), data.into(), "--schema".into(), schema.into(), "--mesh".into(), mesh.replace('/', "\\").into()]
-}
-
-/// Opens the model in a window of the viewer's own, to turn it.
-pub fn open(data: &Path, mesh: &str) -> Result<std::process::Child, String> {
-    let program = program().ok_or("The model viewer isn't beside the launcher.")?;
-    let mut command = Command::new(&program);
-    command.args(arguments(&program, data, mesh));
-    #[cfg(windows)]
-    {
-        // CREATE_NO_WINDOW: no console beside it.
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command.spawn().map_err(|e| format!("The model viewer did not start: {e}"))
 }
 
 /// Photographs the model `mesh` of the folder `data` into `out`. `stop` is asked while it runs:

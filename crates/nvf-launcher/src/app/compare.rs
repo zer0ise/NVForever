@@ -1,38 +1,60 @@
 //! Top Model's page, in the Mods page's place: the models and textures that several mods have,
 //! two copies side by side, and which one the game is to use. What it does to the files is in
-//! `crate::top_model`; the pictures are made on a thread of their own (`Photos`).
+//! `crate::top_model`. Files are read on a thread of their own (`Photos`); a model is then drawn
+//! here each time it is turned (`crate::model_draw`).
 
 use super::ask_boxes::{ask_box, buttons, small};
 use super::*;
 use crate::top_model::{self as top, At, Change, Copy, Fight, Index, Log, ModIn, Rename};
+use crate::model_draw::{self, View};
+use crate::model_read::{self, Model};
 use crate::{texture_view, viewer};
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 
 /// The longest side of a texture on the page.
 const SIDE: u32 = 1024;
-/// Pictures kept in the graphics card's memory, and photographs kept on the disk.
+/// Pictures and models kept in memory, and photographs kept on the disk.
 const PICTURES: usize = 24;
+const MODELS: usize = 6;
 const PHOTOS: usize = 600;
+/// The longest side a model is drawn at, and how long it stands still before it is drawn finely.
+const DRAWN: f32 = 1400.0;
+const STILL: f64 = 0.15;
 
-/// One picture to make: a copy of a file.
+/// One picture to make: a copy of a file. `game`: a model as the game draws it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Shot {
     key: String,
     copy: Copy,
+    game: bool,
 }
 
-/// A picture, four bytes a pixel, and the words under it.
-struct Picture {
-    size: [usize; 2],
-    rgba: Vec<u8>,
-    words: String,
+/// What was read, and the words under it. A flat picture has four bytes a pixel.
+enum Picture {
+    Flat { size: [usize; 2], rgba: Vec<u8>, words: String },
+    Model(Arc<Model>, String),
 }
 
 type Made = (Shot, Result<Picture, String>);
 
+#[derive(Clone)]
+enum Seen {
+    Flat(egui::TextureHandle, String),
+    Model(Arc<Model>, String),
+}
+
 /// A picture on the page with the words under it, or why there is none.
-type Shown = Result<(egui::TextureHandle, String), String>;
+type Shown = Result<Seen, String>;
+
+/// A model as it was last drawn on one side of the page.
+struct Drawn {
+    shot: Shot,
+    view: View,
+    size: [usize; 2],
+    fine: bool,
+    picture: egui::TextureHandle,
+}
 
 /// The files of a conflict and the words for it, when the page is only about that one.
 pub(super) type Only = Option<(Vec<String>, String)>;
@@ -101,15 +123,32 @@ fn make(index: &RwLock<Index>, cache: &Path, shot: &Shot, stop: &dyn Fn() -> boo
     if !top::is_model(&shot.key) {
         let bytes = index.read().unwrap_or_else(PoisonError::into_inner).read(&shot.key, &shot.copy)?;
         let v = texture_view::view(&bytes, SIDE)?;
-        return Ok(Some(Picture { size: [v.width, v.height], rgba: v.rgba, words: v.words }));
+        return Ok(Some(Picture::Flat { size: [v.width, v.height], rgba: v.rgba, words: v.words }));
+    }
+    let lock = || index.read().unwrap_or_else(PoisonError::into_inner);
+    let mut why = String::new();
+    if !shot.game {
+        let bytes = lock().read(&shot.key, &shot.copy)?;
+        match model_read::read(&bytes, &mut |key| lock().used(key)) {
+            Ok(model) => {
+                let triangles = model.parts.iter().map(|p| p.triangles.len()).sum();
+                let mut words = format!("{}, {}, {}", byte_size(bytes.len() as u64), many(model.textures, "texture"), many(triangles, "triangle"));
+                if !model.missing.is_empty() {
+                    words = format!("{} missing. {words}", many(model.missing.len(), "texture"));
+                }
+                return Ok(Some(Picture::Model(Arc::new(model), words)));
+            }
+            // The game may know more about it.
+            Err(e) if e == model_read::EMPTY || viewer::program().is_none() => return Err(e),
+            Err(_) => why = "Can't be turned. ".into(),
+        }
     }
     let stage = cache.join("stage");
     let _ = std::fs::remove_dir_all(&stage);
     let (mark, words) = {
-        let index = index.read().unwrap_or_else(PoisonError::into_inner);
+        let index = lock();
         let bytes = index.read(&shot.key, &shot.copy)?;
-        let n = viewer::textures_of(&bytes).len();
-        (index.stage(&stage, &shot.key, &shot.copy)?, format!("{}, {}", byte_size(bytes.len() as u64), if n == 1 { "1 texture".to_string() } else { format!("{n} textures") }))
+        (index.stage(&stage, &shot.key, &shot.copy)?, format!("{why}{}, {}", byte_size(bytes.len() as u64), many(viewer::textures_of(&bytes).len(), "texture")))
     };
     let kept = cache.join(format!("{mark:016x}.png"));
     if !kept.is_file() {
@@ -125,8 +164,8 @@ fn make(index: &RwLock<Index>, cache: &Path, shot: &Shot, stop: &dyn Fn() -> boo
     let photo = image::open(&kept).map_err(|e| e.to_string())?.to_rgba8();
     // All of one colour: nothing of it shows.
     let empty = photo.pixels().all(|p| p.0 == photo.get_pixel(0, 0).0);
-    let words = if empty { format!("{words}. Nothing to see: glass or an effect, maybe.") } else { words };
-    Ok(Some(Picture { size: [photo.width() as usize, photo.height() as usize], rgba: photo.into_raw(), words }))
+    let words = if empty { model_read::EMPTY.to_string() } else { words };
+    Ok(Some(Picture::Flat { size: [photo.width() as usize, photo.height() as usize], rgba: photo.into_raw(), words }))
 }
 
 /// Takes the oldest photographs away when there are many.
@@ -212,17 +251,12 @@ pub(super) struct Compare {
     jump: bool,
     sure: Option<Sure>,
     said: Option<(String, bool)>,
-    open: Vec<std::process::Child>,
-}
-
-impl Drop for Compare {
-    fn drop(&mut self) {
-        // The windows this page opened go with it.
-        for child in &mut self.open {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+    /// Models as the game draws them, instead of here.
+    game: bool,
+    /// Where both models are looked at from, and when that last changed.
+    view: View,
+    moved: f64,
+    drawn: [Option<Drawn>; 2],
 }
 
 fn many(n: usize, what: &str) -> String {
@@ -298,6 +332,7 @@ impl Compare {
             self.at = key;
             self.other = 1;
             self.jump = true;
+            self.view = View::START;
         }
     }
 
@@ -314,15 +349,34 @@ impl Compare {
 
     /// Asks for the pictures of the two on the page, then of the next one's.
     fn ask_pictures(&mut self, pair: &[Copy]) {
-        let Some(key) = &self.at else { return };
-        let mut shots: Vec<Shot> = pair.iter().map(|&copy| Shot { key: key.clone(), copy }).collect();
+        let (Some(key), game) = (&self.at, self.game) else { return };
+        let mut shots: Vec<Shot> = pair.iter().map(|&copy| Shot { key: key.clone(), copy, game }).collect();
         if let Some(next) = self.near(1).filter(|_| !self.all) {
-            shots.extend(self.index().copies(&next).into_iter().take(2).map(|copy| Shot { key: next.clone(), copy }));
+            shots.extend(self.index().copies(&next).into_iter().take(2).map(|copy| Shot { key: next.clone(), copy, game }));
         }
         shots.retain(|s| self.picture(s).is_none());
         if let Some(photos) = &self.photos {
             photos.want(shots);
         }
+    }
+
+    /// The model on side `n` of the page, drawn again when it was turned or the page changed.
+    fn draw(&mut self, ctx: &egui::Context, n: usize, shot: &Shot, model: &Model, room: Vec2) -> egui::TextureId {
+        let scale = ctx.pixels_per_point().min(DRAWN / room.x.max(room.y));
+        let size = [(room.x * scale).round().max(1.0) as usize, (room.y * scale).round().max(1.0) as usize];
+        let rest = STILL - (ctx.input(|i| i.time) - self.moved);
+        let fine = rest <= 0.0;
+        if !fine {
+            ctx.request_repaint_after(Duration::from_secs_f64(rest + 0.01));
+        }
+        if let Some(d) = self.drawn[n].as_ref().filter(|d| d.shot == *shot && d.view == self.view && d.size == size && (d.fine || !fine)) {
+            return d.picture.id();
+        }
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &model_draw::draw(model, &self.view, size[0], size[1], fine));
+        let picture = ctx.load_texture("top-model-drawn", image, egui::TextureOptions::LINEAR);
+        let id = picture.id();
+        self.drawn[n] = Some(Drawn { shot: shot.clone(), view: self.view, size, fine, picture });
+        id
     }
 }
 
@@ -369,7 +423,10 @@ impl App {
             jump: false,
             sure: None,
             said: None,
-            open: Vec::new(),
+            game: false,
+            view: View::START,
+            moved: -1.0,
+            drawn: [None, None],
         });
     }
 
@@ -394,11 +451,16 @@ impl App {
         }
         let arrived: Vec<Made> = c.photos.iter().flat_map(|p| p.rx.try_iter()).collect();
         for (shot, made) in arrived {
-            let made = made.map(|p| {
-                let image = egui::ColorImage::from_rgba_unmultiplied(p.size, &p.rgba);
-                (ctx.load_texture("top-model", image, egui::TextureOptions::LINEAR), p.words)
+            let made = made.map(|p| match p {
+                Picture::Model(model, words) => Seen::Model(model, words),
+                Picture::Flat { size, rgba, words } => Seen::Flat(ctx.load_texture("top-model", egui::ColorImage::from_rgba_unmultiplied(size, &rgba), egui::TextureOptions::LINEAR), words),
             });
             c.pictures.push_back((shot, made));
+            let is_model = |p: &(Shot, Shown)| matches!(p.1, Ok(Seen::Model(..)));
+            if c.pictures.iter().filter(|p| is_model(p)).count() > MODELS {
+                let oldest = c.pictures.iter().position(is_model);
+                oldest.and_then(|i| c.pictures.remove(i));
+            }
             if c.pictures.len() > PICTURES {
                 c.pictures.pop_front();
             }
@@ -464,14 +526,14 @@ impl App {
                 }
                 return;
             }
-            for (all, words, tip) in [(false, "Conflicts", "Only what two or more of your mods have."), (true, "Everything", "Every model and texture there is: your mods', on or off, and the game's own.")] {
+            for (all, words, tip) in [(false, "Conflicts", "Files that two or more of your mods have."), (true, "All files", "Every model and texture: from all your mods, on or off, and from the game.")] {
                 if ui.add(theme::selectable(theme::Kind::Regular, c.all == all, words)).on_hover_text(tip).clicked() && c.all != all {
                     c.all = all;
                     c.go(None);
                 }
             }
-            ui.add(theme::text_line(&mut c.find).hint_text(if c.all { "Search everything" } else { "Search conflicts" }).desired_width(200.0)).on_hover_text("Any words of its name or folder.");
-            for (kind, words) in [(Kind::Both, "Both"), (Kind::Models, "Models"), (Kind::Textures, "Textures")] {
+            ui.add(theme::text_line(&mut c.find).hint_text(if c.all { "Search all files" } else { "Search conflicts" }).desired_width(200.0)).on_hover_text("Type part of a file or folder name.");
+            for (kind, words) in [(Kind::Both, "Models and textures"), (Kind::Models, "Models only"), (Kind::Textures, "Textures only")] {
                 if ui.add(theme::selectable(theme::Kind::Regular, c.kind == kind, RichText::new(words).small())).clicked() {
                     c.kind = kind;
                 }
@@ -494,12 +556,12 @@ impl App {
                     }
                 }
                 for (who, against, fights) in std::iter::once((m, None, mine)).chain(theirs.into_iter().map(|(o, n)| (o, Some(m), n))) {
-                    let text = RichText::new(format!("{} wins all", name(who))).small();
+                    let text = RichText::new(format!("Use {} for all", name(who))).small();
                     let tip = match against {
-                        None => format!("Makes {} win everything it loses here: {}.", name(who), many(fights, "file")),
-                        Some(a) => format!("Makes {} win what {} wins over it: {}.", name(who), name(a), many(fights, "file")),
+                        None => format!("The game uses {}'s copy of everything it has here. This changes {}.", name(who), many(fights, "file")),
+                        Some(a) => format!("The game uses {}'s copies instead of {}'s. This changes {}.", name(who), name(a), many(fights, "file")),
                     };
-                    if ui.add_enabled(fights > 0 && !running, theme::button(theme::Kind::Regular, text)).on_hover_text(tip).on_disabled_hover_text(if running { busy } else { "It wins them all already." }).clicked() {
+                    if ui.add_enabled(fights > 0 && !running, theme::button(theme::Kind::Regular, text)).on_hover_text(tip).on_disabled_hover_text(if running { busy } else { "The game uses all of them already." }).clicked() {
                         wanted = Some((who, against));
                     }
                 }
@@ -529,7 +591,7 @@ impl App {
                 sure = Some(Sure::RedoAll);
             }
             let hidden = c.rows.hidden;
-            if button(ui, hidden > 0, format!("Hidden files… ({hidden})"), "Every hidden model and texture of your mods, whatever hid it. Bring them back here.".into(), "Nothing is hidden.") {
+            if button(ui, hidden > 0, format!("Hidden files… ({hidden})"), "Lists the models and textures that are hidden in your mods, so you can bring them back.".into(), "Nothing is hidden.") {
                 sure = Some(Sure::Hidden);
             }
             c.sure = sure.or(c.sure.take());
@@ -566,7 +628,7 @@ impl App {
         let Some(key) = c.at.clone() else {
             ui.add_space(20.0);
             let (all, done) = c.rows.counts;
-            let words = if c.all { "Pick a file at the left." } else if all > 0 && all == done { "All settled. Nothing left to look at here." } else { "Nothing here." };
+            let words = if c.all { "Pick a file on the left." } else if all > 0 && all == done { "All done. You've been through every file here." } else { "Nothing here." };
             ui.vertical_centered(|ui| ui.label(words));
             return;
         };
@@ -577,7 +639,7 @@ impl App {
             ui.add(egui::Label::new(small(folder)).truncate()).on_hover_text(&key);
         });
         if copies.is_empty() {
-            ui.label("It is not there any more.");
+            ui.label("This file is gone.");
             return;
         }
         c.other = c.other.min(copies.len().saturating_sub(1)).max(usize::from(copies.len() > 1));
@@ -617,14 +679,37 @@ impl App {
                 ui.allocate_ui_with_layout(Vec2::new(wide, room.y), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(wide);
                     let first = n == 0 && copy.live;
-                    let (word, ink) = if first { ("In the game now", theme::p().winner) } else if n == 0 { ("Not used", theme::p().weak) } else { ("The other one", theme::p().loser) };
+                    let (word, ink) = if first { ("The game uses this one", theme::p().winner) } else if n == 0 { ("Not used", theme::p().weak) } else { ("The other copy", theme::p().loser) };
                     ui.label(RichText::new(word).small().color(ink));
                     ui.add(egui::Label::new(RichText::new(name(c, copy)).strong()).truncate()).on_hover_text(c.index().owner_name(copy));
-                    let shot = Shot { key: key.clone(), copy: *copy };
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(wide, tall), Sense::hover());
+                    let shot = Shot { key: key.clone(), copy: *copy, game: c.game };
+                    let seen = c.picture(&shot).cloned();
+                    let turns = matches!(seen, Some(Ok(Seen::Model(..))));
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(wide, tall), if turns { Sense::click_and_drag() } else { Sense::hover() });
+                    if turns {
+                        let before = c.view;
+                        let (by, wheel) = (resp.drag_delta(), if resp.hovered() { ui.input(|i| i.smooth_scroll_delta().y) } else { 0.0 });
+                        c.view = c.view.turned(by.x, by.y).closer((wheel * 0.004).exp());
+                        if resp.double_clicked() {
+                            c.view = View::START;
+                        }
+                        if c.view != before {
+                            c.moved = ui.input(|i| i.time);
+                        }
+                        resp.on_hover_and_drag_cursor(egui::CursorIcon::Grab);
+                    }
                     ui.painter().rect_filled(rect, theme::p().radius(4), Color32::from_rgb(46, 48, 53));
-                    let words = match c.picture(&shot) {
-                        Some(Ok((picture, words))) => {
+                    let mut missing = String::new();
+                    let words = match &seen {
+                        Some(Ok(Seen::Model(model, words))) => {
+                            let picture = c.draw(ui.ctx(), n, &shot, model, rect.size());
+                            ui.painter().image(picture, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            if !model.missing.is_empty() {
+                                missing = format!("\nNo mod has these, nor does the game:\n{}", model.missing.join("\n"));
+                            }
+                            words.clone()
+                        }
+                        Some(Ok(Seen::Flat(picture, words))) => {
                             let size = picture.size_vec2();
                             let size = size * (rect.width() / size.x).min(rect.height() / size.y);
                             ui.painter().image(picture.id(), egui::Rect::from_center_size(rect.center(), size), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
@@ -638,20 +723,20 @@ impl App {
                         }
                         None => {
                             ui.put(egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0)), egui::Spinner::new());
-                            if top::is_model(&key) { "Photographing it: some seconds.".into() } else { "Reading it…".into() }
+                            if c.game && top::is_model(&key) { "The game is drawing it. About 4 seconds.".into() } else { "Reading it…".into() }
                         }
                     };
                     ui.horizontal(|ui| {
-                        let keep = n == 0 && fight.is_some() && (ui.add(gold_button("Keep this one", true)).on_hover_text("It's fine as it is. Takes it off the list. Enter does the same.").clicked() || pressed(ui, egui::Key::Enter));
+                        let keep = n == 0 && fight.is_some() && (ui.add(gold_button("Keep this one", true)).on_hover_text("Nothing changes, and this file is off the list. You can also press Enter.").clicked() || pressed(ui, egui::Key::Enter));
                         if keep {
                             *act = Some(Act::Keep);
                         }
                         {
                             let why = if running { Some("The game is running. Close it first.".to_string()) } else { match c.index().choose(&key, copy) {
-                                Ok(files) if files.is_empty() => Some("It wins already, and no other mod's copy is in its way.".to_string()),
+                                Ok(files) if files.is_empty() => Some("The game uses this one already.".to_string()),
                                 done => done.err(),
                             } };
-                            let use_it = ui.add_enabled(why.is_none(), gold_button("Make it win", why.is_none())).on_hover_text("The game uses this copy from now on, whatever your mod order is. The other mods' copies are hidden, not deleted, and Undo brings them back.");
+                            let use_it = ui.add_enabled(why.is_none(), gold_button(if first { "Always use this one" } else { "Use this one" }, why.is_none())).on_hover_text(if first { "The game uses it now because of your mod order. This keeps it that way, wherever you move your mods: the other mods' copies are hidden, not deleted. Undo brings them back." } else { "The game uses this copy from now on, wherever the mod is in your list. The other mods' copies are hidden, not deleted. Undo brings them back." });
                             if use_it.on_disabled_hover_text(why.unwrap_or_default()).clicked() {
                                 *act = Some(Act::Use(*copy));
                             }
@@ -659,7 +744,7 @@ impl App {
                         // One in an archive can't be hidden by itself.
                         if let (Some(i), At::Loose | At::Hidden) = (copy.owner, copy.at) {
                             let hide = copy.at == At::Loose;
-                            let (text, tip) = if hide { ("Hide", "The game passes over this copy. It isn't deleted, and you can bring it back here, or with Undo.") } else { ("Bring back", "The game sees this copy again. Your mod order decides whether it wins.") };
+                            let (text, tip) = if hide { ("Hide", "The game ignores this copy. It isn't deleted: bring it back here, or with Undo.") } else { ("Bring back", "The game can use this copy again. Your mod order decides which one it uses.") };
                             if ui.add_enabled(!running, theme::button(theme::Kind::Regular, text)).on_hover_text(tip).on_disabled_hover_text("The game is running. Close it first.").clicked() {
                                 if hide && c.index().put_away(&key, i, true).1 {
                                     c.sure = Some(Sure::Hide { key: key.clone(), copy: *copy });
@@ -668,16 +753,18 @@ impl App {
                                 }
                             }
                         }
-                        ui.add(egui::Label::new(small(words)).truncate());
+                        ui.add(egui::Label::new(small(&words)).truncate()).on_hover_text(format!("{words}{missing}"));
                     });
                 });
             }
         });
         if top::is_model(&key) && viewer::program().is_some() {
-            let text = if pair.len() > 1 { "Turn them in 3D" } else { "Turn it in 3D" };
-            if ui.add(theme::button(theme::Kind::Regular, RichText::new(text).small())).on_hover_text("Opens each in a window of its own. Drag to turn it, and use the wheel to come closer.").clicked() {
-                *act = Some(Act::Turn(pair));
-            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.game, RichText::new("Draw it the way the game does").small()).on_hover_text("Shows shine and glow as they are in the game. It takes about 4 seconds, and you can't turn it.");
+                if !c.game {
+                    ui.label(small("Drag to turn, scroll to zoom, double-click to reset."));
+                }
+            });
         }
         for (k, step) in [(egui::Key::ArrowDown, 1), (egui::Key::ArrowUp, -1)] {
             if pressed(ui, k) {
@@ -695,10 +782,10 @@ impl App {
         }
         let files = |list: &[Change]| many(list.iter().map(|l| l.files.len()).sum(), "file");
         let (title, what, yes) = match &sure {
-            Sure::Wins { who, files, fights } => (format!("{who} wins all {fights}?"), format!("The game uses its copies from now on. {} of other mods are hidden, not deleted, and Undo brings them back.", many(files.iter().filter(|f| f.hide).count(), "file")), "Do it"),
-            Sure::UndoAll => ("Undo everything?".to_string(), format!("Takes back {}, {} in all. Redo all does it again.", many(c.log.done.len(), "change"), files(&c.log.done)), "Undo all"),
+            Sure::Wins { who, files, fights } => (format!("Use {who} for all {fights}?"), format!("The game uses its copies from now on. {} from other mods will be hidden, not deleted, and Undo brings them back.", many(files.iter().filter(|f| f.hide).count(), "file")), "Use them"),
+            Sure::UndoAll => ("Undo everything?".to_string(), format!("Takes back {}, {} in all. Redo all puts them back.", many(c.log.done.len(), "change"), files(&c.log.done)), "Undo all"),
             Sure::RedoAll => ("Redo everything?".to_string(), format!("Does {} again, {} in all.", many(c.log.undone.len(), "change"), files(&c.log.undone)), "Redo all"),
-            Sure::Hide { key, .. } => ("Hide the only one?".to_string(), format!("Nothing else has {}. The game will show nothing there, or a red mark, until you bring it back.", split(key).1), "Hide it"),
+            Sure::Hide { key, .. } => ("Hide the only copy?".to_string(), format!("Nothing else has {}. The game will show nothing in its place, or a red exclamation mark, until you bring it back.", split(key).1), "Hide it"),
             Sure::Hidden => return,
         };
         let mut answer = (false, false);
@@ -708,7 +795,7 @@ impl App {
         });
         if answer.0 {
             *act = Some(match sure {
-                Sure::Wins { who, files, .. } => Act::Many(format!("{who} wins all"), files),
+                Sure::Wins { who, files, .. } => Act::Many(format!("{who} used for all"), files),
                 Sure::RedoAll => Act::RedoAll,
                 Sure::Hide { copy, .. } => Act::Away(copy, true),
                 Sure::UndoAll | Sure::Hidden => Act::UndoAll,
@@ -727,7 +814,7 @@ impl App {
         };
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-top-model-hidden", "Hidden files", 560.0, |ui| {
-            ui.add(egui::Label::new("Models and textures the game passes over, whatever hid them. Bring a mod's back and your mod order decides again. Undo hides them again.").wrap());
+            ui.add(egui::Label::new("The game ignores these models and textures. Bring a mod's files back and your mod order decides which copy is used. Undo hides them again.").wrap());
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height((fit_to_screen(ctx).y - 300.0).clamp(140.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
                 for (i, name, n) in &mods {
@@ -760,17 +847,16 @@ impl App {
                 let mark = c.at.as_ref().and_then(|k| c.fights.iter().find(|f| f.key == *k)).map(|f| f.mark);
                 c.kept.extend(mark);
                 c.go(next);
-                top::write_kept(&home.root, &c.kept).map(|()| "Kept.".to_string())
+                top::write_kept(&home.root, &c.kept).map(|()| "Kept as it was.".to_string())
             }
-            Act::Turn(pair) => self.turn_models(c, &pair).map(|()| String::new()),
             Act::Use(copy) => {
                 let Some(key) = c.at.clone() else { return };
                 let who = columns::short_name(c.index().owner_name(&copy)).to_string();
                 let next = if c.all { Some(key.clone()) } else { c.near(1).or_else(|| c.near(-1)) };
                 let files = c.index().choose(&key, &copy);
-                files.and_then(|files| self.compare_change(c, &home, &format!("{who} wins {}", split(&key).1), files)).map(|n| {
+                files.and_then(|files| self.compare_change(c, &home, &format!("{who} used for {}", split(&key).1), files)).map(|n| {
                     c.go(next);
-                    format!("{who} wins now. {} hidden.", many(n, "file"))
+                    format!("The game uses {who}'s copy now. {} hidden.", many(n, "file"))
                 })
             }
             Act::Many(what, files) => self.compare_change(c, &home, &what, files).map(|n| format!("{what}. {} hidden.", many(n, "file"))),
@@ -786,7 +872,7 @@ impl App {
                 let n = files.len();
                 let (who, file) = (columns::short_name(&c.index().mods[i].0).to_string(), split(&key).1);
                 let what = if hide { format!("{who}'s {file} is hidden") } else { format!("{who}'s {file} is back") };
-                self.compare_change(c, &home, &what, files).map(|_| if n > 1 { format!("{what}, with {}.", many(n - 1, "map")) } else { format!("{what}.") })
+                self.compare_change(c, &home, &what, files).map(|_| if n > 1 { format!("{what}, with {} that belong{} to it.", many(n - 1, "texture"), if n == 2 { "s" } else { "" }) } else { format!("{what}.") })
             }
             Act::Undo => self.compare_steps(c, &home, true, 1),
             Act::Redo => self.compare_steps(c, &home, false, 1),
@@ -838,7 +924,7 @@ impl App {
     /// Does a change and writes it down, so it can be undone. How many files it hid.
     fn compare_change(&mut self, c: &mut Compare, home: &EngineHome, what: &str, files: Vec<Rename>) -> Result<usize, String> {
         if files.is_empty() {
-            return Err("It wins already.".into());
+            return Err("The game uses this one already.".into());
         }
         let n = files.iter().filter(|f| f.hide).count();
         // Written first: a file is never hidden without a way back.
@@ -905,21 +991,6 @@ impl App {
         c.fights.sort_by(|a, b| a.key.cmp(&b.key));
     }
 
-    fn turn_models(&self, c: &mut Compare, pair: &[Copy]) -> Result<(), String> {
-        let (Some(home), Some(key)) = (&self.home, c.at.clone()) else { return Ok(()) };
-        for child in &mut c.open {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        c.open.clear();
-        for (n, copy) in pair.iter().enumerate() {
-            let dir = home.cache().join("top-model").join(format!("turn{n}"));
-            let _ = std::fs::remove_dir_all(&dir);
-            c.index().stage(&dir, &key, copy)?;
-            c.open.push(viewer::open(&dir, &key)?);
-        }
-        Ok(())
-    }
 }
 
 /// What a button of the page does.
@@ -935,18 +1006,17 @@ enum Act {
     UndoAll,
     Redo,
     RedoAll,
-    Turn(Vec<Copy>),
 }
 
 fn compare_list(ui: &mut egui::Ui, c: &mut Compare) {
     if c.all {
-        ui.add(egui::Label::new(small(if c.folder.is_empty() { "Every folder" } else { &c.folder })).truncate());
+        ui.add(egui::Label::new(small(if c.folder.is_empty() { "All folders" } else { &c.folder })).truncate());
     } else {
         let (all, done) = c.rows.counts;
         ui.horizontal(|ui| {
-            ui.label(small(format!("{} to look at, {done} settled", all - done)));
+            ui.label(small(format!("{} to check, {done} done", all - done)));
             if done > 0 {
-                ui.checkbox(&mut c.show_kept, RichText::new("Show settled").small());
+                ui.checkbox(&mut c.show_kept, RichText::new("Show done").small());
             }
         });
     }
@@ -966,9 +1036,9 @@ fn compare_list(ui: &mut egui::Ui, c: &mut Compare) {
             let picked = Some(i) == at;
             ui.painter().rect_filled(rect, p.radius(4), if picked || resp.hovered() { p.selected } else { row_fill(i % 2 == 1) });
             let (top_line, under, ink) = match row {
-                Row::Up => ("Back up a folder", String::new(), p.accent_text),
+                Row::Up => ("Up one folder", String::new(), p.accent_text),
                 Row::Folder(name) => (name.as_str(), String::new(), p.accent_text),
-                Row::File(key, done) => (split(key).1, if *done { "Settled".to_string() } else { split(key).0.to_string() }, if *done { p.weak } else { p.text }),
+                Row::File(key, done) => (split(key).1, if *done { "Done".to_string() } else { split(key).0.to_string() }, if *done { p.weak } else { p.text }),
             };
             let paint = ui.painter().with_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)).intersect(ui.clip_rect()));
             let (body, small) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Small.resolve(ui.style()));

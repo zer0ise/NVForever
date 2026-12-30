@@ -17,6 +17,13 @@ pub struct View {
 /// Decodes the texture `bytes`, at most `side` pixels on a side when it has smaller levels.
 /// Transparent parts are shown solid: what they hold is part of the picture.
 pub fn view(bytes: &[u8], side: u32) -> Result<View, String> {
+    let mut view = pixels(bytes, side)?;
+    view.rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    Ok(view)
+}
+
+/// [`view`] with the alpha it has.
+pub fn pixels(bytes: &[u8], side: u32) -> Result<View, String> {
     let bytes = fnv_dds::normalize_dds(bytes).map_err(|e| e.to_string())?;
     let dds = Dds::parse(&bytes).map_err(|e| e.to_string())?;
     let chain = dds.levels.first().ok_or("It has no picture.")?;
@@ -46,7 +53,6 @@ pub fn view(bytes: &[u8], side: u32) -> Result<View, String> {
     if rgba.len() < w as usize * h as usize * 4 {
         return Err("The file is cut short.".into());
     }
-    rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
     Ok(View { width: w as usize, height: h as usize, rgba, words: format!("{} x {} {}", dds.header.width, dds.header.height, dds.format.name()) })
 }
 

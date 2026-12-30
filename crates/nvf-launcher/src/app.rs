@@ -5453,7 +5453,7 @@ impl App {
     /// The line above the lists: the page's name and hint, then the profile switch, Save,
     /// Apply, Refresh and a menu.
     fn mods_toolbar(&mut self, ui: &mut egui::Ui) {
-        let help = "Drag a row to change the load order: a lower mod wins a file both have. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
+        let help = "Drag a row to move it. When two mods have the same file, the game uses the lower one's. Right-click a mod or a plugin for more. Drop a folder or an archive on the list to install it. Apply saves the lists.";
         let unsaved = self.page_unsaved();
         let heading = match &self.profile_pick {
             Some(name) if unsaved => format!("Mods — {name} *"),
@@ -5484,7 +5484,7 @@ impl App {
                     }
                 })
                 .on_hover_text("More");
-                if ui.add(theme::button(theme::Kind::Regular, "Refresh")).on_hover_text("Picks up new mod folders (they start off), their plugins and the profiles. The order is left as it is.").clicked() {
+                if ui.add(theme::button(theme::Kind::Regular, "Refresh")).on_hover_text("Looks at the mods folder again, for anything you put there yourself. New mods start turned off, and your order stays the same.").clicked() {
                     self.rescan_mods();
                 }
                 if let Some(job) = self.keep_jobs.first() {
@@ -5494,13 +5494,13 @@ impl App {
                         self.right_tab = TAB_LIBRARY;
                     }
                 }
-                if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Apply")).on_hover_text("Saves the mod list and the load order. Does not copy or link files into Data.").clicked() {
+                if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Apply")).on_hover_text("Saves the mod list and the load order for the game to use.").clicked() {
                     self.message = Some(match self.apply_mods() {
-                        Ok(()) => ("Mod list and load order saved. Nothing was copied into Data.".into(), false),
+                        Ok(()) => ("Mod list and load order saved.".into(), false),
                         Err(e) => (e, true),
                     });
                 }
-                if ui.add_enabled(unsaved, gold_button("Save", unsaved)).on_hover_text("Writes the open profile's mod list and load order. With no profile open, writes the launcher's own lists. Nothing is copied into Data.").clicked() {
+                if ui.add_enabled(unsaved, gold_button("Save", unsaved)).on_hover_text("Saves the open profile's mod list and load order. With no profile open, saves the launcher's own lists.").clicked() {
                     self.save_open_profile();
                 }
                 let shown = self.profile_pick.clone().unwrap_or_else(|| if self.profile_choices.is_empty() { "no profiles".into() } else { "choose a profile".into() });
@@ -5515,7 +5515,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Switch profile: puts its mod list and load order on the page. The Profile tab has the rest.");
+                    .on_hover_text("Switches to another profile, with its own mod list and load order. The Profile tab has the rest.");
             });
         });
         if let Some(name) = switch_to {
@@ -5638,7 +5638,7 @@ impl App {
         let seen = row.rect.intersect(ui.clip_rect());
         ui.painter().galley(seen.center() - words.size() / 2.0, words, theme::p().separator);
         let row = ui.interact(row.rect, ui.scope_id().with("overwrite-row"), Sense::click());
-        if row.on_hover_text("A folder for loose files that belong to no mod, such as what a tool made. The game does not read it. Its tab turns what is in it into a mod. Click to open the tab.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if row.on_hover_text("A folder for files that don't belong to any mod, such as what a tool made. The game doesn't read it. Click to open its tab, where you can make a mod from them.").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.right_tab = TAB_OVERWRITE;
             self.overwrite_list = None;
         }
@@ -5656,7 +5656,7 @@ impl App {
         let files = self.overwrite_list.clone().unwrap_or_default();
         let total: u64 = files.iter().map(|(_, size)| *size).sum();
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("The launcher's overwrite folder. The game does not load it, so these files win over no mod until you make a mod from them.");
+            ui.label(RichText::new("Overwrite").small().color(theme::p().accent_text)).on_hover_text("Files that don't belong to any mod. The game does not load them until you make a mod from them.");
             let count = if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) };
             ui.label(RichText::new(count).small().color(theme::p().weak));
             if total > 0 {
@@ -5709,7 +5709,7 @@ impl App {
     /// arguments and folder. A tool sees the game folder's Data as it is; the mod list's
     /// layers are not visible to it.
     fn tools_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("xEdit opens with your own plugins, in your order. Any other program sees the game folder's Data as it is, without your mods.").small().color(theme::p().weak)).on_hover_text("Nothing is downloaded or bundled: every path is one the player picked.");
+        ui.label(RichText::new("xEdit opens with your own plugins, in your order. Any other program sees the game folder's Data as it is, without your mods.").small().color(theme::p().weak)).on_hover_text("The launcher brings no tools of its own: you add the ones you use.");
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 190.0).max(80.0);
@@ -6148,7 +6148,7 @@ impl App {
                     let from = installed.iter().find(|(_, source)| source_file(source).is_some_and(|file| file.eq_ignore_ascii_case(name)));
                     match from {
                         Some((mod_name, _)) => {
-                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(theme::p().good)).on_hover_text("Installing it again under the same name replaces that mod (the old one goes to recycle); under another name it adds a second one.");
+                            ui.label(RichText::new(format!("installed as {mod_name}")).small().color(theme::p().good)).on_hover_text("Installing it again under the same name replaces that mod (the old one goes to the recycle folder); under another name it adds a second one.");
                         }
                         None => {
                             ui.label(RichText::new("not installed").small().color(theme::p().weak));
@@ -6407,7 +6407,7 @@ impl App {
                     .show(ctx, |ui| {
                         ui.label(RichText::new(if installing { "The launcher closes when the install ends." } else if self.keep_jobs.is_empty() { "The launcher closes when the download ends." } else { "The launcher closes when the copy into Downloads ends." }).small());
                         if other_open {
-                            ui.label(RichText::new("The other launcher is open on this home: change nothing here, or one may write over the other.").small().color(theme::p().bad));
+                            ui.label(RichText::new("Another launcher is open with the same settings and lists. Change nothing in this one, or they may undo each other's changes.").small().color(theme::p().bad));
                         }
                         progress(ui, &self.keep_jobs, self.install_job.as_ref());
                         if ui.add(theme::button(theme::Kind::Regular, "Close now")).on_hover_text(lost).clicked() {
@@ -6759,14 +6759,14 @@ impl App {
                                             ModCol::Conflicts => plain(
                                                 ui,
                                                 if loses > 0 { theme::p().loser } else { theme::p().winner },
-                                                &format!("{wins} other mods whose copy of a shared file is skipped for this one, {loses} whose copy is used instead of it. {won_files} files won, {lost_files} lost. The paths are in the Conflicts tab."),
+                                                &format!("Mods with some of the same files. This one wins over {wins} ({won_files} files), and {loses} win over it ({lost_files} files). The Conflicts tab lists them."),
                                             ),
                                             ModCol::Functions => {
                                                 let flag = self.mod_flags.get(&name);
                                                 plain(ui, conflicts::flag_ink(ui, flag.and_then(|f| f.word)), flag.map_or("", |f| f.why.as_str()));
                                             }
                                             ModCol::Priority => {
-                                                ui.label(words.monospace().color(theme::p().weak)).on_hover_text("Load order. A higher number sits lower and wins a loose-file conflict.");
+                                                ui.label(words.monospace().color(theme::p().weak)).on_hover_text("The mod's place in the list. When two mods have the same file, the game uses the one with the higher number.");
                                             }
                                             ModCol::Plugins => plain(ui, theme::p().weak, "Plugins in this folder."),
                                             ModCol::Version => plain(ui, theme::p().weak, "The version, from the name of the mod's download."),
@@ -7134,7 +7134,7 @@ impl App {
                             ui.label(RichText::new(format!("{i:02}")).small().monospace().color(theme::p().weak)).on_hover_text(place);
                             match load_index.get(i).copied().flatten() {
                                 Some(index) => ui.label(RichText::new(format!("{index:02X}")).monospace().color(theme::p().weak)).on_hover_text("Mod index: the plugin's place among the plugins that load, the first two digits of its form IDs in a save."),
-                                None => ui.label(RichText::new(" —").monospace().color(theme::p().weak)).on_hover_text("No mod index: this plugin does not load (it is off, its file is not found or cannot be read, it is left out for its masters, or it is past the 255th)."),
+                                None => ui.label(RichText::new(" —").monospace().color(theme::p().weak)).on_hover_text("No mod index, because this plugin does not load. It is off, its file is missing or can't be read, something it needs is missing, or there are more than 255."),
                             };
                             if ui.add_enabled(!base, egui::Checkbox::without_text(&mut e.active)).changed() {
                                 self.mods_dirty = true;
@@ -7148,7 +7148,7 @@ impl App {
                             // Under the name, where they never push the row off the page.
                             let mut notes: Vec<(String, Color32, String)> = Vec::new();
                             if !present.is_empty() && !present.contains(&key) {
-                                notes.push(("missing".into(), theme::p().bad, "No mod that is in the mods folder has this file, and neither has Data.".into()));
+                                notes.push(("missing".into(), theme::p().bad, "This file isn't in any of your mods, or in the game's Data folder.".into()));
                             }
                             if e.active {
                                 match checks.get(&key) {
@@ -7491,7 +7491,7 @@ impl App {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_min_width(320.0);
-                ui.label(RichText::new("A separator. Not a mod, and it holds no plugins or loose files.").small().color(theme::p().weak));
+                ui.label(RichText::new("A separator, not a mod. There is nothing in it for the game.").small().color(theme::p().weak));
                 let edit = ui.add(theme::text_line(&mut self.separator_name).hint_text("Separator name").desired_width(300.0));
                 if self.separator_focus {
                     edit.request_focus();
@@ -7734,7 +7734,7 @@ impl App {
                 let taken = self.mod_rows.iter().any(|r| !r.separator && r.name.eq_ignore_ascii_case(current.trim()));
                 ui.add(egui::Label::new(RichText::new(if taken { "Takes the place of the mod you have by that name. Its place in the list, note and tags stay, and its old files go to the recycle folder. Pick another name to keep both." } else { " " }).small().color(theme::p().weak)).wrap());
                 ui.horizontal(|ui| {
-                    if ui.add(theme::button(theme::Kind::Regular, "Manual")).on_hover_text("Shows the archive. You choose the data folder. Nothing is copied until OK.").clicked() {
+                    if ui.add(theme::button(theme::Kind::Regular, "Manual")).on_hover_text("You see what is in the archive and pick which folder is the mod. Nothing is copied until you press OK.").clicked() {
                         manual = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -8022,14 +8022,14 @@ impl App {
                 if valid {
                     ui.label(RichText::new("The content of <data> looks valid.").small().color(theme::p().good));
                 } else {
-                    ui.label(RichText::new("The content of <data> does not look valid.").small().color(theme::p().bad));
+                    ui.label(RichText::new("<data> does not hold anything that looks like a mod yet.").small().color(theme::p().bad));
                 }
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked() {
                             cancel = true;
                         }
-                        if ui.add(theme::button(theme::Kind::Regular, "OK")).on_hover_text("Copies the ticked files into the mods folder. The game Data folder is not used.").clicked() {
+                        if ui.add(theme::button(theme::Kind::Regular, "OK")).on_hover_text("Copies the ticked files into the mods folder.").clicked() {
                             ok = true;
                         }
                     });
@@ -8276,7 +8276,7 @@ impl App {
                 *act = Some(ModAct::Separator(index, false));
                 ui.close();
             }
-            if ui.add(theme::button(theme::Kind::Regular, "Make mod below")).on_hover_text("Turns loose files in Overwrite into a mod under this row. The game folder is not used.").clicked() {
+            if ui.add(theme::button(theme::Kind::Regular, "Make mod below")).on_hover_text("Makes a mod from the files in Overwrite, under this row.").clicked() {
                 *act = Some(ModAct::MakeBelow(index));
                 ui.close();
             }
@@ -8285,7 +8285,7 @@ impl App {
                 ui.close();
             }
             Self::fold_all_items(ui, fold_all, act);
-            if ui.add(theme::button(theme::Kind::Regular, "Colour…")).on_hover_text("This separator's own colour. Default is the page's gold.").clicked() {
+            if ui.add(theme::button(theme::Kind::Regular, "Colour…")).on_hover_text("This separator's own colour. Default is the launcher's own.").clicked() {
                 *act = Some(ModAct::Colour(index));
                 ui.close();
             }
@@ -8358,15 +8358,15 @@ impl App {
             *act = Some(ModAct::Tags(index));
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Make mod below")).on_hover_text("Turns loose files in Overwrite into a mod under this row. The game folder is not used.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Make mod below")).on_hover_text("Makes a mod from the files in Overwrite, under this row.").clicked() {
             *act = Some(ModAct::MakeBelow(index));
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Separator above")).on_hover_text("A named line in the mod list. Not a mod.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Separator above")).on_hover_text("A heading in the list, to group mods under.").clicked() {
             *act = Some(ModAct::Separator(index, true));
             ui.close();
         }
-        if ui.add(theme::button(theme::Kind::Regular, "Separator below")).on_hover_text("A named line in the mod list. Not a mod.").clicked() {
+        if ui.add(theme::button(theme::Kind::Regular, "Separator below")).on_hover_text("A heading in the list, to group mods under.").clicked() {
             *act = Some(ModAct::Separator(index, false));
             ui.close();
         }
@@ -8764,15 +8764,15 @@ impl App {
             *act = Some(ProfileAct::Open);
             ui.close();
         }
-        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies its lists. A dropped folder is left as it was.").clicked() {
+        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Makes a copy of this profile, with its mod list and load order.").clicked() {
             *act = Some(ProfileAct::Duplicate);
             ui.close();
         }
-        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Rename to the typed name")).on_hover_text("Uses the name in the box. A dropped folder is left as it was.").clicked() {
+        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Rename to the typed name")).on_hover_text("Gives this profile the name in the box.").clicked() {
             *act = Some(ProfileAct::Rename);
             ui.close();
         }
-        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Delete…")).on_hover_text("Removes this profile folder. Mod folders stay.").clicked() {
+        if ui.add_enabled(owned, theme::button(theme::Kind::Regular, "Delete…")).on_hover_text("Deletes this profile's mod list and load order. The mods stay.").clicked() {
             *act = Some(ProfileAct::DeleteAsk);
             ui.close();
         }
@@ -8820,7 +8820,7 @@ impl App {
         };
         let Some(home) = self.home.clone() else { return };
         if !self.profile_owned(&from) {
-            self.message = Some(("That profile is only read. It was not copied.".into(), true));
+            self.message = Some(("That profile can only be read, so it was not copied.".into(), true));
             return;
         }
         let current = self.profile_pick.clone().unwrap_or_default();
@@ -8858,7 +8858,7 @@ impl App {
         };
         let Some(home) = self.home.clone() else { return };
         if !self.profile_owned(&from) {
-            self.message = Some(("That profile is only read. It was not renamed.".into(), true));
+            self.message = Some(("That profile can only be read, so it was not renamed.".into(), true));
             return;
         }
         let name = match Self::profile_folder_name(&self.profile_name) {
@@ -8902,7 +8902,7 @@ impl App {
         let Some(home) = self.home.clone() else { return };
         self.profile_delete_ask = false;
         if !self.profile_owned(&dir) {
-            self.message = Some(("That profile is only read. It was not deleted.".into(), true));
+            self.message = Some(("That profile can only be read, so it was not deleted.".into(), true));
             return;
         }
         match Self::remove_profile_dir(&dir, how) {
@@ -8910,7 +8910,7 @@ impl App {
                 let parent = home.root.join("profiles");
                self.profile_choices = Self::profile_folders(&parent);
                 self.profile_pick = None;
-                self.message = Some((format!("{} Mod folders were left.", how.said("that profile")), false));
+                self.message = Some((format!("{} The mods stay.", how.said("that profile")), false));
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -8932,7 +8932,7 @@ impl App {
                 if name_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.ask_new_profile();
                 }
-                if ui.add(theme::button(theme::Kind::Regular, "Add profile")).on_hover_text("Saves this mod list and load order under that name, in the profiles folder next to mods. Nothing is copied into Data.").clicked() {
+                if ui.add(theme::button(theme::Kind::Regular, "Add profile")).on_hover_text("Saves your mod list and load order as a profile with that name.").clicked() {
                     self.ask_new_profile();
                 }
             });
@@ -8973,19 +8973,19 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let picked = self.profile_pick.is_some();
-                if ui.add_enabled(picked, theme::button(theme::Kind::Regular, "Load")).on_hover_text("Puts that profile's mod list and load order on the page. Files stay in the mods folder.").clicked() {
+                if ui.add_enabled(picked, theme::button(theme::Kind::Regular, "Load")).on_hover_text("Switches to that profile's mod list and load order.").clicked() {
                     load = true;
                 }
                 if ui.add_enabled(picked, theme::button(theme::Kind::Regular, "Open folder")).clicked() {
                     act = Some(ProfileAct::Open);
                 }
-                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Copies its lists. A dropped folder is left as it was.").clicked() {
+                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Duplicate")).on_hover_text("Makes a copy of this profile, with its mod list and load order.").clicked() {
                     act = Some(ProfileAct::Duplicate);
                 }
-                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Rename to the typed name")).on_hover_text("Uses the name in the box. A dropped folder is left as it was.").clicked() {
+                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Rename to the typed name")).on_hover_text("Gives this profile the name in the box.").clicked() {
                     act = Some(ProfileAct::Rename);
                 }
-                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Delete…")).on_hover_text("Removes this profile folder. Mod folders stay.").clicked() {
+                if ui.add_enabled(pick_owned, theme::button(theme::Kind::Regular, "Delete…")).on_hover_text("Deletes this profile's mod list and load order. The mods stay.").clicked() {
                     act = Some(ProfileAct::DeleteAsk);
                 }
             });
@@ -9018,7 +9018,7 @@ impl App {
                     Ok(()) => {
                         self.mods_dirty = false;
                         self.saved_lists = self.lists_text();
-                        self.message = Some(("That profile is only read. The home lists were saved. Nothing was linked into Data.".into(), false));
+                        self.message = Some(("That profile can only be read, so your lists were saved as the launcher's own instead.".into(), false));
                     }
                     Err(e) => self.message = Some((e, true)),
                 }
@@ -9030,7 +9030,7 @@ impl App {
                 Ok(()) => {
                     self.mods_dirty = false;
                     self.saved_lists = self.lists_text();
-                    self.message = Some(("Lists saved in the launcher home. No profile is open. Nothing was linked into Data.".into(), false));
+                    self.message = Some(("Lists saved. No profile is open.".into(), false));
                 }
                 Err(e) => self.message = Some((e, true)),
             }
@@ -9074,7 +9074,7 @@ impl App {
             return;
         }
         if dir.exists() && !self.profile_owned(&dir) {
-            self.message = Some(("That profile is only read. It was not written.".into(), true));
+            self.message = Some(("That profile can only be read, so it was not changed.".into(), true));
             return;
         }
         if self.mods.is_some() {
@@ -9105,7 +9105,7 @@ impl App {
         self.mods_dirty = false;
         self.remember_profile(name);
         self.log_mod(&format!("saved profile {name}"));
-        self.message = Some((format!("Saved profile {name} next to the mods folder. Nothing was copied into Data."), false));
+        self.message = Some((format!("Saved the profile {name}."), false));
     }
 
     fn write_profile_side(&self, dir: &Path) -> Result<(), String> {
@@ -9221,7 +9221,7 @@ impl App {
         self.mods_dirty = false;
         self.remember_profile(&name);
         self.log_mod(&format!("loaded profile {name}"));
-        self.message = Some((format!("Loaded {name}: {folders} mods in the list, {missing} missing from the mods folder. Nothing was linked or copied."), false));
+        self.message = Some((format!("Loaded {name}: {folders} mods in the list, {missing} missing from the mods folder."), false));
     }
 
     /// The mod folder named `name`: beside the profile, in the mods folder, or inside a folder there.
@@ -10129,7 +10129,7 @@ impl App {
                 self.adopt_new_plugins();
                 self.log_mod(&format!("installed {name} from overwrite"));
                 let where_ = if bottom { "at the bottom of the list" } else { "under this row" };
-                self.message = Some((format!("Made {name} {where_}. The game folder was not used. Rename it from the menu if you want another name."), false));
+                self.message = Some((format!("Made {name} {where_}. Right-click it to rename it."), false));
             }
             Ok(false) => self.message = Some(("Overwrite has no movable files outside GameRoot.".into(), true)),
             Err(e) => self.message = Some((format!("{}: {e}", dir.display()), true)),
@@ -10223,7 +10223,7 @@ impl App {
         self.profile_pick = Some(name.clone());
         self.profile_name = name.clone();
         self.load_chosen_profile();
-        self.message = Some((format!("Restored {label} into profile {name}. Nothing was linked."), false));
+        self.message = Some((format!("Restored {label} as the profile {name}."), false));
     }
 
     /// A mod list as on and off folders. Separators are skipped. The test reads a saved profile this way.
@@ -10516,14 +10516,14 @@ impl App {
             self.answer_backup_cut(delete);
         } else if !open {
             self.backup_cut = None;
-            self.message = Some(("The backup cap was left as it is. Nothing was deleted.".into(), false));
+            self.message = Some(("The number of backups was not changed, and nothing was deleted.".into(), false));
         }
     }
 
     fn answer_backup_cut(&mut self, delete: bool) {
         let Some(n) = self.backup_cut.take() else { return };
         if !delete {
-            self.message = Some(("The backup cap was left as it is. Nothing was deleted.".into(), false));
+            self.message = Some(("The number of backups was not changed, and nothing was deleted.".into(), false));
             return;
         }
         let Some(home) = self.home.clone() else { return };

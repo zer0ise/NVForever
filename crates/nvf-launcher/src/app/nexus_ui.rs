@@ -290,7 +290,7 @@ impl App {
             let text = if n > 1 { format!("Fetch {n} mod names…") } else { "Fetch mod name…".into() };
             let mut tip = "Gets the mod's name from its page on Nexus, to use in place of its download's name.".to_string();
             if left > 0 {
-                tip += &format!("\n{} picked without a Nexus ID: left out.", many(left, "mod"));
+                tip += &format!("\n{} selected without a Nexus ID: left out.", many(left, "mod"));
             }
             item(ui, &text, &tip, NexusAct::Name(name.into()));
         }
@@ -521,12 +521,12 @@ impl App {
             ui.add_space(4.0);
             let enter = super::ask_boxes::text_line(ui, "box-nexus-number-text", &mut self.nexus.number, "Its number on Nexus, or the address of its page on any site", f32::INFINITY);
             if had {
-                ui.label(small("Leave it empty to take it away."));
+                ui.label(small("Leave it empty to remove it."));
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(small("Or, if you made it yourself:"));
-                let text = if own.len() > 1 { format!("Homebrew: all {} picked", own.len()) } else { "Homebrew mod".into() };
+                let text = if own.len() > 1 { format!("Homebrew: all {} selected", own.len()) } else { "Homebrew mod".into() };
                 homebrew = ui.add(theme::button(theme::Kind::Regular, text)).on_hover_text("Your own mod, with no page to open. The Nexus ID column says Homebrew.").clicked();
             });
             ui.add_space(4.0);
@@ -555,7 +555,7 @@ impl App {
                         Some(Given::Number(_)) => "Nexus ID saved.".into(),
                         Some(Given::Page(url)) => format!("Page saved. Right-click the mod, Open on {}.", resources::site_of(url)),
                         Some(Given::Homebrew) => format!("Marked {name} as Homebrew."),
-                        None => "Taken away.".into(),
+                        None => "Removed.".into(),
                     }, false));
                     if given && self.nexus.number_names && !running && !page {
                         self.fetch_names(vec![name], ctx);
@@ -669,7 +669,7 @@ impl App {
             let ended = match check.rx.try_recv() {
                 Err(TryRecvError::Empty) => None,
                 Ok(found) => Some(found),
-                Err(TryRecvError::Disconnected) => Some(Err("The look for updates stopped unexpectedly. Try again.".into())),
+                Err(TryRecvError::Disconnected) => Some(Err("The update check stopped unexpectedly. Try again.".into())),
             };
             if let Some(found) = ended {
                 let began = check.began;

@@ -83,7 +83,7 @@ impl App {
         let known = std::fs::read_to_string(home.root.join(new_files::FILE)).ok().and_then(|t| new_files::read(&t));
         let Some((stamp, was)) = known else {
             self.message = Some(match self.keep_data_files() {
-                Ok(()) => ("The launcher now knows what is in Data. What comes in after this can be found here.".into(), false),
+                Ok(()) => ("The launcher has noted what is in the Data folder now. Anything new after this shows up here.".into(), false),
                 Err(e) => (e, true),
             });
             return;
@@ -188,7 +188,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 no = ui.add_enabled(!busy, theme::button(theme::Kind::Regular, "Cancel")).clicked();
                 yes |= ui.add_enabled(!busy, gold_button(if busy { "Copying…" } else { "Make the mod" }, !busy)).clicked();
-                never = ui.add_enabled(!busy, theme::button(theme::Kind::Regular, "Don't show these again")).on_hover_text("They stay where they are. Only what comes in after this is shown next time.").clicked();
+                never = ui.add_enabled(!busy, theme::button(theme::Kind::Regular, "Don't show these again")).on_hover_text("The files stay where they are. Next time you only see newer ones.").clicked();
             });
         });
         if busy {
