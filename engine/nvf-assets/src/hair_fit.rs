@@ -45,6 +45,19 @@ pub struct Shell {
     cells: Vec<f32>,
 }
 
+/// The directions looked at around one: how far aside on two axes, and how many times the
+/// headwear's distance there is the room here.
+fn around() -> [[f32; 3]; RINGS * SPOKES] {
+    std::array::from_fn(|i| {
+        let (ring, k) = (i / SPOKES + 1, i % SPOKES);
+        // The first ring is the headwear itself: its cells are as coarse as that.
+        let past = (ring - 1) as f32 / (RINGS - 1) as f32;
+        let (s, c) = (std::f32::consts::TAU * (k as f32 + 0.5 * (ring % 2) as f32) / SPOKES as f32).sin_cos();
+        let aside = (EASE * ring as f32 / RINGS as f32).tan();
+        [c * aside, s * aside, 1.0 + past * past]
+    })
+}
+
 /// The cell of the direction `d`.
 fn cell(d: Vec3) -> usize {
     let a = d.abs();
@@ -97,20 +110,9 @@ impl Shell {
 
     /// The room for hair in the direction `d` (a unit vector): up to the headwear there, and
     /// opening out past its edge.
-    fn room(&self, d: Vec3) -> f32 {
-        let mut room = self.cells[cell(d)];
+    fn room(&self, d: Vec3, around: &[[f32; 3]; RINGS * SPOKES]) -> f32 {
         let (x, y) = d.any_orthonormal_pair();
-        for ring in 1..=RINGS {
-            let angle = EASE * ring as f32 / RINGS as f32;
-            // The first ring is the headwear itself: its cells are as coarse as that.
-            let past = (ring - 1) as f32 / (RINGS - 1) as f32;
-            for k in 0..SPOKES {
-                let (s, c) = (std::f32::consts::TAU * (k as f32 + 0.5 * (ring % 2) as f32) / SPOKES as f32).sin_cos();
-                let r = self.cells[cell(d + (x * c + y * s) * angle.tan())];
-                room = room.min(r * (1.0 + past * past));
-            }
-        }
-        room - GAP
+        around.iter().fold(self.cells[cell(d)], |room, &[u, v, more]| room.min(self.cells[cell(d + x * u + y * v)] * more)) - GAP
     }
 
     /// Draw in what comes through the headwear, down to `scalp` (the head measured the same
@@ -121,12 +123,15 @@ impl Shell {
         if self.is_empty() || !back.is_finite() {
             return 0;
         }
+        // No hair nearer than this is touched, whatever its direction.
+        let near = (self.cells.iter().copied().fold(f32::INFINITY, f32::min) - GAP) * (1.0 - SOFT);
+        let around = around();
         let mut moved = 0;
         for p in points {
             let at = to_head.transform_point3(Vec3::from(*p)) - SKULL;
             let r = at.length();
-            let Some(d) = at.try_normalize() else { continue };
-            let room = self.room(d);
+            let Some(d) = at.try_normalize().filter(|_| r > near) else { continue };
+            let room = self.room(d, &around);
             let soft = room * SOFT;
             let over = r - (room - soft);
             if room.is_infinite() || over <= 0.0 {
