@@ -146,6 +146,13 @@ pub fn clear(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// After every change is dealt with: they are not asked about again, even when the copies can't be
+/// thrown away yet.
+pub fn finish(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(STARTED));
+    let _ = clear(dir);
+}
+
 fn started(dir: &Path) -> Vec<Started> {
     let text = std::fs::read_to_string(dir.join(STARTED)).unwrap_or_default();
     let line = |l: &str| {
@@ -285,7 +292,7 @@ mod tests {
         std::fs::write(&items[1].from, plugin(0, "newer")).unwrap();
         std::fs::write(data.join("Zed.esp"), plugin(0, "edited too")).unwrap();
         assert!(changes(&dir).iter().any(|c| c.kind == Kind::Back(items[1].clone(), true)));
-        clear(&dir).unwrap();
+        finish(&dir);
         assert!(!data.exists() && changes(&dir).is_empty() && dir.join("not saved").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }

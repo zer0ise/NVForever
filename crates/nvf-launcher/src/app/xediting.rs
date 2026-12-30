@@ -165,7 +165,7 @@ impl App {
                         Kind::Back(item, true) => format!("Changed, and so was the one in {} while xEdit was open. Yours replaces it.", item.owner),
                         Kind::OfGame => "One of the game's own. Yours becomes a mod, and the game's folder stays as it is.".to_string(),
                         Kind::New => "New. Becomes a mod of its own, switched on.".to_string(),
-                        Kind::Other => "New. Goes into a mod called xEdit output.".to_string(),
+                        Kind::Other => "New. Goes into a mod called xEdit output, with the date.".to_string(),
                     };
                     ui.indent(&change.file, |ui| ui.add(egui::Label::new(small(said)).wrap()));
                     ui.add_space(4.0);
@@ -182,7 +182,7 @@ impl App {
             });
         });
         if save {
-            match self.save_xedit(&found) {
+            match self.save_xedit(&mut found) {
                 Ok(said) => {
                     self.box_error = None;
                     self.message = Some((said, false));
@@ -196,49 +196,59 @@ impl App {
         self.xediting.found = Some(found);
     }
 
-    fn save_xedit(&mut self, found: &[(Change, bool)]) -> Result<String, String> {
+    /// Saves what is ticked and puts the rest aside. What is done leaves `found`, so after an error a
+    /// second press goes on from there.
+    fn save_xedit(&mut self, found: &mut Vec<(Change, bool)>) -> Result<String, String> {
         if self.running() {
             return Err("The game is running: close it first.".into());
         }
-        let (Some(home), game) = (self.home.clone(), self.game()) else { return Ok(String::new()) };
-        let (dir, mods, stamp) = (home.root.join(xedit::DIR), home.mods(), backup_stamp());
-        let mut made: Vec<String> = Vec::new();
-        let mut output = None;
+        let Some(home) = self.home.clone() else { return Ok(String::new()) };
+        let (dir, stamp) = (home.root.join(xedit::DIR), backup_stamp());
         let mut saved = Vec::new();
-        for (change, on) in found {
-            if !on {
-                xedit::put_aside(&dir, change, &stamp)?;
-                continue;
+        let mut done = Ok(());
+        while let Some((change, on)) = found.first() {
+            done = if *on { self.save_one(&home, &dir, change, &stamp) } else { xedit::put_aside(&dir, change, &stamp) };
+            if done.is_err() {
+                break;
             }
-            let stem = Path::new(&change.file).file_stem().map_or_else(|| "xEdit".into(), |s| s.to_string_lossy().into_owned());
-            let owner = match &change.kind {
-                Kind::Back(item, _) => item.owner.clone(),
-                Kind::OfGame => self.free_mod_name(&home, &format!("{stem} - edited")),
-                Kind::New => self.free_mod_name(&home, &stem),
-                Kind::Other => output.get_or_insert_with(|| self.free_mod_name(&home, "xEdit output")).clone(),
-            };
-            let to = match &change.kind {
-                Kind::Back(item, _) => item.from.clone(),
-                _ => mods.join(&owner).join(&change.file),
-            };
-            guard_write(&to, game.as_ref()).map_err(|e| e.to_string())?;
-            xedit::keep(&dir, change, &to, &dir.join("backups").join(&stamp).join(&owner).join(&change.file))?;
-            self.log_mod(&format!("saved {} from xEdit into {owner}", change.file));
-            if !matches!(change.kind, Kind::Back(..)) && !made.contains(&owner) {
-                self.mod_rows.push(ModRow::module(owner.clone(), true));
-                made.push(owner);
+            let (change, on) = found.remove(0);
+            if on {
+                saved.push(change.file);
             }
-            saved.push(change.file.as_str());
         }
-        xedit::clear(&dir)?;
         self.adopt_new_plugins();
-        // Their headers may have other masters now.
+        // Their headers may name other masters now.
         self.master_cache.clear();
         (self.master_key, self.master_files_key) = (None, None);
+        done?;
+        xedit::finish(&dir);
         Ok(match saved.as_slice() {
             [] => "Nothing saved. What you made is in the xedit folder, under not saved.".into(),
             [one] => format!("Saved {one} from xEdit."),
             all => format!("Saved {} files from xEdit.", all.len()),
         })
+    }
+
+    fn save_one(&mut self, home: &EngineHome, dir: &Path, change: &Change, stamp: &str) -> Result<(), String> {
+        let stem = Path::new(&change.file).file_stem().map_or_else(|| "xEdit".into(), |s| s.to_string_lossy().into_owned());
+        let (owner, to) = match &change.kind {
+            Kind::Back(item, _) => (item.owner.clone(), item.from.clone()),
+            kind => {
+                let owner = match kind {
+                    Kind::OfGame => self.free_mod_name(home, &format!("{stem} - edited")),
+                    Kind::Other => format!("xEdit output {stamp}"),
+                    _ => self.free_mod_name(home, &stem),
+                };
+                let to = home.mods().join(&owner).join(&change.file);
+                (owner, to)
+            }
+        };
+        guard_write(&to, self.game().as_ref()).map_err(|e| e.to_string())?;
+        xedit::keep(dir, change, &to, &dir.join("backups").join(stamp).join(&owner).join(&change.file))?;
+        self.log_mod(&format!("saved {} from xEdit into {owner}", change.file));
+        if !matches!(change.kind, Kind::Back(..)) && !self.mod_rows.iter().any(|r| r.name == owner) {
+            self.mod_rows.push(ModRow::module(owner, true));
+        }
+        Ok(())
     }
 }

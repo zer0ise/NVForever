@@ -217,6 +217,16 @@ const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
 /// build id (`20261212.1`): what its updater compares, names kept versions by and shows
 /// through [`shown_version`] (docs/design/nightly-channel.md §5, §7).
 fn version() -> &'static str {
+    // A launcher of the player's own, under another name: updates are the game's alone, so the
+    // version is that of the game beside it.
+    static BESIDE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let beside = BESIDE.get_or_init(|| {
+        let exe = update::own_launcher(&std::env::current_exe().ok()?)?;
+        Some(update::read_manifest(exe.parent()?)?.version)
+    });
+    if let Some(version) = beside {
+        return version;
+    }
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| {
         let built = nvf_build::build_id().filter(|id| news::is_build_id(id)).unwrap_or(env!("CARGO_PKG_VERSION"));

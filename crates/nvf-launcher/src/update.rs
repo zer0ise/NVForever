@@ -35,6 +35,13 @@ pub fn launcher_exe() -> String {
     format!("nvforever-launcher{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// `exe` when it is a launcher under another name than the release's. The archive has no such file,
+/// so an update changes everything but it, and it is the one to start again.
+pub fn own_launcher(exe: &Path) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?.to_lowercase();
+    (name.starts_with("nvforever-launcher-") && !name.contains("-old")).then(|| exe.to_path_buf())
+}
+
 /// The archive's programs that must not be running while they are replaced (the launcher
 /// itself is renamed aside while it runs, which every system allows).
 pub fn programs() -> [String; 3] {
@@ -1056,7 +1063,8 @@ pub fn roll_back(install: &Path, current: &str, game: Option<&GameInstall>) -> R
 
 /// Start the launcher now in `install` (the new one, after a swap) and say why.
 pub fn restart(install: &Path, why: &str) -> std::io::Result<()> {
-    std::process::Command::new(install.join(launcher_exe())).arg(why).current_dir(install).spawn().map(|_| ())
+    let own = std::env::current_exe().ok().and_then(|exe| own_launcher(&exe)).filter(|exe| exe.parent().is_some_and(|dir| same_folder(dir, install)));
+    std::process::Command::new(own.unwrap_or_else(|| install.join(launcher_exe()))).arg(why).current_dir(install).spawn().map(|_| ())
 }
 
 #[cfg(test)]
@@ -1182,6 +1190,26 @@ mod tests {
         }
         #[cfg(windows)]
         assert_eq!(safe_rel(Path::new(r"C:\Windows\x")), None);
+    }
+
+    #[test]
+    fn a_launcher_of_the_players_own_stays() {
+        let own = Path::new("/g/nightly/nvforever-launcher-builtin.exe");
+        assert_eq!(own_launcher(own), Some(own.to_path_buf()));
+        assert_eq!(own_launcher(Path::new("/g/nightly").join(launcher_exe()).as_path()), None);
+        let install = tmp("own");
+        fixture_install(&install, "0.7.0");
+        put(&install.join("nvforever-launcher-builtin.exe"), "mine");
+        let payload = install.join("payload");
+        put(&payload.join(launcher_exe()), "theirs");
+        put(&payload.join(&programs()[0]), "new game");
+        let files = vec![PathBuf::from(launcher_exe()), PathBuf::from(&programs()[0])];
+        let old = read_manifest(&install);
+        let p = plan(&install, &files, |p| p.exists(), old.as_ref(), "0.7.0", "0.8.0").unwrap();
+        apply(&install, &payload, &p, None).unwrap();
+        assert_eq!(read(&install.join("nvforever-launcher-builtin.exe")), "mine");
+        assert_eq!(read(&install.join(&programs()[0])), "new game");
+        let _ = fs::remove_dir_all(&install);
     }
 
     #[test]
