@@ -139,7 +139,7 @@ impl App {
         self.xediting.found.is_some()
     }
 
-    pub(super) fn poll_xedit(&mut self) {
+    pub(super) fn poll_xedit(&mut self, ctx: &egui::Context) {
         let Some(step) = self.xediting.job.as_ref().and_then(|rx| match rx.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => None,
             Ok(step) => Some(step),
@@ -157,7 +157,10 @@ impl App {
                 match result {
                     Err(e) => self.message = Some((e, true)),
                     Ok(found) => {
-                        if !self.ask_about(found) {
+                        if self.ask_about(found) {
+                            // The question is behind other windows otherwise, the game's too.
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        } else {
                             self.clear_xedit();
                             self.message = Some(("xEdit closed. Nothing was changed.".into(), false));
                         }
@@ -201,6 +204,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.add(egui::Label::new(small("Old versions go to the backups folder, and what you untick goes to the not saved folder. Both are in the xedit folder, beside your settings.")).wrap());
+            let wait = self.wait_for_game(ui);
             self.box_error_line(ui);
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -211,7 +215,7 @@ impl App {
                     1 => "Save 1 file".to_string(),
                     n => format!("Save {n} files"),
                 };
-                save = ui.add(gold_button(&words, true)).clicked();
+                save = ui.add_enabled(!wait, gold_button(&words, !wait)).clicked();
             });
         });
         if save {
@@ -250,9 +254,7 @@ impl App {
             }
         }
         self.adopt_new_plugins();
-        // Their headers may name other masters now.
-        self.master_cache.clear();
-        (self.master_key, self.master_files_key) = (None, None);
+        self.plugins_changed();
         done?;
         self.clear_xedit();
         Ok(match saved.as_slice() {

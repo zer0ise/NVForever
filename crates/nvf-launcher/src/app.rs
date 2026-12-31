@@ -42,6 +42,7 @@ mod themes;
 mod toolbar;
 mod upkeep;
 mod xediting;
+mod xfixing;
 pub use parts::default_icon;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -515,6 +516,7 @@ pub struct App {
     flag_box: Option<String>,
     upkeep: upkeep::Upkeep,
     xediting: xediting::XEditing,
+    xfixing: xfixing::XFixing,
     sorting: sorting::Sorting,
     /// Top Model's page, while it is open over the mod list.
     compare: Option<compare::Compare>,
@@ -1198,6 +1200,8 @@ enum PluginAct {
     Lock(usize),
     /// Hold it at the bottom, or let it go.
     Anchor(usize),
+    /// Open xFix at it.
+    XFix(String),
 }
 
 /// What a right-click on a profile asked for.
@@ -1345,6 +1349,7 @@ impl App {
             flag_box: None,
             upkeep: Default::default(),
             xediting: Default::default(),
+            xfixing: Default::default(),
             sorting: Default::default(),
             compare: None,
             mods_split: MODS_SPLIT_DEFAULT,
@@ -6997,13 +7002,14 @@ impl App {
         let left_out = crate::modlist::plugins_left_out(&checks);
         let active = self.mods.as_ref().map(|l| l.entries.iter().filter(|e| e.active).count()).unwrap_or(0);
         // The number is how many plugins are on. There is no slot cap.
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Load order").small().color(theme::p().accent_text)).on_hover_text("Right-click a plugin. An ESM is a master and should sit above the plugins that need it.");
             ui.label(RichText::new(active.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins that are enabled.");
             if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
                 self.open_sort(false);
             }
             self.xedit_button(ui);
+            self.xfix_button(ui);
             if left_out > 0 {
                 warn_mark(ui, theme::p().bad);
                 ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))
@@ -7119,6 +7125,7 @@ impl App {
         let fixed = is_base.iter().take_while(|b| **b).count();
         let mut moved: Option<(usize, usize)> = None;
         let mut menu: Option<PluginAct> = None;
+        let mut fix: Option<String> = None;
         let thin = self.compact;
         let view_w = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(120.0);
         egui::ScrollArea::both().id_salt("plugin-rows").auto_shrink([false, false]).show(ui, |ui| {
@@ -7323,6 +7330,7 @@ impl App {
                         }
                         open_at = origins_now.get(index).cloned().flatten();
                     }
+                    PluginAct::XFix(name) => fix = Some(name),
                     PluginAct::Copy(name) => self.message = Some((format!("Copied {name}."), false)),
                     PluginAct::Lock(index) => {
                         if let Some(name) = list.entries.get(index).map(|e| e.name.clone()) {
@@ -7412,6 +7420,9 @@ impl App {
                 self.plugin_pins.order_as(list.entries.iter().map(|e| e.name.as_str()));
             }
             self.mods_dirty = true;
+        }
+        if let Some(name) = fix {
+            self.open_xfix(Some(&name));
         }
         if let Some(origin) = open_at {
             self.open_origin(&origin);
@@ -8658,6 +8669,7 @@ impl App {
                 }
                 self.skipped_follows(&from, &to);
                 let _ = crate::top_model::mod_renamed(&home.root, &from, &to);
+                let _ = crate::edits::mod_renamed(&home.root, &from, &to);
                 let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.forget_mod_plugins(&from);
                 self.mod_rows[index].name = to.clone();
@@ -8833,6 +8845,10 @@ impl App {
         }
         if ui.add_enabled(!base, theme::button(theme::Kind::Regular, "Disable all")).on_hover_text("Turns off every plugin except FalloutNV.esm.").clicked() {
             *act = Some(PluginAct::All(false));
+            ui.close();
+        }
+        if ui.add_enabled(!base && has_origin, theme::button(theme::Kind::Regular, "xFix…")).on_hover_text("Takes masters out of this plugin, such as those of a mod you removed.").clicked() {
+            *act = Some(PluginAct::XFix(name.to_string()));
             ui.close();
         }
         if ui.add_enabled(has_origin, theme::button(theme::Kind::Regular, "Open Origin in Explorer")).on_hover_text("Opens the folder the Origin column names.").clicked() {

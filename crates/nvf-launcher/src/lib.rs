@@ -42,6 +42,10 @@ pub mod launch;
 #[cfg(any(feature = "desktop", feature = "mobile"))]
 mod minidump;
 #[cfg(feature = "desktop")]
+mod edits;
+#[cfg(feature = "desktop")]
+mod masters;
+#[cfg(feature = "desktop")]
 mod model_draw;
 #[cfg(feature = "desktop")]
 mod model_read;

@@ -33,7 +33,7 @@ pub(super) fn buttons(ui: &mut egui::Ui, yes: &str, no: &str) -> (bool, bool) {
 impl App {
     /// Draws the open question, one at a time, or the running install.
     pub(super) fn ask_boxes(&mut self, ctx: &egui::Context) {
-        self.poll_xedit();
+        self.poll_xedit(ctx);
         if self.install_job.is_some() {
             self.install_box(ctx);
         } else if self.root_ask.is_some() {
@@ -72,6 +72,8 @@ impl App {
             self.sort_box(ctx);
         } else if self.xediting.asks() {
             self.xedit_box(ctx);
+        } else if self.xfixing.asks() {
+            self.xfix_box(ctx);
         } else if self.upkeep.asks() {
             self.upkeep_box(ctx);
         } else {
@@ -89,6 +91,17 @@ impl App {
             _ => None,
         };
         self.box_error.is_none()
+    }
+
+    /// Says that the game is open, for a box whose button waits until it is closed. True while it is.
+    pub(super) fn wait_for_game(&mut self, ui: &mut egui::Ui) -> bool {
+        let open = self.running();
+        if open {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new("The game is open. Close it and you can save here. Nothing is lost while you do.").color(theme::p().caution())).wrap());
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        open
     }
 
     pub(super) fn box_error_line(&self, ui: &mut egui::Ui) {

@@ -13,7 +13,7 @@ required-features = ["desktop"]
 [features]
 default = ["desktop"]
 desktop = [
-    "dep:fnv-bsa", "dep:fnv-dds", "dep:fnv-nif", "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
+    "dep:fnv-bsa", "dep:fnv-dds", "dep:fnv-esm", "dep:fnv-nif", "dep:nvf-dlss-files", "dep:uuid", "dep:eframe", "dep:egui_extras", "dep:image",
     "dep:egui_commonmark", "dep:ureq", "dep:sha2", "dep:zip", "dep:tar", "dep:flate2",
     "dep:rfd", "dep:windows-sys", "dep:winit", "dep:winresource", "dep:trash", "dep:bytemuck",
     "dep:sevenz-rust2", "dep:rustix",
@@ -40,6 +40,8 @@ fnv-bsa = { path = "../fnv-bsa", optional = true }
 fnv-dds = { path = "../fnv-dds", optional = true }
 # Models on Top Model's page (src/model_read.rs).
 fnv-nif = { path = "../fnv-nif", optional = true }
+# Plugins read and written whole for xFix (src/masters.rs).
+fnv-esm = { path = "../fnv-esm", optional = true }
 # The languages NVForever's own words come in (the Language list), as the game reads them.
 fnv-util = { path = "../fnv-util" }
 # The game's settings menu: its tabs, categories and row order, and the menu file it writes
