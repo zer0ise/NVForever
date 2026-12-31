@@ -321,6 +321,23 @@ const TOPICS: &[Topic] = &[
         ],
     ),
     (
+        "Changing a model",
+        "Fixing a model in Top Model, NifSkope or Outfit Studio, and putting it back.",
+        &[
+            ("How do I start?", "Open Top Model, find the model, and press NifSkope or BodySlide under the copy you want to change. The first time, you're asked how you want to do it."),
+            ("What can I do in Top Model?", "Hide a piece, swap a texture for another one you have, and move or size a piece. The picture changes as you go. Nothing reaches your mod until you press Save."),
+            ("When do I need NifSkope?", "For anything else inside a model. It's a free program. Tell the launcher where NifSkope.exe is, or press Get it. The launcher opens a copy of the model in it, with its textures."),
+            ("What is the BodySlide button for?", "It opens the model in Outfit Studio, which comes with BodySlide. There you push and pull the shape, for clipping or a body that doesn't fit. Building bodies from sliders isn't in the launcher yet."),
+            ("How do I get my changes back into the game?", "Save in the program over the same file, not under a new name. Come back to Top Model and press Use my changes. If you closed the launcher meanwhile, open Top Model again and it's still waiting."),
+            ("How do I undo it?", "Press Model edits, at the top of Top Model. Every model you changed is there, with a Put back button. Do again brings your change back. Both versions are kept in the edits folder, beside your settings."),
+            ("Where does the change go?", "Into the mod the copy is from. If the model is in an archive, it becomes a file of that mod, and the archive isn't touched. A model of the game itself goes into a mod called Top Model edits."),
+            ("What if I update the mod?", "The update brings its own model, so your change is gone. Make it again, or keep the changed model in a mod of your own that sits lower in the list."),
+            ("How do I stop being asked?", "Tick Always do it this way. To change it, open Model edits and pick from the list beside the program's name."),
+            ("Why can't I move a piece of armour?", "It's worn, so the skeleton decides where it is. Change its shape in Outfit Studio instead."),
+            ("Outfit Studio says it can't load a skeleton", "BodySlide is set up for another game. Open its Settings, pick Fallout New Vegas, and try again."),
+        ],
+    ),
+    (
         "Conflicts and Top Model",
         "What a conflict is, when it matters, and how to pick by eye.",
         &[

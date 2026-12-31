@@ -12,6 +12,8 @@ use crate::{texture_view, viewer};
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 
+mod editing;
+
 /// The longest side of a texture on the page.
 const SIDE: u32 = 1024;
 /// Pictures and models kept in memory, and photographs kept on the disk.
@@ -257,6 +259,7 @@ pub(super) struct Compare {
     view: View,
     moved: f64,
     drawn: [Option<Drawn>; 2],
+    editing: editing::Editing,
 }
 
 fn many(n: usize, what: &str) -> String {
@@ -427,6 +430,7 @@ impl App {
             view: View::START,
             moved: -1.0,
             drawn: [None, None],
+            editing: editing::Editing::new(&home.root),
         });
     }
 
@@ -490,24 +494,30 @@ impl App {
             return;
         }
         let mut act = None;
-        self.compare_bar(ui, &mut c, running, &mut act);
+        ui.add_enabled_ui(!c.editing.busy(), |ui| self.compare_bar(ui, &mut c, running, &mut act));
         ui.add_space(4.0);
+        self.edit_strip(ui, &mut c);
         c.list();
         let room = ui.available_size();
         let left = (room.x * 0.26).clamp(200.0, 380.0);
         ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Min), |ui| {
             ui.allocate_ui_with_layout(Vec2::new(left, room.y), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left);
-                compare_list(ui, &mut c);
+                ui.add_enabled_ui(!c.editing.busy(), |ui| compare_list(ui, &mut c));
             });
             ui.separator();
             let rest = ui.available_size();
             ui.allocate_ui_with_layout(rest, Layout::top_down(Align::Min), |ui| {
                 ui.set_width(rest.x);
-                self.compare_pair(ui, &mut c, running, &mut act);
+                if c.editing.busy() {
+                    self.edit_page(ui, &mut c, running);
+                } else {
+                    self.compare_pair(ui, &mut c, running, &mut act);
+                }
             });
         });
         self.compare_sure(ui.ctx(), &mut c, &mut act);
+        self.edit_boxes(ui.ctx(), &mut c);
         if let Some(act) = act {
             self.compare_act(ui.ctx(), &mut c, act);
         }
@@ -595,6 +605,7 @@ impl App {
                 sure = Some(Sure::Hidden);
             }
             c.sure = sure.or(c.sure.take());
+            self.edits_button(ui, c);
             if c.again.is_some() {
                 ui.spinner();
                 ui.label(small("Looking for conflicts again…"));
@@ -667,12 +678,13 @@ impl App {
         let pair: Vec<Copy> = if copies.len() > 1 { vec![copies[0], copies[c.other]] } else { vec![copies[0]] };
         c.ask_pictures(&pair);
         let fight = c.fights.iter().find(|f| top::base(&f.key) == top::base(&key)).map(|f| f.mark);
-        let typing = ui.ctx().egui_wants_keyboard_input() || c.sure.is_some();
+        let typing = ui.ctx().egui_wants_keyboard_input() || c.sure.is_some() || c.editing.asks();
         let pressed = |ui: &egui::Ui, k: egui::Key| !typing && ui.input(|i| i.key_pressed(k));
         let room = ui.available_size();
         let gap = 10.0;
         let wide = ((room.x - gap) / 2.0).max(120.0);
-        let tall = (room.y - 128.0).max(120.0);
+        let model = top::is_model(&key);
+        let tall = (room.y - if model { 156.0 } else { 128.0 }).max(120.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for (n, copy) in pair.iter().enumerate() {
@@ -755,6 +767,9 @@ impl App {
                         }
                         ui.add(egui::Label::new(small(&words)).truncate()).on_hover_text(format!("{words}{missing}"));
                     });
+                    if model {
+                        self.edit_buttons(ui, c, copy, running);
+                    }
                 });
             }
         });

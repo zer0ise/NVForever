@@ -48,6 +48,8 @@ mod masters;
 #[cfg(feature = "desktop")]
 mod model_draw;
 #[cfg(feature = "desktop")]
+mod model_edit;
+#[cfg(feature = "desktop")]
 mod model_read;
 mod mod_archive;
 mod mod_flags;

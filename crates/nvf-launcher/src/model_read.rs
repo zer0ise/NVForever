@@ -178,7 +178,7 @@ pub struct Model {
     pub missing: Vec<String>,
 }
 
-fn schema() -> Result<&'static Schema, String> {
+pub fn schema() -> Result<&'static Schema, String> {
     static SCHEMA: OnceLock<Result<Schema, String>> = OnceLock::new();
     macro_rules! file {
         ($name:literal) => {

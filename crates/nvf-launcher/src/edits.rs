@@ -19,6 +19,9 @@ pub struct Edit {
     /// The mod, and the file in it with `/` between folders.
     pub owner: String,
     pub file: String,
+    /// The mod had no such file before.
+    #[serde(default)]
+    pub fresh: bool,
     #[serde(default)]
     pub undone: bool,
 }
@@ -58,21 +61,29 @@ fn save(home: &Path, all: &[Edit]) -> Result<(), String> {
 }
 
 /// Changes a file of a mod to `after`. `before` is what the change was made from: a file that is
-/// something else by now is left alone.
-pub fn make(home: &Path, mut edit: Edit, before: &[u8], after: &[u8]) -> Result<(), String> {
+/// something else by now is left alone. None: there is no file yet.
+pub fn make(home: &Path, mut edit: Edit, before: Option<&[u8]>, after: &[u8]) -> Result<(), String> {
+    edit.fresh = before.is_none();
     let mut all = read(home)?;
     let live = edit.live(home);
-    if std::fs::read(&live).map_err(at(&live))? != before {
+    let now = match std::fs::read(&live) {
+        Ok(b) => Some(b),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(at(&live)(e)),
+    };
+    if now.as_deref() != before {
         return Err(format!("{} changed in the meantime. Open it again and look once more.", edit.file));
     }
     // Two in the same second.
     let stamp = edit.id.clone();
     let mut n = 2;
     while home.join(DIR).join(&edit.id).exists() {
-        edit.id = format!("{stamp}-{n}");
+        edit.id = format!("{stamp}--{n}");
         n += 1;
     }
-    write(&edit.kept(home, true), before)?;
+    if let Some(before) = before {
+        write(&edit.kept(home, true), before)?;
+    }
     write(&edit.kept(home, false), after)?;
     // The list first: a stop in between leaves a change that can be put back to what it is.
     all.push(edit);
@@ -86,6 +97,24 @@ pub fn flip(home: &Path, id: &str) -> Result<Edit, String> {
     let mut all = read(home)?;
     let edit = all.iter_mut().find(|e| e.id == id).ok_or("That change isn't in the list any more.")?;
     let live = edit.live(home);
+    if edit.fresh {
+        // Not there, and there again.
+        let kept = edit.kept(home, false);
+        if edit.undone {
+            if live.exists() {
+                return Err(format!("{} has another {} by now.", edit.owner, edit.file));
+            }
+            write(&live, &std::fs::read(&kept).map_err(at(&kept))?)?;
+        } else {
+            let now = std::fs::read(&live).map_err(|_| format!("{} isn't in {} any more.", edit.file, edit.owner))?;
+            write(&kept, &now)?;
+            std::fs::remove_file(&live).map_err(at(&live))?;
+        }
+        edit.undone = !edit.undone;
+        let done = edit.clone();
+        save(home, &all)?;
+        return Ok(done);
+    }
     let now = std::fs::read(&live).map_err(|_| format!("{} isn't in {} any more.", edit.file, edit.owner))?;
     let kept = edit.kept(home, !edit.undone);
     let next = std::fs::read(&kept).map_err(at(&kept))?;
@@ -124,16 +153,16 @@ mod tests {
         let live = home.join("mods/A mod/a.esp");
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
         std::fs::write(&live, "one").unwrap();
-        let edit = |id: &str| Edit { id: id.into(), by: "xFix".into(), what: "took out B.esm".into(), owner: "A mod".into(), file: "a.esp".into(), undone: false };
+        let edit = |id: &str| Edit { id: id.into(), by: "xFix".into(), what: "took out B.esm".into(), owner: "A mod".into(), file: "a.esp".into(), fresh: false, undone: false };
         let now = || std::fs::read_to_string(&live).unwrap();
-        assert!(make(&home, edit("t"), b"other", b"two").is_err(), "changed since it was read");
+        assert!(make(&home, edit("t"), Some(b"other"), b"two").is_err(), "changed since it was read");
         assert_eq!((now().as_str(), read(&home).unwrap().len()), ("one", 0));
-        make(&home, edit("t"), b"one", b"two").unwrap();
-        make(&home, edit("t"), b"two", b"three").unwrap();
+        make(&home, edit("t"), Some(b"one"), b"two").unwrap();
+        make(&home, edit("t"), Some(b"two"), b"three").unwrap();
         let ids: Vec<String> = read(&home).unwrap().into_iter().map(|e| e.id).collect();
-        assert_eq!((now().as_str(), ids[0].as_str(), ids[1].as_str()), ("three", "t", "t-2"));
-        assert!(covered(&read(&home).unwrap(), "t") && !covered(&read(&home).unwrap(), "t-2"));
-        assert!(flip(&home, "t-2").unwrap().undone);
+        assert_eq!((now().as_str(), ids[0].as_str(), ids[1].as_str()), ("three", "t", "t--2"));
+        assert!(covered(&read(&home).unwrap(), "t") && !covered(&read(&home).unwrap(), "t--2"));
+        assert!(flip(&home, "t--2").unwrap().undone);
         assert_eq!(now(), "two");
         // By hand in between.
         std::fs::write(&live, "two and a bit").unwrap();
@@ -146,6 +175,14 @@ mod tests {
         mod_renamed(&home, "A mod", "B mod").unwrap();
         flip(&home, "t").unwrap();
         assert_eq!(std::fs::read_to_string(home.join("mods/B mod/a.esp")).unwrap(), "one");
+        // A file that wasn't there before.
+        let fresh = Edit { id: "n".into(), owner: "New".into(), file: "meshes/a.nif".into(), ..edit("n") };
+        let new = home.join("mods/New/meshes/a.nif");
+        make(&home, fresh.clone(), None, b"made").unwrap();
+        assert!(make(&home, fresh, None, b"again").is_err(), "it is there now");
+        assert!(flip(&home, "n").unwrap().undone && !new.exists());
+        flip(&home, "n").unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), b"made");
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

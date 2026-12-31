@@ -385,8 +385,8 @@ impl App {
         let file = row.path.strip_prefix(home.mods().join(&row.owner)).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
         let out: Vec<&str> = open.masters.iter().filter(|(_, on)| *on).map(|(m, _)| m.name.as_str()).collect();
         let what = format!("took out {}", out.join(", "));
-        let edit = Edit { id: backup_stamp(), by: "xFix".into(), what, owner: row.owner.clone(), file, undone: false };
-        edits::make(&home.root, edit, &open.bytes, &fixed.bytes)?;
+        let edit = Edit { id: backup_stamp(), by: "xFix".into(), what, owner: row.owner.clone(), file, fresh: false, undone: false };
+        edits::make(&home.root, edit, Some(&open.bytes), &fixed.bytes)?;
         Ok(format!("Took {} out of {}. xFix can put it back.", out.join(", "), row.name))
     }
 }

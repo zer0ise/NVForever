@@ -186,6 +186,25 @@ impl Index {
         real(&mod_content_root(&self.root.join(&self.mods[i].0)), key)
     }
 
+    /// Where a loose copy's file is.
+    pub fn file_of(&self, key: &str, copy: &Copy) -> Option<PathBuf> {
+        copy.owner.filter(|_| copy.at == At::Loose).map(|i| self.path(i, key))
+    }
+
+    /// A mod got the loose file `key`, or lost it.
+    pub fn loose_file(&mut self, owner: &str, key: &str, there: bool) {
+        let Some(i) = self.mods.iter().position(|(n, _)| n == owner) else { return };
+        let mods = self.loose.entry(key.to_string()).or_default();
+        mods.retain(|&m| m != i);
+        if there {
+            mods.push(i);
+            mods.sort_unstable();
+        }
+        if mods.is_empty() {
+            self.loose.remove(key);
+        }
+    }
+
     /// The mods in use with a loose copy, the winner first.
     fn using(&self, key: &str) -> Vec<usize> {
         self.loose.get(key).into_iter().flatten().rev().copied().filter(|&i| self.on(i)).collect()
