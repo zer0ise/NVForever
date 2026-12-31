@@ -103,24 +103,17 @@ impl App {
         let acked = self.conflict_acks.take().unwrap_or_default();
         let mut top_model = false;
         let hidden = self.conflict_groups.iter().flat_map(|(_, g)| g).flat_map(|g| &g.lines).filter(|l| acked.contains_key(&l.mark)).count();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Winner").small().color(theme::p().winner));
-            ui.label(RichText::new("beats").small().color(theme::p().weak)).on_hover_text("When two mods have the same file, the game uses the lower mod's. Open a line to see the files.");
-            ui.label(RichText::new("losers").small().color(theme::p().loser));
-            if ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).").changed() {
-                self.conflict_folds.clear();
+        table::head(ui, "Conflicts", "When two mods have the same file, the game uses the lower mod's. Open a line to see the files.", "", |ui| {
+            top_model = ui.add(table::small_button("Top Model")).on_hover_text("Look at your models and textures side by side, and pick the ones the game uses.").clicked();
+            let words = if self.show_acks { format!("Hide acknowledged ({hidden})") } else { format!("Show acknowledged ({hidden})") };
+            let tip = "The conflicts you acknowledged. Right-click one to bring it back.";
+            if ui.add_enabled(hidden > 0, table::small_button(&words)).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
+                self.show_acks = !self.show_acks;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Over the groups' buttons, which stand this far in.
-                ui.add_space(6.0);
-                top_model = ui.add(theme::button(theme::Kind::Regular, RichText::new("Top Model").small()).small()).on_hover_text("Look at your models and textures side by side, and pick the ones the game uses.").clicked();
-                let words = if self.show_acks { format!("Hide acknowledged ({hidden})") } else { format!("Show acknowledged ({hidden})") };
-                let tip = "The conflicts you acknowledged. Right-click one to bring it back.";
-                if ui.add_enabled(hidden > 0, theme::button(theme::Kind::Regular, RichText::new(words).small()).small()).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
-                    self.show_acks = !self.show_acks;
-                }
-            });
         });
+        if ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).").changed() {
+            self.conflict_folds.clear();
+        }
         // Picking other mods in this frame.
         self.sort_conflicts();
         let show_acks = self.show_acks && hidden > 0;
@@ -128,7 +121,13 @@ impl App {
         let groups = self.conflict_groups.take();
         let mut compare: Option<(&'static str, compare::Only)> = None;
         let mut copied: Option<String> = None;
-        egui::ScrollArea::vertical().id_salt("conflict-rows").auto_shrink([false, false]).show(ui, |ui| {
+        let small = egui::TextFormat::simple(egui::TextStyle::Small.resolve(ui.style()), theme::p().weak);
+        let mut first = egui::text::LayoutJob::default();
+        for (word, ink) in [("Winner", theme::p().winner), ("beats", theme::p().weak), ("losers", theme::p().loser)] {
+            first.append(word, if first.is_empty() { 0.0 } else { 6.0 }, egui::TextFormat { color: ink, ..small.clone() });
+        }
+        let thin = self.compact;
+        table::table(ui, "conflict-rows", first, &[table::Col("Files", "How many files they share.", 44.0)], thin, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let mut none = true;
             for group in groups.iter().flat_map(|(_, g)| g) {
@@ -198,8 +197,9 @@ impl App {
                 }
             }
             if none {
-                ui.label(RichText::new(if hidden > 0 { "Every conflict is acknowledged." } else { "No conflicts between enabled mods." }).small().color(theme::p().weak));
+                table::empty(ui, if hidden > 0 { "Every conflict is acknowledged." } else { "No conflicts between enabled mods." });
             }
+            !none
         });
         self.conflict_groups = groups;
         self.conflict_acks = Some(acked);
@@ -367,7 +367,7 @@ pub(super) fn heading_row(ui: &mut egui::Ui, name: &str, said: &str, folded: Opt
     if folded.is_some() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-fn fold_arrow(ui: &egui::Ui, at: egui::Pos2, folded: bool, hot: bool) {
+pub(super) fn fold_arrow(ui: &egui::Ui, at: egui::Pos2, folded: bool, hot: bool) {
     let points = if folded { [(-2.0, -4.0), (3.5, 0.0), (-2.0, 4.0)] } else { [(-4.0, -2.0), (4.0, -2.0), (0.0, 3.5)] };
     let ink = if hot { theme::p().gold } else { theme::p().weak };
     ui.painter().add(egui::Shape::convex_polygon(points.map(|(x, y)| at + Vec2::new(x, y)).to_vec(), ink, Stroke::NONE));

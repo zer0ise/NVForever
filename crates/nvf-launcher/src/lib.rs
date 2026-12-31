@@ -47,6 +47,7 @@ mod model_draw;
 mod model_read;
 mod mod_archive;
 mod mod_flags;
+mod mod_groups;
 #[cfg(feature = "desktop")]
 mod mod_select;
 #[cfg(feature = "desktop")]

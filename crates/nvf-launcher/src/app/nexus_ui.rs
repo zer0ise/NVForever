@@ -760,24 +760,24 @@ impl App {
                 known
             }
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Nexus").small().color(theme::p().accent_text));
-            if connected {
-                let who = ini_get(&self.ini_text, LAUNCHER, "NexusName").filter(|s| !s.is_empty()).unwrap_or_else(|| "your account".into());
-                let kind = if self.launcher_flag("NexusPremium", false) { " (Premium)" } else { "" };
-                ui.label(RichText::new(format!("connected as {who}{kind}")).small().color(theme::p().good));
-                if ui.add(theme::button(theme::Kind::Regular, "Disconnect").small()).on_hover_text("Deletes the key kept on this PC. Your key on Nexus stays until you delete it there.").clicked() {
-                    self.disconnect();
-                }
-            } else {
-                ui.label(RichText::new("not connected").small().color(theme::p().weak));
-                if ui.add(theme::button(theme::Kind::Regular, "Connect…").small()).on_hover_text("For downloads. Checking for updates works without it.").clicked() {
+        let who = ini_get(&self.ini_text, LAUNCHER, "NexusName").filter(|s| !s.is_empty()).unwrap_or_else(|| "your account".into());
+        let kind = if self.launcher_flag("NexusPremium", false) { " (Premium)" } else { "" };
+        let said = if connected { format!("Connected as {who}{kind}.") } else { "Not connected.".to_string() };
+        let ink = if connected { theme::p().good } else { theme::p().weak };
+        table::fold(ui, "nexus", "Nexus", RichText::new(&said).color(ink), !connected, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&said).color(ink));
+                if connected {
+                    if ui.add(table::small_button("Disconnect")).on_hover_text("Deletes the key kept on this PC. Your key on Nexus stays until you delete it there.").clicked() {
+                        self.disconnect();
+                    }
+                } else if ui.add(table::small_button("Connect…")).on_hover_text("For downloads. Checking for updates works without it.").clicked() {
                     self.ask_key();
                 }
-            }
-            self.links_button(ui);
+            });
+            ui.horizontal_wrapped(|ui| self.links_button(ui));
             let mut install = self.launcher_flag("InstallDownloads", false);
-            if ui.checkbox(&mut install, RichText::new("Install when downloaded").small()).on_hover_text("Opens the installer as soon as a download from Nexus is here.").changed() {
+            if ui.checkbox(&mut install, "Install when downloaded").on_hover_text("Opens the installer as soon as a download from Nexus is here.").changed() {
                 self.set_launcher_key("InstallDownloads", if install { "1" } else { "0" });
             }
         });
@@ -785,22 +785,23 @@ impl App {
         let (mut again, mut close) = (None, None);
         for (i, d) in self.nexus.downloads.iter().enumerate() {
             let (done, total) = (d.progress.done.load(Ordering::Relaxed), d.progress.total.load(Ordering::Relaxed));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(label(d)).strong());
-                if let Some(e) = &d.failed {
-                    ui.label(RichText::new(e).small().color(theme::p().bad));
-                    if ui.add(theme::button(theme::Kind::Regular, "Try again").small()).clicked() {
-                        again = Some(i);
-                    }
-                    if ui.add(theme::button(theme::Kind::Regular, "Close").small()).clicked() {
-                        close = Some(i);
-                    }
-                } else {
-                    let how = if total > 0 { format!("{} of {}", byte_size(done), byte_size(total)) } else { "asking Nexus…".into() };
-                    ui.label(RichText::new(how).small().color(theme::p().weak));
-                    if ui.add(theme::button(theme::Kind::Regular, "Stop").small()).clicked() {
+            let how = if total > 0 { format!("{} of {}", byte_size(done), byte_size(total)) } else { "asking Nexus…".into() };
+            let name = label(d);
+            let under = d.failed.as_ref().unwrap_or(&how);
+            let cols = [table::Col("", "", if d.failed.is_some() { table::buttons_width(ui, &["Try again", "Close"]) } else { table::buttons_width(ui, &["Stop"]) })];
+            let words = table::Words { name: &name, under, ink: d.failed.is_some().then(|| theme::p().bad), tip: under };
+            table::row(ui, ("download", i), (false, false), Sense::hover(), &cols, &words, |_, ui| {
+                if d.failed.is_none() {
+                    if ui.add(theme::button(theme::Kind::Regular, "Stop")).clicked() {
                         d.progress.stop.store(true, Ordering::Relaxed);
                     }
+                    return;
+                }
+                if ui.add(theme::button(theme::Kind::Regular, "Close")).clicked() {
+                    close = Some(i);
+                }
+                if ui.add(theme::button(theme::Kind::Regular, "Try again")).clicked() {
+                    again = Some(i);
                 }
             });
             if d.failed.is_none() {
@@ -824,14 +825,14 @@ impl App {
         }
         let opens = self.nexus.opens.get_or_insert_with(|| crate::protocol::nxm_command().unwrap_or_default()).clone();
         if crate::protocol::nxm_is_ours(&opens) {
-            ui.label(RichText::new("Its download links open here").small().color(theme::p().good));
-            if ui.add(theme::button(theme::Kind::Regular, "Give them back").small()).on_hover_text("Nexus's download links open the program that had them before again.").clicked() {
+            ui.label(RichText::new("Its download links open here.").color(theme::p().good));
+            if ui.add(table::small_button("Give them back")).on_hover_text("Nexus's download links open the program that had them before again.").clicked() {
                 let before = ini_get(&self.ini_text, LAUNCHER, "NxmBefore").unwrap_or_default();
                 crate::protocol::nxm_give_back(&before);
                 self.nexus.opens = None;
                 self.message = Some((if before.is_empty() { "Nexus's download links no longer open here.".into() } else { format!("Nexus's download links open {} again.", program(&before)) }, false));
             }
-        } else if ui.add(theme::button(theme::Kind::Regular, "Open its links here…").small()).on_hover_text("Makes Mod Manager Download on Nexus download into this launcher.").clicked() {
+        } else if ui.add(table::small_button("Open its links here…")).on_hover_text("Makes Mod Manager Download on Nexus download into this launcher.").clicked() {
             self.box_error = None;
             self.nexus.ask = Some(Ask::Links);
         }

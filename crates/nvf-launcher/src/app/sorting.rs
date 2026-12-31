@@ -264,6 +264,7 @@ impl App {
             order.extend(sorter::around(&sorter::sort(&ranks[start..end], &pairs, &[]), &locked).into_iter().map(|i| i + start));
             start = end;
         }
+        let order = self.grouping.groups.together(rows, &order);
         plan.note(&names, &order, ways, false);
         plan.mods = plan.moves.len();
         let heads = open.kinds && !rows.iter().any(|r| r.separator || r.locked);

@@ -80,6 +80,9 @@ impl App {
             let at = self.mod_rows.iter().position(|r| self.mod_selected.contains(&r.name)).unwrap_or(0);
             self.apply_mod_act(ModAct::Separator(at, true));
         }
+        if item(ui, self.mod_selected.len() > 0, "Group selected mods…", "Puts the mods you selected under a heading of their own, which collapses.") {
+            self.apply_mod_act(ModAct::Group(groups::GroupAct::Add));
+        }
         if item(ui, true, "Top Model", "Compare models and textures side by side, and pick the ones the game uses.") {
             self.open_compare(ui.ctx(), None, None);
         }

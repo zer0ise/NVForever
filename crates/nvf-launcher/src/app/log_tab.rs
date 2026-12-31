@@ -136,20 +136,17 @@ impl App {
         let mut print = false;
         let mut copy = false;
         let mut filtered = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Mod manager log").small().color(theme::p().accent_text)).on_hover_text("What was done, how long it took and what went wrong.");
-            reload = ui.add(theme::button(theme::Kind::Regular, "Reload").small()).clicked();
+        let said = if log.picked.is_empty() { String::new() } else { format!("{} highlighted", log.picked.len()) };
+        table::head(ui, "Log", "What was done, how long it took and what went wrong.", &said, |ui| {
+            let some = !log.lines.is_empty();
+            copy = ui.add_enabled(some, table::small_button("Copy")).on_hover_text("Copies the highlighted lines, or the whole log when none is (Ctrl+C).").clicked();
+            print = ui.add_enabled(some, table::small_button("Print")).on_hover_text("Saves the highlighted lines, or the whole log when none is, as a .txt in the logs folder and opens it.").clicked();
             if let Some(h) = &self.home {
-                if ui.add(theme::button(theme::Kind::Regular, "Open logs folder").small()).clicked() {
+                if ui.add(table::small_button("Open the folder")).clicked() {
                     launch::open_folder(&h.logs());
                 }
             }
-            let some = !log.lines.is_empty();
-            print = ui.add_enabled(some, theme::button(theme::Kind::Regular, "Print").small()).on_hover_text("Saves the highlighted lines, or the whole log when none is, as a .txt in the logs folder and opens it.").clicked();
-            copy = ui.add_enabled(some, theme::button(theme::Kind::Regular, "Copy").small()).on_hover_text("Copies the highlighted lines, or the whole log when none is (Ctrl+C).").clicked();
-            if !log.picked.is_empty() {
-                ui.label(RichText::new(format!("{} highlighted", log.picked.len())).small().color(theme::p().weak));
-            }
+            reload = ui.add(table::small_button("Reload")).clicked();
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Show").small().color(theme::p().weak));
@@ -170,8 +167,9 @@ impl App {
                 choice(ui, Some(kind), format!("{} {n}", kind.tag()), tip);
             }
         });
+        table::frame(ui, "mod-log", table::heading("When and what"), &[]);
         if log.lines.is_empty() {
-            ui.label(RichText::new("Nothing logged yet.").small().color(theme::p().weak));
+            table::empty(ui, "Nothing logged yet.");
         }
         // Not while the player types somewhere else, such as the mod search.
         if !ui.ctx().egui_wants_keyboard_input() && ui.is_enabled() {

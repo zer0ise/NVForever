@@ -50,6 +50,8 @@ impl App {
             self.note_box(ctx);
         } else if self.sep_colour_for.is_some() {
             self.colour_box(ctx);
+        } else if self.grouping.asks() {
+            self.group_box(ctx);
         } else if self.list_ask.is_some() {
             self.list_box(ctx);
         } else if self.profile_delete_ask {
