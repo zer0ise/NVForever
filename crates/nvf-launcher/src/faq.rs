@@ -1,6 +1,6 @@
 //! The Mods page's FAQ tab (#6707), which is its help too: an entry for every tab, button and
-//! menu, with a search. Each topic folds out under its heading, as the built-in plugins do in the
-//! Resources tab. Only words: what the launcher does, how to do it, and why.
+//! menu, with a search. The topics fold out under their headings, those that belong together in a
+//! group that folds as well (`CONTENTS`). Only words: what the launcher does, how to do it, and why.
 
 use crate::builtin::title;
 use crate::theme;
@@ -258,6 +258,7 @@ const TOPICS: &[Topic] = &[
         &[
             ("What is it?", "A free program, not part of NVForever, that shows what every plugin changes, side by side. It can remove a floating object, fix a level list, or make a patch that settles which mod gets its way. The New Vegas version is called FNVEdit, and it's on Nexus."),
             ("How do I open it?", "Press xEdit over the plugin list. The first time, you pick FNVEdit.exe. It opens with every plugin that is on, in your order. After that it's one press."),
+            ("Can I open the thing I'm looking at in the game?", "Yes, when Test engine is ticked. Open the console, click the thing and type xedit. The launcher opens xEdit and goes to it, which takes a minute with a long list. What you click after that follows by itself. Type xedit off to stop it."),
             ("Can I break my mods with it?", "Not while it's open. It works on copies. When you close it, you see what changed and pick what to save. The old version of anything you replace is kept in the xedit folder, beside your settings."),
             ("Where does a new patch go?", "Into a mod of its own, switched on, with its plugin last in the list. You can rename it or turn it off like any other mod."),
             ("I changed one of the game's own files", "It's saved as a mod, and the game uses that one. The game's folder is never changed."),
@@ -364,6 +365,35 @@ const TOPICS: &[Topic] = &[
     ),
 ];
 
+/// How the page is laid out: a topic, by its name and what it is called here, or a group with its
+/// name, the line under it while it is closed, and what is in it.
+enum Node {
+    Topic(&'static str, &'static str),
+    Group(&'static str, &'static str, &'static [Node]),
+}
+use Node::{Group, Topic as One};
+
+/// The first is where a new player starts. The rest is in the order of the alphabet, in the groups
+/// too, but for steps that follow each other.
+const CONTENTS: &[Node] = &[
+    One("New to this? Start here", "New to this? Start here"),
+    Group("Buttons, tabs and menus", "What each one does, by name.", &[One("What every button does", "Buttons"), One("What right-clicking does", "Right-click menus"), One("What every tab does", "Tabs")]),
+    Group("Installing and updating", "Adding mods, keeping them current, backups and profiles.", &[One("Installing, backups and profiles", "Installing, backups and profiles"), One("Mod names, Nexus IDs and pages", "Mod names, Nexus IDs and pages"), One("Updates and downloads from Nexus", "Updates and downloads from Nexus")]),
+    Group("Mod list", "Moving and grouping mods, and what the columns show.", &[One("Columns and views", "Columns and views"), One("The Functions column", "Functions column"), One("The mod list", "Moving, selecting, grouping and finding")]),
+    Group("Plugins", "ESM and ESP, the load order, and Sort.", &[One("Plugins: ESM, ESP and the limit", "ESM, ESP and the limit"), One("Load order: what goes where, and why", "Load order: what goes where, and why"), One("Sort", "Sort")]),
+    One("Saves and the Save Cleaner", "Saves"),
+    Group(
+        "Tools",
+        "Top Model, xEdit and xFix.",
+        &[
+            Group("Top Model", "Models and textures: picking by eye, and changing them.", &[One("Changing a model", "Changing a model"), One("Conflicts and Top Model", "Conflicts, and picking by eye")]),
+            Group("xEdit", "Looking inside plugins, and making patches.", &[One("xEdit", "What it is and how to open it"), One("xEdit, step by step", "Step by step"), One("xEdit: what to watch out for", "What to watch out for")]),
+            One("xFix", "xFix"),
+        ],
+    ),
+    One("When something goes wrong", "When something goes wrong"),
+];
+
 /// The widest an answer runs, so a line is easy to follow on a wide page.
 const WIDEST: f32 = 720.0;
 
@@ -377,6 +407,47 @@ fn entry(ui: &mut egui::Ui, question: &str, answer: &str) {
     ui.add(egui::Label::new(RichText::new(question).strong()).wrap());
     ui.add(egui::Label::new(RichText::new(answer).color(theme::p().text)).wrap());
     ui.add_space(8.0);
+}
+
+fn topic(name: &str) -> &'static Topic {
+    TOPICS.iter().find(|t| t.0 == name).unwrap_or(&TOPICS[0])
+}
+
+/// Every topic in the page's order, with the groups it is in before its name.
+fn in_order(nodes: &'static [Node], above: &str, out: &mut Vec<(String, &'static Topic)>) {
+    for node in nodes {
+        match node {
+            One(name, shown) => out.push((format!("{above}{shown}"), topic(name))),
+            Group(name, _, inside) => in_order(inside, &format!("{above}{name}: "), out),
+        }
+    }
+}
+
+fn heading(text: &str, deep: bool) -> RichText {
+    if deep { RichText::new(text).color(theme::p().accent_text) } else { title(text) }
+}
+
+/// Draws the headings and, under an open one, what it has. `deep`: inside a group.
+fn contents(ui: &mut egui::Ui, nodes: &'static [Node], deep: bool) {
+    for node in nodes {
+        let (shown, under) = match node {
+            One(name, shown) => (shown, topic(name).1),
+            Group(name, under, _) => (name, *under),
+        };
+        let head = egui::CollapsingHeader::new(heading(shown, deep)).id_salt(("faq", *shown)).show(ui, |ui| match node {
+            One(name, _) => {
+                ui.set_max_width(ui.available_width().min(WIDEST));
+                for &(question, answer) in topic(name).2 {
+                    entry(ui, question, answer);
+                }
+            }
+            Group(_, _, inside) => contents(ui, inside, true),
+        });
+        if head.body_response.is_none() {
+            ui.label(RichText::new(under).small().color(theme::p().weak));
+        }
+        ui.add_space(if deep { 4.0 } else { 8.0 });
+    }
 }
 
 /// The tab. A topic keeps itself open or closed while the launcher runs. With something typed,
@@ -393,13 +464,15 @@ pub(crate) fn show(ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().id_salt("faq-found").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(WIDEST));
             let mut none = true;
-            for &(name, _, questions) in TOPICS {
-                let hits: Vec<_> = questions.iter().filter(|(q, a)| found(&words, name, q, a)).collect();
+            let mut topics = Vec::new();
+            in_order(CONTENTS, "", &mut topics);
+            for (path, (name, _, questions)) in topics {
+                let hits: Vec<_> = questions.iter().filter(|(q, a)| found(&words, &format!("{path} {name}"), q, a)).collect();
                 if hits.is_empty() {
                     continue;
                 }
                 none = false;
-                ui.label(title(name));
+                ui.label(title(&path));
                 ui.add_space(4.0);
                 for (question, answer) in hits {
                     entry(ui, question, answer);
@@ -412,18 +485,7 @@ pub(crate) fn show(ui: &mut egui::Ui) {
         return;
     }
     egui::ScrollArea::vertical().id_salt("faq-tab").auto_shrink([false, false]).show(ui, |ui| {
-        for &(name, summary, questions) in TOPICS {
-            let head = egui::CollapsingHeader::new(title(name)).id_salt(("faq", name)).show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(WIDEST));
-                for &(question, answer) in questions {
-                    entry(ui, question, answer);
-                }
-            });
-            if head.body_response.is_none() {
-                ui.label(RichText::new(summary).small().color(theme::p().weak));
-            }
-            ui.add_space(8.0);
-        }
+        contents(ui, CONTENTS, false);
     });
 }
 
@@ -438,6 +500,22 @@ mod tests {
         for tab in crate::app::mod_tab_names() {
             assert!(tabs.iter().any(|(q, _)| *q == tab), "{tab} has no entry");
         }
+    }
+
+    #[test]
+    fn every_topic_is_on_the_page_once_and_new_players_start_at_the_top() {
+        let mut all = Vec::new();
+        in_order(CONTENTS, "", &mut all);
+        let mut names: Vec<&str> = all.iter().map(|(_, t)| t.0).collect();
+        assert_eq!(names[0], TOPICS[0].0);
+        let mut topics: Vec<&str> = TOPICS.iter().map(|t| t.0).collect();
+        names.sort_unstable();
+        topics.sort_unstable();
+        assert_eq!(names, topics);
+        // After the first, by the alphabet.
+        let heads: Vec<String> = CONTENTS[1..].iter().map(|n| match n { One(_, s) | Group(s, _, _) => s.to_lowercase() }).collect();
+        assert!(heads.is_sorted(), "{heads:?}");
+        assert!(all.iter().any(|(path, _)| path == "Tools: xEdit: Step by step"));
     }
 
     #[test]

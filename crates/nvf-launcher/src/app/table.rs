@@ -188,7 +188,7 @@ pub(super) fn middle(ui: &mut egui::Ui, lines: &[(&str, Color32)], tip: &str) {
 
 /// How wide a cell with `names` as buttons is.
 pub(super) fn buttons_width(ui: &egui::Ui, names: &[&str]) -> f32 {
-    let font = egui::TextStyle::Button.resolve(ui.style());
+    let font = egui::TextStyle::Small.resolve(ui.style());
     let words: f32 = names.iter().map(|n| ui.painter().layout_no_wrap((*n).to_string(), font.clone(), theme::p().text).size().x + 2.0 * ui.spacing().button_padding.x + 2.0).sum();
     (words + ui.spacing().item_spacing.x * names.len().saturating_sub(1) as f32).ceil()
 }

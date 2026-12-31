@@ -4,9 +4,14 @@
 use super::ask_boxes::{ask_box, small};
 use super::*;
 use crate::xedit::{self, Change, Item, Kind};
+use crate::xedit_go::{self, Go, Goer};
+use std::sync::mpsc::Sender;
 
 enum Step {
-    Open,
+    /// It runs, as this process.
+    Open(u32),
+    /// A record that was asked for isn't there.
+    Lost(u32),
     Ended(Result<Vec<Change>, String>),
 }
 
@@ -17,6 +22,12 @@ pub(super) struct XEditing {
     found: Option<Vec<(Change, bool)>>,
     /// What was left out as it opened, said again once it is open.
     note: Option<String>,
+    /// The plugins it has, in its order.
+    open: Vec<String>,
+    goer: Option<Goer>,
+    lost: Option<Sender<Step>>,
+    /// What the game's console asked for before it was open.
+    wanted: Option<Go>,
 }
 
 impl XEditing {
@@ -87,13 +98,15 @@ impl App {
             self.message = Some((e.to_string(), true));
             return;
         }
+        self.xediting.open = items.iter().map(|i| i.name.clone()).collect();
         let (tx, rx) = channel();
+        let lost = tx.clone();
         let (ctx, ini, count) = (ctx.clone(), game.root.join("Fallout_default.ini"), items.len());
         std::thread::spawn(move || {
             let run = || {
                 xedit::prepare(&dir, &items, &ini)?;
                 let mut child = start(&program, &xedit::arguments(&program, &dir, &own)).map_err(|e| format!("{}: {e}", program.display()))?;
-                let _ = tx.send(Step::Open);
+                let _ = tx.send(Step::Open(child.id()));
                 ctx.request_repaint();
                 child.wait().map_err(|e| e.to_string())?;
                 Ok(xedit::changes(&dir))
@@ -102,6 +115,7 @@ impl App {
             ctx.request_repaint();
         });
         self.xediting.job = Some(rx);
+        self.xediting.lost = Some(lost);
         let mut said = format!("Opening xEdit with {count} plugins…");
         if !dropped.is_empty() {
             said += &format!(" Left out of its arguments: {}. The launcher sets the folders and the game itself.", dropped.join(" "));
@@ -148,12 +162,21 @@ impl App {
             return;
         };
         match step {
-            Step::Open => {
+            Step::Lost(id) => self.message = Some((format!("xEdit couldn't find {id:08X}. Its plugin may be off, or a question is open in xEdit."), true)),
+            Step::Open(pid) => {
+                if let Some(tx) = self.xediting.lost.clone() {
+                    let ctx = ctx.clone();
+                    self.xediting.goer = Some(Goer::start(pid, move |id| {
+                        let _ = tx.send(Step::Lost(id));
+                        ctx.request_repaint();
+                    }));
+                }
                 let note = self.xediting.note.take().map(|n| n.replacen("Opening xEdit with", " Opened with", 1).replacen('…', ".", 1)).unwrap_or_default();
-                self.message = Some((format!("xEdit is open. When you close it, you pick what to save.{note}"), false));
+                let goes = if self.xediting.wanted.is_some() { " Close the message it starts with, and it goes to what you clicked in the game." } else { "" };
+                self.message = Some((format!("xEdit is open.{goes} When you close it, you pick what to save.{note}"), false));
             }
             Step::Ended(result) => {
-                self.xediting.job = None;
+                (self.xediting.job, self.xediting.goer, self.xediting.lost) = (None, None, None);
                 match result {
                     Err(e) => self.message = Some((e, true)),
                     Ok(found) => {
@@ -167,6 +190,31 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// What `xedit` in the game's console asked for: xEdit is opened for it, or goes there.
+    pub(super) fn poll_xedit_go(&mut self, ctx: &egui::Context) {
+        if let Some(go) = self.home.as_ref().and_then(|h| xedit_go::take(&h.root)) {
+            self.xediting.wanted = Some(go);
+            if self.xediting.job.is_none() {
+                self.page = Page::Mods;
+                self.compare = None;
+                self.open_xedit(ctx, None);
+                if self.xediting.job.is_none() {
+                    // Why not is in the message, and maybe a box that asks something first.
+                    self.xediting.wanted = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
+        if self.xediting.goer.is_none() {
+            return;
+        }
+        let Some(go) = self.xediting.wanted.take() else { return };
+        match (xedit_go::in_list(&go, &self.xediting.open), &self.xediting.goer) {
+            (Some(id), Some(goer)) => goer.go(id),
+            _ => self.message = Some((format!("{} isn't open in xEdit, so it can't go to {:06X} there.", go.plugin, go.number), true)),
         }
     }
 

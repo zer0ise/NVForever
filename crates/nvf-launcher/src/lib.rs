@@ -104,6 +104,7 @@ mod update;
 pub mod viewer;
 pub mod watch;
 mod xedit;
+mod xedit_go;
 
 #[cfg(feature = "desktop")]
 pub use app::App;

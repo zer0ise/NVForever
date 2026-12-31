@@ -2476,6 +2476,7 @@ impl eframe::App for App {
         self.poll_install(ctx);
         self.auto_refresh(ctx);
         self.poll_facts(ctx);
+        self.poll_xedit_go(ctx);
         #[cfg(windows)]
         self.poll_ffx();
         let running = self.running();
@@ -5591,25 +5592,11 @@ impl App {
 
     /// The tabs on the right of the Mods page.
     fn right_tabs(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.spacing_mut().button_padding.x = 7.0;
-            for &(id, label, tip) in MOD_TABS {
-                if ui.add(theme::selectable(theme::Kind::Tab,self.right_tab == id, label)).on_hover_text(tip).clicked() {
-                    self.right_tab = id;
-                    if id == TAB_LOG {
-                        self.mod_log = None;
-                    }
-                    if id == TAB_OVERWRITE {
-                        self.overwrite_list = None;
-                    }
-                    if id == TAB_LIBRARY {
-                        self.forget_nexus_state();
-                        self.downloads_list = None;
-                        self.library_remove = None;
-                    }
-                }
-            }
+        ui.scope(|ui| {
+            // The same buttons as over the mod list, the open one filled.
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.horizontal_wrapped(|ui| self.right_tab_buttons(ui));
         });
         ui.separator();
         match self.right_tab {
@@ -5623,6 +5610,27 @@ impl App {
             TAB_FAQ => crate::faq::show(ui),
             TAB_RESOURCES => self.resources_tab(ui),
             _ => self.plugin_column(ui),
+        }
+    }
+
+    fn right_tab_buttons(&mut self, ui: &mut egui::Ui) {
+        for &(id, label, tip) in MOD_TABS {
+            let words = RichText::new(label).small();
+            let tab = if self.right_tab == id { theme::selectable(theme::Kind::Regular, true, words) } else { theme::button(theme::Kind::Regular, words) };
+            if ui.add(tab).on_hover_text(tip).clicked() {
+                self.right_tab = id;
+                if id == TAB_LOG {
+                    self.mod_log = None;
+                }
+                if id == TAB_OVERWRITE {
+                    self.overwrite_list = None;
+                }
+                if id == TAB_LIBRARY {
+                    self.forget_nexus_state();
+                    self.downloads_list = None;
+                    self.library_remove = None;
+                }
+            }
         }
     }
 
@@ -5756,9 +5764,6 @@ impl App {
             }
         });
         ui.add(theme::text_line(&mut self.tool_name).hint_text("A name for the tool you add (or leave it empty)").desired_width(f32::INFINITY));
-        table::fold(ui, "tools-see", "What do they see?", "xEdit sees your mods. Other programs don't.", false, |ui| {
-            ui.add(egui::Label::new("xEdit opens with your own plugins, in your order. Any other program sees the game folder's Data as it is, without your mods.").wrap());
-        });
         let mut act: Option<ToolAct> = None;
         let game_root = self.game().map(|g| g.root);
         let cols = [table::Col("", "", table::buttons_width(ui, &["Locate…", "Edit…", "Remove"]))];
@@ -5794,17 +5799,17 @@ impl App {
                             font.size = 12.0;
                         }
                     }
-                    if ui.add(theme::button(theme::Kind::Regular, "Remove")).clicked() {
+                    if ui.add(table::small_button("Remove")).clicked() {
                         act = Some(ToolAct::Remove(index));
                     }
-                    if ui.add(theme::button(theme::Kind::Regular, "Edit…")).clicked() {
+                    if ui.add(table::small_button("Edit…")).clicked() {
                         act = Some(ToolAct::Edit(index));
                     }
                     if found {
-                        if ui.add(theme::button(theme::Kind::Regular, "Run")).on_hover_text("Starts the program with its arguments.").clicked() {
+                        if ui.add(table::small_button("Run")).on_hover_text("Starts the program with its arguments.").clicked() {
                             act = Some(ToolAct::Run(index));
                         }
-                    } else if ui.add(theme::button(theme::Kind::Regular, "Locate…")).on_hover_text("Pick where the program is now.").clicked() {
+                    } else if ui.add(table::small_button("Locate…")).on_hover_text("Pick where the program is now.").clicked() {
                         act = Some(ToolAct::Locate(index));
                     }
                 });
@@ -6196,10 +6201,10 @@ impl App {
                         table::middle(ui, &[(&byte_size(*size), theme::p().text), (said, ink)], &tip);
                         return;
                     }
-                    if ui.add_enabled(!copying.contains(name), theme::button(theme::Kind::Regular, "Delete…")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
+                    if ui.add_enabled(!copying.contains(name), table::small_button("Delete…")).on_disabled_hover_text("A copy of this archive is still being made.").clicked() {
                         remove = Some(name.clone());
                     }
-                    if ui.add_enabled(!running, theme::button(theme::Kind::Regular, "Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").on_disabled_hover_text("The game is running.").clicked() {
+                    if ui.add_enabled(!running, table::small_button("Install…")).on_hover_text("Opens the installer with this archive. Nothing is written to Data.").on_disabled_hover_text("The game is running.").clicked() {
                         act = Some(name.clone());
                     }
                 });
@@ -7002,19 +7007,23 @@ impl App {
         let left_out = crate::modlist::plugins_left_out(&checks);
         let active = self.mods.as_ref().map(|l| l.entries.iter().filter(|e| e.active).count()).unwrap_or(0);
         // The number is how many plugins are on. There is no slot cap.
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Load order").small().color(theme::p().accent_text)).on_hover_text("Right-click a plugin. An ESM is a master and should sit above the plugins that need it.");
-            ui.label(RichText::new(active.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins that are enabled.");
-            if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
-                self.open_sort(false);
-            }
-            self.xedit_button(ui);
-            self.xfix_button(ui);
-            if left_out > 0 {
-                warn_mark(ui, theme::p().bad);
-                ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))
-                    .on_hover_text("Enabled plugins whose masters are missing, off or loaded after them. The game starts without them. Hover a marked plugin for why.");
-            }
+        ui.scope(|ui| {
+            // As tall as the buttons, as over the mod list.
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Load order").small().color(theme::p().accent_text)).on_hover_text("Right-click a plugin. An ESM is a master and should sit above the plugins that need it.");
+                ui.label(RichText::new(active.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins that are enabled.");
+                if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
+                    self.open_sort(false);
+                }
+                self.xedit_button(ui);
+                self.xfix_button(ui);
+                if left_out > 0 {
+                    warn_mark(ui, theme::p().bad);
+                    ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))
+                        .on_hover_text("Enabled plugins whose masters are missing, off or loaded after them. The game starts without them. Hover a marked plugin for why.");
+                }
+            });
         });
         let mut only_folder = self.plugin_only_folder.clone();
         if let Some(folder) = only_folder.clone() {
@@ -9047,7 +9056,7 @@ impl App {
                 if name_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     self.ask_new_profile();
                 }
-                if ui.add(theme::button(theme::Kind::Regular, "Add profile")).on_hover_text("Saves your mod list and load order as a profile with that name.").clicked() {
+                if ui.add(table::small_button("Add profile")).on_hover_text("Saves your mod list and load order as a profile with that name.").clicked() {
                     self.ask_new_profile();
                 }
             });
@@ -9073,11 +9082,11 @@ impl App {
                     let words = table::Words { name, under: if *owned { "" } else { "can only be read" }, tip: "Click to pick, double-click to load. Right-click for the rest.", ..Default::default() };
                     let mut pick = false;
                     let resp = table::row(ui, ("profile", name), (i % 2 == 1, here), Sense::click(), &cols, &words, |_, ui| {
-                        if ui.add_enabled(*owned, theme::button(theme::Kind::Regular, "Delete…")).on_hover_text("Deletes this profile's mod list and load order. The mods stay.").clicked() {
+                        if ui.add_enabled(*owned, table::small_button("Delete…")).on_hover_text("Deletes this profile's mod list and load order. The mods stay.").clicked() {
                             pick = true;
                             act = Some(ProfileAct::DeleteAsk);
                         }
-                        if ui.add(theme::button(theme::Kind::Regular, "Load")).on_hover_text("Switches to this profile's mod list and load order.").clicked() {
+                        if ui.add(table::small_button("Load")).on_hover_text("Switches to this profile's mod list and load order.").clicked() {
                             pick = true;
                             load = true;
                         }
