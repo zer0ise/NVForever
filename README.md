@@ -1,7 +1,11 @@
 # NVForever
 
-> **This is SerCupCakes' version of [NVForever](https://github.com/LootJunkieAzza/NVForever).** The engine is
-> theirs, unchanged. The launcher's Mods page is reworked:
+> **This is SerCupCakes' version of [NVForever](https://github.com/LootJunkieAzza/NVForever).** The launcher's
+> Mods page is reworked, and the engine has a few fixes of its own: script conditions that mix "or" and
+> "and" behave as in the original, trade screen icons show properly, holster and reload animations play
+> to the end, and hair shows under hats.
+>
+> New in the launcher: mod groups you can collapse, and one clean look for every tab.
 >
 > - **xEdit** on your own mod list, working on copies
 > - **Top Model**: compare models and textures side by side, and pick the one the game uses
