@@ -111,7 +111,7 @@ impl App {
                         *act = Some(Act::Kept(HashSet::new()));
                     }
                 });
-                let mine = edits.iter().filter(|e| e.by != "xFix" && !e.undone).count();
+                let mine = edits.iter().filter(|e| !e.of_a_plugin() && !e.undone).count();
                 let summary = if mine == 0 { "None. Also where NifSkope and BodySlide are.".to_string() } else { format!("{} changed. Also where NifSkope and BodySlide are.", many(mine, "model")) };
                 table::fold(ui, "config-edits", "Model edits", summary, false, |ui| {
                     ui.add(egui::Label::new(small("These aren't part of a set. Each one can be put back by itself, and done again.")).wrap());
@@ -146,7 +146,12 @@ impl App {
             }
             SetAct::Save(name) => self.save_set(KIND, &name, &page.now).inspect(|_| page.name.clear()),
             SetAct::Delete(name) => self.drop_set(KIND, &name),
+            SetAct::Export(name) => self.export_set(&page.sets, &name),
+            SetAct::Import => self.import_set(KIND, &page.now),
         };
+        if done.as_ref().is_ok_and(String::is_empty) {
+            return None;
+        }
         page.sets = self.home.as_ref().map(|h| sets::list(&h.root, KIND)).unwrap_or_default();
         Some(done)
     }

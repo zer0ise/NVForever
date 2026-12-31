@@ -8,6 +8,7 @@ use crate::beats::{self, Beats};
 use crate::config_sets::{self as sets, Set};
 use crate::plugin_pins;
 use crate::sorter::{self, Rules, OTHER};
+use crate::xpatch::{self, Picks};
 
 /// The box's width, and how much of the screen's height stays free around what scrolls in it.
 pub(super) const WIDTH: f32 = 620.0;
@@ -61,6 +62,8 @@ pub(super) enum SetAct {
     Use(String),
     Save(String),
     Delete(String),
+    Export(String),
+    Import,
 }
 
 /// The saved sets, each with its buttons, and a line to save what is chosen now as another.
@@ -76,6 +79,9 @@ pub(super) fn sets_part(ui: &mut egui::Ui, all: &[(String, Set)], now: &Set, nam
                     if ui.add(table::small_button("Delete")).on_hover_text("Moves this set to the Recycle Bin. What you have now stays as it is.").clicked() {
                         act = Some(SetAct::Delete(n.clone()));
                     }
+                    if ui.add(table::small_button("Export…")).on_hover_text("Saves this set as a file, to share or to keep.").clicked() {
+                        act = Some(SetAct::Export(n.clone()));
+                    }
                     let this = used == Some(n.as_str());
                     let off = if this { "You're using this one." } else { why_not.unwrap_or_default() };
                     if ui.add_enabled(!this && why_not.is_none(), table::small_button("Use")).on_disabled_hover_text(off).clicked() {
@@ -89,12 +95,15 @@ pub(super) fn sets_part(ui: &mut egui::Ui, all: &[(String, Set)], now: &Set, nam
             });
         }
         ui.horizontal(|ui| {
-            let enter = text_line(ui, "config-set-name", name, "Name for a new set", 260.0);
+            let enter = text_line(ui, "config-set-name", name, "Name for a new set", 230.0);
             let there = all.iter().any(|(n, _)| n.eq_ignore_ascii_case(name.trim()));
             let some = !name.trim().is_empty();
             let words = if there { "Replace" } else { "Save as a set" };
             if ui.add_enabled(some, table::small_button(words)).on_hover_text("Keeps what is chosen now under this name.").clicked() || (enter && some) {
                 act = Some(SetAct::Save(name.trim().to_string()));
+            }
+            if ui.add(table::small_button("Import…")).on_hover_text("Adds a set that somebody else exported. Nothing changes until you press Use beside it.").clicked() {
+                act = Some(SetAct::Import);
             }
         });
     });
@@ -130,15 +139,20 @@ fn line(ui: &mut egui::Ui, button: &str, tip: &str, add: impl FnOnce(&mut egui::
 }
 
 impl App {
-    /// The last button of the tabs' line, always there: greyed where a tab has nothing to decide.
+    /// At the right end of the line it is added to, or of the next one when this one is full.
     pub(super) fn config_button(&mut self, ui: &mut egui::Ui) {
-        let area = Area::of_tab(self.right_tab);
+        let Some(area) = Area::of_tab(self.right_tab) else { return };
+        let width = table::buttons_width(ui, &["Config…"]);
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
         let tip = match area {
-            Some(Area::Sorting) => "How Sort decides, your own answers, and what you hold in place. Save them as a set, swap sets, and sort again.",
-            _ => "The conflicts you acknowledged. Bring them back, or swap between saved sets.",
+            Area::Sorting => "How Sort decides, your own answers, and what you hold in place. Save them as a set, swap sets, and sort again.",
+            Area::Conflicts => "The conflicts you acknowledged. Bring them back, or swap between saved sets.",
         };
-        let button = ui.add_enabled(area.is_some(), theme::button(theme::Kind::Regular, RichText::new("Config…").small()));
-        if let (true, Some(area)) = (button.on_hover_text(tip).on_disabled_hover_text("There's nothing to decide on this tab.").clicked(), area) {
+        let room = Vec2::new(ui.available_size_before_wrap().x, ui.spacing().interact_size.y);
+        let hit = ui.allocate_ui_with_layout(room, Layout::right_to_left(Align::Center), |ui| ui.add(table::small_button("Config…")).on_hover_text(tip).clicked());
+        if hit.inner {
             self.open_config(area);
         }
     }
@@ -177,8 +191,8 @@ impl App {
         match area {
             Area::Sorting => {
                 let locked: String = self.mod_rows.iter().filter(|r| r.locked && !r.separator).map(|r| format!("{}\n", r.name)).collect();
-                let (rules, beats) = (self.sort_rules().text(), self.beats().text());
-                [(sorter::FILE, rules), (beats::FILE, beats), (plugin_pins::FILE, self.plugin_pins.text()), (HOME_LOCKS, locked)].map(|(f, t)| (f.to_string(), t)).into()
+                let (rules, beats, picks) = (self.sort_rules().text(), self.beats().text(), self.picks().text());
+                [(sorter::FILE, rules), (beats::FILE, beats), (xpatch::PICKS, picks), (plugin_pins::FILE, self.plugin_pins.text()), (HOME_LOCKS, locked)].map(|(f, t)| (f.to_string(), t)).into()
             }
             Area::Conflicts => [self.acks_now()].into(),
         }
@@ -199,6 +213,8 @@ impl App {
         self.keep_sort_rules(Rules::read(text(sorter::FILE)))?;
         *self.beats() = Beats::read(text(beats::FILE));
         self.keep_beats()?;
+        *self.picks() = Picks::read(text(xpatch::PICKS));
+        self.keep_picks()?;
         self.plugin_pins = Pins::read(text(plugin_pins::FILE));
         self.pins_key = None;
         let locked: HashSet<&str> = text(HOME_LOCKS).lines().collect();
@@ -218,8 +234,13 @@ impl App {
                 self.save_set(area.kind(), &name, &now).inspect(|_| self.config.name.clear())
             }
             SetAct::Delete(name) => self.drop_set(area.kind(), &name),
+            SetAct::Export(name) => self.export_set(&self.config.sets, &name),
+            SetAct::Import => {
+                let now = self.config_now(area);
+                self.import_set(area.kind(), &now)
+            }
         };
-        self.config.said = Some(done.map_or_else(|e| (e, true), |said| (said, false)));
+        self.config.said = Some(done.map_or_else(|e| (e, true), |said| (said, false))).filter(|(said, _)| !said.is_empty());
         self.config_sets(area);
     }
 
@@ -228,6 +249,26 @@ impl App {
         let home = self.home.as_ref().ok_or("There is no home folder to keep it in.")?;
         guard_write(&home.root, self.game().as_ref()).map_err(|e| e.to_string())?;
         sets::save(&home.root, kind, &name, set).map(|()| format!("Saved as {name}."))
+    }
+
+    /// Saves a set where the player says. Nothing is said when no place was picked.
+    pub(super) fn export_set(&self, all: &[(String, Set)], name: &str) -> Result<String, String> {
+        let set = all.iter().find(|(n, _)| n == name).map(|(_, s)| s).ok_or("That set is gone.")?;
+        let Some(path) = save_file("Export this set", &format!("{name}.json")) else { return Ok(String::new()) };
+        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
+        let text = serde_json::to_vec_pretty(set).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map(|()| format!("Exported to {}.", path.display())).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Adds somebody's set under its file's name. `like`: a set of the same tab, for what may be in it.
+    pub(super) fn import_set(&self, kind: &str, like: &Set) -> Result<String, String> {
+        let Some(path) = pick_file("Pick a set that was exported from Config") else { return Ok(String::new()) };
+        let set = sets::read_file(&path, like)?;
+        let home = self.home.as_ref().ok_or("There is no home folder to keep it in.")?;
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let taken: Vec<String> = sets::list(&home.root, kind).into_iter().map(|(n, _)| n.to_lowercase()).collect();
+        let name = (1..).map(|n| if n == 1 { stem.clone() } else { format!("{stem} {n}") }).find(|n| !taken.contains(&n.to_lowercase())).unwrap_or(stem);
+        self.save_set(kind, &name, &set).map(|_| format!("Imported {name}. Press Use beside it to try it."))
     }
 
     pub(super) fn drop_set(&self, kind: &str, name: &str) -> Result<String, String> {
@@ -450,6 +491,17 @@ impl App {
             self.acks_drop(back);
         }
     }
+}
+
+#[cfg(windows)]
+fn save_file(title: &str, name: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter("Config set", &["json"]).save_file()
+}
+
+/// Without a dialog of the system's: into the home folder's logs, which the message names.
+#[cfg(not(windows))]
+fn save_file(_: &str, name: &str) -> Option<PathBuf> {
+    fnv_install::EngineHome::default_root().map(|r| r.join("logs").join(name))
 }
 
 #[cfg(test)]

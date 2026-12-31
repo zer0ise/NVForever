@@ -27,6 +27,11 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// Made to a plugin, by xFix or xPatch; the others are to models.
+    pub fn of_a_plugin(&self) -> bool {
+        self.by == "xFix" || self.by == "xPatch"
+    }
+
     fn live(&self, home: &Path) -> PathBuf {
         home.join("mods").join(&self.owner).join(&self.file)
     }

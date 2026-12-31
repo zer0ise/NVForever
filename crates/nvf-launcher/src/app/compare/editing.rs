@@ -330,7 +330,7 @@ impl App {
     /// button was pressed.
     pub(super) fn edits_part(&mut self, ui: &mut egui::Ui, c: &mut Compare, all: &[Edit], running: bool) -> Option<String> {
         let mut flip = None;
-        let mine: Vec<&Edit> = all.iter().rev().filter(|e| e.by != "xFix").collect();
+        let mine: Vec<&Edit> = all.iter().rev().filter(|e| !e.of_a_plugin()).collect();
         if mine.is_empty() {
             ui.label("You haven't changed any models yet.");
         }

@@ -106,6 +106,8 @@ mod tools;
 mod top_model;
 #[cfg(feature = "desktop")]
 mod values;
+#[cfg(feature = "desktop")]
+mod xpatch;
 mod update;
 pub mod viewer;
 pub mod watch;

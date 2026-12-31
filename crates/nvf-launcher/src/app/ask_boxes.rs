@@ -70,6 +70,8 @@ impl App {
             self.flag_box(ctx);
         } else if self.config.asks() {
             self.config_box(ctx);
+        } else if self.xpatching.asks() {
+            self.xpatch_box(ctx);
         } else if self.sorting.asks() {
             self.sort_box(ctx);
         } else if self.xediting.asks() {

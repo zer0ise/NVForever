@@ -278,6 +278,35 @@ pub(crate) fn plain(r: &Record, masters: usize, map: &dyn Fn(u32) -> u32) -> Opt
     Some(subs.iter().enumerate().map(|(at, s)| (s.sig, mapped(&sig, s, kind_of(&sig, &subs, at), masters, map).unwrap_or_else(|_| s.data.clone()))).collect())
 }
 
+/// The field at `at` of `r`'s `subs` with each FormID as `map` gives it. An error when it holds
+/// something that can't be read and could be one.
+pub(crate) fn carried(r: &Record, subs: &[Subrecord], at: usize, masters: usize, map: &dyn Fn(u32) -> u32) -> Result<Vec<u8>, String> {
+    let (sig, s) = (r.header.sig, &subs[at]);
+    let kind = kind_of(&sig, subs, at);
+    let said = |e: String| format!("{}: {e}", label(r, subs));
+    ids(&sig, s, kind, masters).map_err(said)?;
+    mapped(&sig, s, kind, masters, map).map_err(said)
+}
+
+/// A record's type and name, and a field's name, for the player.
+pub(crate) fn record_name(r: &Record, subs: &[Subrecord]) -> String {
+    label(r, subs)
+}
+
+pub(crate) fn field_name(record: &[u8; 4], sub: &[u8; 4]) -> String {
+    field(record, sub)
+}
+
+/// Whether a field is numbers side by side, which can be told apart one by one.
+pub(crate) fn is_numbers(record: &[u8; 4], sub: &[u8; 4]) -> bool {
+    schema().ok().and_then(|s| s.lookup(record, sub).map(|d| matches!(s.resolve(&d.ty), TypeDef::Struct(_)))).unwrap_or(false)
+}
+
+/// What a field holds, by the layouts.
+pub(crate) fn shown(record: &[u8; 4], s: &Subrecord) -> Option<serde_json::Value> {
+    decode_sub(record, s, &mut DecodeCtx { schema: schema().ok()?, on_formid: None }).value
+}
+
 /// `s`, when all of it is a list in one field, without the elements that have a dead FormID.
 fn thinned(record: &[u8; 4], s: &Subrecord, dead: &dyn Fn(u32) -> bool) -> Option<(Vec<u8>, usize)> {
     let schema = schema().ok()?;

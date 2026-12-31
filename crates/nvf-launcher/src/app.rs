@@ -44,6 +44,7 @@ mod toolbar;
 mod upkeep;
 mod xediting;
 mod xfixing;
+mod xpatching;
 pub use parts::default_icon;
 use nvf_settings_layout::menu;
 use eframe::egui::{self, load::Bytes, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -518,6 +519,7 @@ pub struct App {
     upkeep: upkeep::Upkeep,
     xediting: xediting::XEditing,
     xfixing: xfixing::XFixing,
+    xpatching: xpatching::XPatching,
     sorting: sorting::Sorting,
     config: config::Config,
     /// Top Model's page, while it is open over the mod list.
@@ -1352,6 +1354,7 @@ impl App {
             upkeep: Default::default(),
             xediting: Default::default(),
             xfixing: Default::default(),
+            xpatching: Default::default(),
             sorting: Default::default(),
             config: Default::default(),
             compare: None,
@@ -5635,8 +5638,6 @@ impl App {
                 }
             }
         }
-        ui.add_space(6.0);
-        self.config_button(ui);
     }
 
     /// The Resources tab: the built-in plugins first (`crate::builtin`, open or closed as the
@@ -7023,11 +7024,13 @@ impl App {
                 }
                 self.xedit_button(ui);
                 self.xfix_button(ui);
+                self.xpatch_button(ui);
                 if left_out > 0 {
                     warn_mark(ui, theme::p().bad);
                     ui.label(RichText::new(format!("{left_out} left out for their masters")).small().color(theme::p().bad))
                         .on_hover_text("Enabled plugins whose masters are missing, off or loaded after them. The game starts without them. Hover a marked plugin for why.");
                 }
+                self.config_button(ui);
             });
         });
         let mut only_folder = self.plugin_only_folder.clone();

@@ -228,17 +228,17 @@ impl App {
                 }
             }
         });
-        if !self.xfixing.past.iter().any(|e| e.by == "xFix") {
+        if !self.xfixing.past.iter().any(Edit::of_a_plugin) {
             ui.add_space(4.0);
         } else {
             ui.add_space(6.0);
-            egui::CollapsingHeader::new("What you fixed before").id_salt("xfix-past").show(ui, |ui| {
+            egui::CollapsingHeader::new("What xFix and xPatch did before").id_salt("xfix-past").show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("xfix-past-rows").max_height(130.0).show(ui, |ui| {
-                    for e in self.xfixing.past.iter().rev().filter(|e| e.by == "xFix") {
+                    for e in self.xfixing.past.iter().rev().filter(|e| e.of_a_plugin()) {
                         ui.horizontal(|ui| {
                             let covered = edits::covered(&self.xfixing.past, &e.id);
-                            let word = if e.undone { "Fix again" } else { "Put back" };
-                            if ui.add_enabled(!covered, theme::button(theme::Kind::Regular, RichText::new(word).small())).on_disabled_hover_text("Put back the newer fix of this plugin first.").clicked() {
+                            let word = if e.undone { "Do again" } else { "Put back" };
+                            if ui.add_enabled(!covered, theme::button(theme::Kind::Regular, RichText::new(word).small())).on_disabled_hover_text("Put back the newer change to this plugin first.").clicked() {
                                 flip = Some(e.id.clone());
                             }
                             wrapped(ui, small(format!("{}: {}", e.file.rsplit('/').next().unwrap_or(&e.file), e.what)));
@@ -267,7 +267,7 @@ impl App {
         self.box_error = None;
         match edits::flip(&home.root, id) {
             Ok(e) => {
-                let said = if e.undone { format!("Put back {} as it was before xFix.", e.file) } else { format!("Fixed {} again.", e.file) };
+                let said = if e.undone { format!("Put back {} as it was before {}.", e.file, e.by) } else { format!("Did it to {} again.", e.file) };
                 self.log_mod(&said);
                 self.message = Some((said, false));
                 self.plugins_changed();

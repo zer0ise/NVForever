@@ -118,6 +118,7 @@ impl App {
             if ui.add_enabled(hidden > 0, table::small_button(&words)).on_hover_text(tip).on_disabled_hover_text("Right-click a conflict and choose Acknowledge to hide it.").clicked() {
                 self.show_acks = !self.show_acks;
             }
+            self.config_button(ui);
         });
         if ui.checkbox(&mut self.conflicts_selected_only, "Selected mods only").on_hover_text("Only the mods selected in the list (Ctrl-click adds one, Shift-click picks a range).").changed() {
             self.conflict_folds.clear();

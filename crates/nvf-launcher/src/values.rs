@@ -30,7 +30,7 @@ pub struct Source {
 pub type Costs = BTreeMap<(usize, usize), Cost>;
 
 /// A record across the plugins: its maker's number and its own there.
-type Key = u64;
+pub(crate) type Key = u64;
 /// A record's values, each as a number for what it holds.
 type Values = BTreeMap<[u8; 4], u64>;
 
@@ -55,27 +55,31 @@ fn loose_list(kind: &[u8; 4], sig: &[u8; 4]) -> bool {
     matches!((kind, sig), (b"LVLI" | b"LVLN" | b"LVLC", b"LVLO") | (b"CONT" | b"NPC_" | b"CREA", b"CNTO") | (b"NPC_" | b"CREA", b"SNAM" | b"SPLO"))
 }
 
-struct Head {
-    key: Key,
-    head: RecordHeader,
+pub(crate) struct Head {
+    pub key: Key,
+    pub head: RecordHeader,
     /// Where its data is in the file.
-    at: u64,
+    pub at: u64,
     /// Made by this plugin.
-    made: bool,
+    pub made: bool,
+    /// The group it is in, in [`Heads::groups`].
+    pub group: Option<u32>,
 }
 
-struct Heads {
+pub(crate) struct Heads {
     /// Each master's number here, then the plugin's own.
-    ids: Vec<u32>,
-    records: Vec<Head>,
+    pub ids: Vec<u32>,
+    pub records: Vec<Head>,
+    /// Each group's heading, and the group it is in.
+    pub groups: Vec<([u8; 24], Option<u32>)>,
 }
 
-fn number(h: &[u8; 24], at: usize) -> u32 {
+pub(crate) fn number(h: &[u8; 24], at: usize) -> u32 {
     u32::from_le_bytes([h[at], h[at + 1], h[at + 2], h[at + 3]])
 }
 
-/// Every record's heading. None when the file is no plugin or ends in the middle of one.
-fn heads(source: &Source, id_of: &dyn Fn(&str) -> u32) -> Option<Heads> {
+/// Every record's heading but those of `skip`. None when the file is no plugin or ends in the middle of one.
+pub(crate) fn heads(source: &Source, id_of: &dyn Fn(&str) -> u32, skip: &dyn Fn(&[u8; 4]) -> bool) -> Option<Heads> {
     let file = std::fs::File::open(&source.path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut file = BufReader::with_capacity(1 << 16, file);
@@ -90,12 +94,19 @@ fn heads(source: &Source, id_of: &dyn Fn(&str) -> u32) -> Option<Heads> {
     let mut ids: Vec<u32> = masters_of(&data).iter().map(|m| id_of(m)).collect();
     let count = ids.len();
     ids.push(id_of(&source.name));
-    let mut out = Heads { ids, records: Vec::new() };
+    let mut out = Heads { ids, records: Vec::new(), groups: Vec::new() };
+    let mut inside: Vec<(u64, u32)> = Vec::new();
     let mut at = 24 + u64::from(size);
     while at + 24 <= len {
         file.read_exact(&mut h).ok()?;
         at += 24;
+        while inside.last().is_some_and(|(end, _)| at > *end) {
+            inside.pop();
+        }
+        let above = inside.last().map(|(_, i)| *i);
         if &h[..4] == b"GRUP" {
+            inside.push((at - 24 + u64::from(number(&h, 4)), out.groups.len() as u32));
+            out.groups.push((h, above));
             continue;
         }
         let head = RecordHeader { sig: [h[0], h[1], h[2], h[3]], data_size: number(&h, 4), flags: number(&h, 8), form_id: number(&h, 12), vc_info: number(&h, 16), form_version: u16::from_le_bytes([h[20], h[21]]), vc_info2: u16::from_le_bytes([h[22], h[23]]) };
@@ -103,9 +114,9 @@ fn heads(source: &Source, id_of: &dyn Fn(&str) -> u32) -> Option<Heads> {
         if at + size > len {
             return None;
         }
-        if !whole(&head.sig) {
+        if !skip(&head.sig) {
             let from = ((head.form_id >> 24) as usize).min(count);
-            out.records.push(Head { key: u64::from(out.ids[from]) << 24 | u64::from(head.form_id & 0x00FF_FFFF), at, made: from == count, head });
+            out.records.push(Head { key: u64::from(out.ids[from]) << 24 | u64::from(head.form_id & 0x00FF_FFFF), at, made: from == count, group: above, head });
         }
         file.seek_relative(size as i64).ok()?;
         at += size;
@@ -113,7 +124,7 @@ fn heads(source: &Source, id_of: &dyn Fn(&str) -> u32) -> Option<Heads> {
     Some(out)
 }
 
-fn hashed(value: &impl Hash) -> u64 {
+pub(crate) fn hashed(value: &impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut h);
     h.finish()
@@ -161,23 +172,29 @@ fn values(record: &Record, ids: &[u32]) -> Option<Values> {
 
 /// Reads the `wanted` records of one plugin.
 fn read(source: &Source, heads: &Heads, wanted: &HashSet<Key>) -> Vec<(Key, bool, Values)> {
-    let Ok(file) = std::fs::File::open(&source.path) else { return Vec::new() };
-    let mut file = BufReader::with_capacity(1 << 16, file);
     let mut out = Vec::new();
+    records(source, heads, wanted, &mut |r, record| {
+        if let Some(values) = values(&record, &heads.ids) {
+            out.push((r.key, r.made, values));
+        }
+    });
+    out
+}
+
+/// Gives each of the `wanted` records of one plugin to `f`, with its data.
+pub(crate) fn records(source: &Source, heads: &Heads, wanted: &HashSet<Key>, f: &mut dyn FnMut(&Head, Record)) {
+    let Ok(file) = std::fs::File::open(&source.path) else { return };
+    let mut file = BufReader::with_capacity(1 << 16, file);
     let mut at = 0u64;
     for r in heads.records.iter().filter(|r| wanted.contains(&r.key)) {
         let mut data = vec![0; r.head.data_size as usize];
         let there = i64::try_from(r.at - at).is_ok_and(|by| file.seek_relative(by).is_ok()) || file.seek(SeekFrom::Start(r.at)).is_ok();
         if !there || file.read_exact(&mut data).is_err() {
-            return out;
+            return;
         }
         at = r.at + data.len() as u64;
-        let record = Record { header: r.head.clone(), raw: data.into(), offset: r.at };
-        if let Some(values) = values(&record, &heads.ids) {
-            out.push((r.key, r.made, values));
-        }
+        f(r, Record { header: r.head.clone(), raw: data.into(), offset: r.at });
     }
-    out
 }
 
 /// What the record's two changes come to, `a` over `b`, both held against the original.
@@ -195,7 +212,7 @@ fn weigh(original: &Values, a: &Values, b: &Values, cost: &mut Cost) {
 }
 
 /// Runs `work` over 0..n on a few threads; the results are in order.
-fn spread<T: Send>(n: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(crate) fn spread<T: Send>(n: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 6);
     let mut all: Vec<(usize, T)> = std::thread::scope(|s| {
@@ -216,7 +233,8 @@ fn spread<T: Send>(n: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
     all.into_iter().map(|(_, t)| t).collect()
 }
 
-fn work_out(list: &[Source]) -> Costs {
+/// A number for each plugin: its place in `list`, or one after them for a master that isn't in it.
+pub(crate) fn numbers(list: &[Source]) -> HashMap<String, u32> {
     let mut ids: HashMap<String, u32> = list.iter().enumerate().map(|(i, s)| (s.name.clone(), i as u32)).collect();
     // A master that is not in the list has a number of its own too.
     for s in list {
@@ -227,8 +245,13 @@ fn work_out(list: &[Source]) -> Costs {
             }
         }
     }
+    ids
+}
+
+fn work_out(list: &[Source]) -> Costs {
+    let ids = numbers(list);
     let id_of = |name: &str| ids.get(name).copied().unwrap_or(u32::MAX);
-    let all: Vec<Option<Heads>> = spread(list.len(), |i| heads(&list[i], &id_of));
+    let all: Vec<Option<Heads>> = spread(list.len(), |i| heads(&list[i], &id_of, &whole));
     if all.iter().filter(|h| h.is_some()).count() < 2 {
         return Costs::new();
     }

@@ -32,6 +32,16 @@ pub fn list(home: &Path, kind: &str) -> Vec<(String, Set)> {
     out
 }
 
+/// A set from a file somebody sent. `like` is one of the same tab: only what that has is taken,
+/// and a file with none of it is not for this tab.
+pub fn read_file(path: &Path, like: &Set) -> Result<Set, String> {
+    const MOST: u64 = 16 << 20;
+    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    let mut set: Set = Some(size).filter(|s| *s <= MOST).and_then(|_| std::fs::read(path).ok()).and_then(|b| serde_json::from_slice(&b).ok()).ok_or("That file isn't a set from Config.")?;
+    set.retain(|file, _| like.contains_key(file));
+    if set.is_empty() { Err("That set is for another tab. Open Config there and import it.".into()) } else { Ok(set) }
+}
+
 pub fn save(home: &Path, kind: &str, name: &str, set: &Set) -> Result<(), String> {
     let (dir, path) = (dir(home, kind), path(home, kind, name));
     let text = serde_json::to_vec_pretty(set).map_err(|e| e.to_string())?;
@@ -55,6 +65,21 @@ mod tests {
         std::fs::write(dir(&home, "sorting").join("broken.json"), "{").unwrap();
         assert_eq!(list(&home, "sorting"), [("another".to_string(), set.clone()), ("Night build".into(), set)]);
         assert!(list(&home, "conflicts").is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn somebodys_file_gives_only_what_belongs_on_the_tab() {
+        let home = std::env::temp_dir().join(format!("nvf-sets-in-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let like: Set = [("rules.txt".to_string(), String::new())].into();
+        let file = |name: &str, text: &str| {
+            std::fs::write(home.join(name), text).unwrap();
+            read_file(&home.join(name), &like)
+        };
+        assert_eq!(file("a.json", r#"{"rules.txt":"one","../evil.exe":"two"}"#).unwrap(), [("rules.txt".to_string(), "one".to_string())].into());
+        assert!(file("b.json", r#"{"hidden.txt":""}"#).unwrap_err().contains("another tab"));
+        assert!(file("c.json", "not json").unwrap_err().contains("isn't a set"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

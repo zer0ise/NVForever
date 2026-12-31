@@ -78,6 +78,19 @@ impl Pins {
         }
     }
 
+    pub fn any_anchored(&self) -> bool {
+        !self.anchors.is_empty()
+    }
+
+    /// Anchors `name` just above the first of `below` that is anchored, or at the very bottom.
+    pub fn anchor_above(&mut self, name: &str, below: &[String]) {
+        self.anchor(name);
+        let at = self.anchors.iter().position(|n| below.iter().any(|b| b.eq_ignore_ascii_case(n)));
+        if let Some((at, own)) = at.zip(self.anchors.pop()) {
+            self.anchors.insert(at, own);
+        }
+    }
+
     /// Takes the anchors' order from the list `names`, after one was dragged among them. One
     /// whose plugin is not in the list keeps its place before the rest.
     pub fn order_as<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
