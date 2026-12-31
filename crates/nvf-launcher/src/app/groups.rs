@@ -71,8 +71,9 @@ fn mods(n: usize) -> String {
 }
 
 impl App {
-    /// A group's heading, over its first mod. Returns where it stands.
-    pub(super) fn group_head(&mut self, ui: &mut egui::Ui, run: Run, act: &mut Option<GroupAct>) -> egui::Rect {
+    /// A group's heading, over its first mod, coloured as the mods' rows are: a separator's colour
+    /// is for separators. Returns where it stands.
+    pub(super) fn group_head(&mut self, ui: &mut egui::Ui, run: Run, stripe: bool, act: &mut Option<GroupAct>) -> egui::Rect {
         let height = self.mod_row_h[0].max(compact::cell_h(ui) + 6.0);
         let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), height));
         let Some(group) = self.grouping.groups.0.get(run.group).filter(|_| ui.is_rect_visible(rect)) else { return rect };
@@ -84,7 +85,7 @@ impl App {
         let id = ui.scope_id().with(("mod-group", &group.name));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
         let dragged = self.mod_drag.is_some() && self.grouping.drag == Some(g);
-        let fill = if dragged { p.selected } else { p.card.lerp_to_gamma(p.gold, 0.12) };
+        let fill = if dragged { p.selected } else { row_fill(stripe) };
         ui.painter().rect_filled(rect, p.radius(4), theme::box_fill(ui, fill));
         group_mark(ui, rect);
         let grip = rect.left() + MOD_COL_MARGIN;

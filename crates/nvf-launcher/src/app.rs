@@ -6690,11 +6690,11 @@ impl App {
                 let run = self.grouping.runs.iter().find(|r| (r.start..r.end).contains(&i)).copied();
                 if let Some(run) = run.filter(|r| r.start == i && !folded_below(&self.mod_rows, i)) {
                     let mut act = None;
-                    let rect = self.group_head(ui, run, &mut act);
+                    stripe = !stripe;
+                    let rect = self.group_head(ui, run, stripe, &mut act);
                     menu = act.map(ModAct::Group).or(menu);
                     heads.insert(i, rect);
                     beside.push((true, rect));
-                    stripe = true;
                 }
                 if !self.mod_row_visible(i, mod_find) {
                     rects.push(egui::Rect::NOTHING);
