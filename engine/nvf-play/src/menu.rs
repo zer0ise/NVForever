@@ -1519,6 +1519,10 @@ fn publish_menu_picks(
 /// and what Accept settles all carry the same quote. `Game::barter_quote` reads the game's
 /// world, so the played world is swapped in for the hook's call; with no code-mod host
 /// the quote is the value it was given.
+///
+/// Pricing lists the rows again, without their ySI icons and order, so these are put back
+/// after it: every row of the trade showed the mod's question mark, its icon for an item
+/// it does not know.
 fn price_barter_with_hook(m: &mut MenuModel, rt: &mut crate::script::Runtime, sim: &mut SimState) {
     let mut quote = |world: &mut fnv_sim::World<'static>, vendor: FormId, item: FormId, buying: bool, caps: f32| {
         std::mem::swap(&mut rt.game.world, world);
@@ -1528,6 +1532,8 @@ fn price_barter_with_hook(m: &mut MenuModel, rt: &mut crate::script::Runtime, si
     };
     if let Err(e) = m.refresh_with_quote(&mut sim.world, &mut quote) {
         warn!("barter: the trade cannot be listed again: {e}");
+    } else {
+        sync_ysi_model(m, &mut rt.game);
     }
 }
 
