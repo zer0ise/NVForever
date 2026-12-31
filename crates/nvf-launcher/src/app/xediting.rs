@@ -15,6 +15,8 @@ pub(super) struct XEditing {
     job: Option<Receiver<Step>>,
     /// What it changed, each with whether to save it.
     found: Option<Vec<(Change, bool)>>,
+    /// What was left out as it opened, said again once it is open.
+    note: Option<String>,
 }
 
 impl XEditing {
@@ -54,7 +56,11 @@ impl App {
         }
         let (Some(home), Some(game)) = (self.home.clone(), self.game()) else { return };
         let dir = home.root.join(xedit::DIR);
-        // From a time that the launcher was closed first.
+        // From a time that the launcher was closed first. What xEdit saves next would be missed.
+        if xedit::in_use(&dir) {
+            self.message = Some(("xEdit is still open from before. Save there, close it, then press xEdit here again.".into(), false));
+            return;
+        }
         if self.ask_about(xedit::changes(&dir)) {
             return;
         }
@@ -74,7 +80,9 @@ impl App {
                 (path, String::new())
             }
         };
-        let items = xedit::with_masters(self.plugins_on(&home, &game));
+        let (items, unread): (Vec<Item>, Vec<Item>) = self.plugins_on(&home, &game).into_iter().partition(|i| xedit::in_code_page(&i.name).is_some());
+        let items = xedit::with_masters(items);
+        let dropped = xedit::own_arguments(&own).1;
         if let Err(e) = guard_write(&dir, Some(&game)) {
             self.message = Some((e.to_string(), true));
             return;
@@ -94,17 +102,29 @@ impl App {
             ctx.request_repaint();
         });
         self.xediting.job = Some(rx);
-        self.message = Some((format!("Opening xEdit with {count} plugins…"), false));
+        let mut said = format!("Opening xEdit with {count} plugins…");
+        if !dropped.is_empty() {
+            said += &format!(" Left out of its arguments: {}. The launcher sets the folders and the game itself.", dropped.join(" "));
+        }
+        if !unread.is_empty() {
+            let names: Vec<&str> = unread.iter().map(|i| i.name.as_str()).collect();
+            said += &format!(" Left out, because xEdit can't read their names on this PC: {}.", names.join(", "));
+        }
+        self.xediting.note = (!dropped.is_empty() || !unread.is_empty()).then(|| said.clone());
+        self.message = Some((said, false));
     }
 
     /// Every plugin that is on, in order, with the file the game reads.
     fn plugins_on(&self, home: &EngineHome, game: &GameInstall) -> Vec<Item> {
         let mods = home.mods();
         let files = master_sources(Some(&mods), &self.mod_rows, &data_plugin_files(&game.data));
-        let entries = self.mods.iter().flat_map(|l| &l.entries).filter(|e| e.active);
-        entries
-            .filter_map(|e| {
-                let from = files.get(&e.name.to_ascii_lowercase())?.clone();
+        // The game loads its own first whatever the list says (`fnv_install::plugins`).
+        let first = "FalloutNV.esm";
+        let entries = self.mods.iter().flat_map(|l| &l.entries).filter(|e| e.active).map(|e| e.name.as_str()).filter(|n| !n.eq_ignore_ascii_case(first));
+        std::iter::once(first)
+            .chain(entries)
+            .filter_map(|name| {
+                let from = files.get(&name.to_ascii_lowercase())?.clone();
                 let owner = from.strip_prefix(&mods).ok().and_then(|p| p.components().next()).map_or(String::new(), |c| c.as_os_str().to_string_lossy().into_owned());
                 let name = from.file_name()?.to_string_lossy().into_owned();
                 Some(Item { name, from, owner })
@@ -115,7 +135,7 @@ impl App {
     /// Opens the box when there is something in `found`.
     fn ask_about(&mut self, found: Vec<Change>) -> bool {
         self.box_error = None;
-        self.xediting.found = (!found.is_empty()).then(|| found.into_iter().map(|c| (c, true)).collect());
+        self.xediting.found = (!found.is_empty()).then(|| found.into_iter().map(|c| { let on = c.kind != Kind::Unfinished; (c, on) }).collect());
         self.xediting.found.is_some()
     }
 
@@ -128,7 +148,10 @@ impl App {
             return;
         };
         match step {
-            Step::Open => self.message = Some(("xEdit is open. When you close it, you pick what to save.".into(), false)),
+            Step::Open => {
+                let note = self.xediting.note.take().map(|n| n.replacen("Opening xEdit with", " Opened with", 1).replacen('…', ".", 1)).unwrap_or_default();
+                self.message = Some((format!("xEdit is open. When you close it, you pick what to save.{note}"), false));
+            }
             Step::Ended(result) => {
                 self.xediting.job = None;
                 match result {
@@ -155,29 +178,39 @@ impl App {
         let (mut save, mut later) = (false, false);
         let picked = found.iter().filter(|(_, on)| *on).count();
         let escape = ask_box(ctx, "box-xedit", "Save what you changed in xEdit?", 520.0, |ui| {
-            ui.add(egui::Label::new("Your mods haven't been touched yet. Untick what you don't want.").wrap());
+            ui.add(egui::Label::new("Nothing has changed in your mods yet. Untick what you don't want.").wrap());
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
                 for (change, on) in &mut found {
-                    ui.checkbox(on, RichText::new(&change.file).strong());
+                    if change.kind == Kind::Unfinished {
+                        ui.label(RichText::new(&change.file).strong());
+                    } else {
+                        ui.checkbox(on, RichText::new(&change.file).strong());
+                    }
                     let said = match &change.kind {
-                        Kind::Back(item, false) => format!("Changed. It replaces the one in {}.", item.owner),
-                        Kind::Back(item, true) => format!("Changed. The one in {} also changed while xEdit was open, and yours replaces it.", item.owner),
-                        Kind::OfGame => "One of the game's own files. Your version becomes a mod, so the game's folder isn't changed.".to_string(),
-                        Kind::New => "New. It becomes a mod of its own, turned on.".to_string(),
-                        Kind::Other => "New. It goes into a mod called xEdit output, with the date.".to_string(),
+                        Kind::Back(item, false) => format!("Updates {}.", item.owner),
+                        Kind::Back(item, true) => format!("Updates {}. The one there also changed while xEdit was open, and yours replaces it.", item.owner),
+                        Kind::OfGame => "Game file. Saved as a new mod, and the original stays as it is.".to_string(),
+                        Kind::New => "New plugin. Added to your list, turned on.".to_string(),
+                        Kind::Other => "New file. Saved in a mod called xEdit output, with the date.".to_string(),
+                        Kind::Unfinished => "xEdit stopped before it finished this save. It goes to the not saved folder, in case it's the only copy of your work.".to_string(),
                     };
                     ui.indent(&change.file, |ui| ui.add(egui::Label::new(small(said)).wrap()));
                     ui.add_space(4.0);
                 }
             });
             ui.add_space(4.0);
-            ui.add(egui::Label::new(small("The old version of everything you replace is kept, and so is anything you untick: both are in the xedit folder, beside your settings.")).wrap());
+            ui.add(egui::Label::new(small("Old versions go to the backups folder, and what you untick goes to the not saved folder. Both are in the xedit folder, beside your settings.")).wrap());
             self.box_error_line(ui);
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 later = ui.add(theme::button(theme::Kind::Regular, "Not now")).on_hover_text("You're asked again the next time you press xEdit.").clicked();
-                let words = if picked == 0 { "Save nothing".to_string() } else { format!("Save {picked}") };
+                let words = match picked {
+                    0 if found.iter().all(|(c, _)| c.kind == Kind::Unfinished) => "OK".to_string(),
+                    0 => "Don't save any".to_string(),
+                    1 => "Save 1 file".to_string(),
+                    n => format!("Save {n} files"),
+                };
                 save = ui.add(gold_button(&words, true)).clicked();
             });
         });
@@ -207,7 +240,7 @@ impl App {
         let mut saved = Vec::new();
         let mut done = Ok(());
         while let Some((change, on)) = found.first() {
-            done = if *on { self.save_one(&home, &dir, change, &stamp) } else { xedit::put_aside(&dir, change, &stamp) };
+            done = if *on { self.save_one(&home, &dir, change, &stamp) } else { xedit::put_aside(&dir, change, &stamp).and_then(|()| xedit::dealt(&dir, change, None)) };
             if done.is_err() {
                 break;
             }
@@ -221,9 +254,9 @@ impl App {
         self.master_cache.clear();
         (self.master_key, self.master_files_key) = (None, None);
         done?;
-        xedit::finish(&dir);
+        self.clear_xedit();
         Ok(match saved.as_slice() {
-            [] => "Nothing saved. What you made is in the xedit folder, under not saved.".into(),
+            [] => "No files saved. They are in the not saved folder, in the xedit folder beside your settings.".into(),
             [one] => format!("Saved {one} from xEdit."),
             all => format!("Saved {} files from xEdit.", all.len()),
         })
@@ -245,6 +278,7 @@ impl App {
         };
         guard_write(&to, self.game().as_ref()).map_err(|e| e.to_string())?;
         xedit::keep(dir, change, &to, &dir.join("backups").join(stamp).join(&owner).join(&change.file))?;
+        xedit::dealt(dir, change, Some(&Item { name: change.file.clone(), from: to, owner: owner.clone() }))?;
         self.log_mod(&format!("saved {} from xEdit into {owner}", change.file));
         if !matches!(change.kind, Kind::Back(..)) && !self.mod_rows.iter().any(|r| r.name == owner) {
             self.mod_rows.push(ModRow::module(owner, true));

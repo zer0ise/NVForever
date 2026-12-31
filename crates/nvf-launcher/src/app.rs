@@ -5891,6 +5891,9 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(4.0);
+                if cfg!(windows) && crate::xedit::is_xedit(Path::new(self.tool_edit_path.trim())) {
+                    ui.add(egui::Label::new(RichText::new("xEdit always starts in its own folder, and the launcher stays open to save what you change. The launcher sets xEdit's folders and the game itself.").small().color(theme::p().weak)).wrap());
+                }
                 ui.checkbox(&mut self.tool_edit_close, "Close the launcher when it starts");
                 if let Some(error) = &self.tool_edit_error {
                     ui.label(RichText::new(error).small().color(theme::p().bad));
