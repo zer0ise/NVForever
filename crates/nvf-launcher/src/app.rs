@@ -6772,8 +6772,11 @@ impl App {
                                 // Inside the Mod column, as a mod's name is.
                                 mod_cell(ui, name_w, |ui| ui.add(egui::Label::new(line).truncate())).on_hover_text(format!("{name}\nSeparator. Not a mod. Double-click to rename it; drag it to move its group. {fold}"));
                             } else {
+                                // A group's mods stand in from its name; the columns after it stay in line.
+                                let inset = if run.is_some() { groups::INSET.min(name_w / 3.0) } else { 0.0 };
+                                ui.add_space(inset);
                                 mod_cell(ui, MOD_COL_BOX, |ui| box_changed |= ui.add(egui::Checkbox::without_text(&mut on)).changed());
-                                mod_cell(ui, name_w, |ui| {
+                                mod_cell(ui, name_w - inset, |ui| {
                                     let label = ui.add(egui::Label::new(RichText::new(&name).strong()).truncate());
                                     // Where its files go, when that is not Data as for nearly every mod.
                                     let place = match kind {

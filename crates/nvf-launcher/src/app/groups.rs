@@ -5,6 +5,9 @@ use super::ask_boxes::{ask_box, buttons, small, text_line};
 use super::*;
 use crate::mod_groups::{self, Groups, Run};
 
+/// How far a group's mods stand in from its name.
+pub(super) const INSET: f32 = 20.0;
+
 /// What was asked of a group, by its place in the file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum GroupAct {
