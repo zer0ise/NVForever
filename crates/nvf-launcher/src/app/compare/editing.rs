@@ -170,8 +170,8 @@ pub(super) struct Editing {
     looked: Option<(Instant, bool)>,
     ask: Option<(Program, Copy)>,
     always: bool,
-    /// The list of changes is open.
-    list: Option<Vec<Edit>>,
+    /// The list of changes, while Config is open.
+    pub(super) list: Option<Vec<Edit>>,
     here: Option<Here>,
     error: Option<String>,
 }
@@ -231,14 +231,7 @@ impl App {
         });
     }
 
-    /// The button that opens the list of changes.
-    pub(super) fn edits_button(&mut self, ui: &mut egui::Ui, c: &mut Compare) {
-        if ui.add(theme::button(theme::Kind::Regular, RichText::new("Model edits…").small())).on_hover_text("Every model you changed, each with a button that puts it back. Also where NifSkope and BodySlide are.").clicked() {
-            self.edits_open(c);
-        }
-    }
-
-    fn edits_open(&mut self, c: &mut Compare) {
+    pub(super) fn edits_open(&mut self, c: &mut Compare) {
         let Some(home) = &self.home else { return };
         c.editing.error = None;
         match edits::read(&home.root) {
@@ -252,8 +245,6 @@ impl App {
     pub(super) fn edit_boxes(&mut self, ctx: &egui::Context, c: &mut Compare) {
         if let Some((program, copy)) = c.editing.ask {
             self.edit_ask(ctx, c, program, &copy);
-        } else if c.editing.list.is_some() {
-            self.edit_list(ctx, c);
         }
     }
 
@@ -335,80 +326,71 @@ impl App {
         }
     }
 
-    fn edit_list(&mut self, ctx: &egui::Context, c: &mut Compare) {
-        let Some(all) = c.editing.list.take() else { return };
-        let running = self.running();
-        let (mut close, mut flip) = (false, None);
-        let escape = ask_box(ctx, "box-model-edits", "Model edits", 600.0, |ui| {
-            let mine: Vec<&Edit> = all.iter().rev().filter(|e| e.by != "xFix").collect();
-            if mine.is_empty() {
-                ui.label("You haven't changed any models yet.");
-            } else {
-                ui.add(egui::Label::new(small("Each one can be put back by itself, and done again.")).wrap());
-            }
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-                for (n, e) in mine.iter().enumerate() {
-                    row_frame(theme::box_fill(ui, row_fill(n % 2 == 1)), Stroke::NONE).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let covered = edits::covered(&all, &e.id);
-                            let word = if e.undone { "Do again" } else { "Put back" };
-                            let why = if running { "The game is running. Close it first." } else { "Put back the newer change to this model first." };
-                            if ui.add_enabled(!covered && !running, theme::button(theme::Kind::Regular, RichText::new(word).small())).on_disabled_hover_text(why).clicked() {
-                                flip = Some(e.id.clone());
-                            }
-                            ui.vertical(|ui| {
-                                let ink = if e.undone { theme::p().weak } else { theme::p().text };
-                                ui.add(egui::Label::new(RichText::new(split(&e.file).1).color(ink)).truncate()).on_hover_text(&e.file);
-                                let when = log_tab::local_time(e.id.split("--").next().unwrap_or(&e.id));
-                                ui.add(egui::Label::new(small(format!("{}, in {}, {when}{}", e.by, columns::short_name(&e.owner), if e.undone { ", put back" } else { "" }))).truncate());
-                            });
+    /// The models that were changed, each with its button, and the two programs. The one whose
+    /// button was pressed.
+    pub(super) fn edits_part(&mut self, ui: &mut egui::Ui, c: &mut Compare, all: &[Edit], running: bool) -> Option<String> {
+        let mut flip = None;
+        let mine: Vec<&Edit> = all.iter().rev().filter(|e| e.by != "xFix").collect();
+        if mine.is_empty() {
+            ui.label("You haven't changed any models yet.");
+        }
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+            for (n, e) in mine.iter().enumerate() {
+                row_frame(theme::box_fill(ui, row_fill(n % 2 == 1)), Stroke::NONE).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let covered = edits::covered(all, &e.id);
+                        let word = if e.undone { "Do again" } else { "Put back" };
+                        let why = if running { "The game is running. Close it first." } else { "Put back the newer change to this model first." };
+                        if ui.add_enabled(!covered && !running, theme::button(theme::Kind::Regular, RichText::new(word).small())).on_disabled_hover_text(why).clicked() {
+                            flip = Some(e.id.clone());
+                        }
+                        ui.vertical(|ui| {
+                            let ink = if e.undone { theme::p().weak } else { theme::p().text };
+                            ui.add(egui::Label::new(RichText::new(split(&e.file).1).color(ink)).truncate()).on_hover_text(&e.file);
+                            let when = log_tab::local_time(e.id.split("--").next().unwrap_or(&e.id));
+                            ui.add(egui::Label::new(small(format!("{}, in {}, {when}{}", e.by, columns::short_name(&e.owner), if e.undone { ", put back" } else { "" }))).truncate());
                         });
                     });
-                }
-            });
-            ui.add_space(10.0);
-            for program in [Program::NifSkope, Program::BodySlide] {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(program.name()).strong());
-                    let now = c.editing.setup.of(program).window;
-                    let words = |w: Option<bool>| match w {
-                        None => "Ask each time".to_string(),
-                        Some(true) => format!("Always in {}", program.window()),
-                        Some(false) => format!("Always in {HERE}"),
-                    };
-                    let mut pick = now;
-                    egui::ComboBox::from_id_salt(("model-tool", program.name())).width(190.0).selected_text(RichText::new(words(now)).small()).show_ui(ui, |ui| {
-                        for w in [None, Some(false), Some(true)] {
-                            if !(program == Program::BodySlide && w == Some(false)) {
-                                theme::selectable_value(ui, &mut pick, w, words(w));
-                            }
-                        }
-                    });
-                    if pick != now {
-                        c.editing.setup.of(program).window = pick;
-                        if let Some(home) = &self.home {
-                            c.editing.error = c.editing.setup.save(&home.root).err();
+                });
+            }
+        });
+        ui.add_space(10.0);
+        for program in [Program::NifSkope, Program::BodySlide] {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(program.name()).strong());
+                let now = c.editing.setup.of(program).window;
+                let words = |w: Option<bool>| match w {
+                    None => "Ask each time".to_string(),
+                    Some(true) => format!("Always in {}", program.window()),
+                    Some(false) => format!("Always in {HERE}"),
+                };
+                let mut pick = now;
+                egui::ComboBox::from_id_salt(("model-tool", program.name())).width(190.0).selected_text(RichText::new(words(now)).small()).show_ui(ui, |ui| {
+                    for w in [None, Some(false), Some(true)] {
+                        if !(program == Program::BodySlide && w == Some(false)) {
+                            theme::selectable_value(ui, &mut pick, w, words(w));
                         }
                     }
                 });
-                self.program_line(ui, c, program);
-                ui.add_space(6.0);
-            }
-            if let Some(e) = &c.editing.error {
-                ui.add(egui::Label::new(RichText::new(e).small().color(theme::p().bad)).wrap());
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(theme::button(theme::Kind::Regular, "Close")).clicked());
-        });
-        if let Some(id) = flip {
-            self.edit_flip(ctx, c, &id);
-        } else if !close && !escape {
-            c.editing.list = Some(all);
+                if pick != now {
+                    c.editing.setup.of(program).window = pick;
+                    if let Some(home) = &self.home {
+                        c.editing.error = c.editing.setup.save(&home.root).err();
+                    }
+                }
+            });
+            self.program_line(ui, c, program);
+            ui.add_space(6.0);
         }
+        if let Some(e) = &c.editing.error {
+            ui.add(egui::Label::new(RichText::new(e).small().color(theme::p().bad)).wrap());
+        }
+        flip
     }
 
-    fn edit_flip(&mut self, ctx: &egui::Context, c: &mut Compare, id: &str) {
+    pub(super) fn edit_flip(&mut self, ctx: &egui::Context, c: &mut Compare, id: &str) {
         let Some(home) = self.home.clone() else { return };
         match edits::flip(&home.root, id) {
             Ok(e) => {

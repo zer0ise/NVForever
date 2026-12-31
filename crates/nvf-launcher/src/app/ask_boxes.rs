@@ -68,6 +68,8 @@ impl App {
             self.nexus_box(ctx);
         } else if self.flag_box.is_some() {
             self.flag_box(ctx);
+        } else if self.config.asks() {
+            self.config_box(ctx);
         } else if self.sorting.asks() {
             self.sort_box(ctx);
         } else if self.xediting.asks() {

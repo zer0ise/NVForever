@@ -12,6 +12,7 @@ use crate::{texture_view, viewer};
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, PoisonError, RwLock};
 
+mod config;
 mod editing;
 
 /// The longest side of a texture on the page.
@@ -187,8 +188,8 @@ enum Sure {
     RedoAll,
     /// The only copy the game has of this file.
     Hide { key: String, copy: Copy },
-    /// What is hidden, by mod: which to bring back.
-    Hidden,
+    /// Another set of choices from Config.
+    Swap(config::Swap),
 }
 
 /// From how many files on the fights are looked at again off the page's thread.
@@ -216,8 +217,6 @@ struct Rows {
     rows: Vec<Row>,
     /// Fights shown, and those of them that are settled.
     counts: (usize, usize),
-    /// How many files are hidden.
-    hidden: usize,
 }
 
 type Read = (Index, Vec<Fight>);
@@ -260,6 +259,7 @@ pub(super) struct Compare {
     moved: f64,
     drawn: [Option<Drawn>; 2],
     editing: editing::Editing,
+    config: Option<config::Page>,
 }
 
 fn many(n: usize, what: &str) -> String {
@@ -299,7 +299,7 @@ impl Compare {
         let find = self.find.trim().to_lowercase().replace('\\', "/");
         let words: Vec<&str> = find.split_whitespace().collect();
         let found = |key: &str| words.iter().all(|w| key.contains(w));
-        let mut out = Rows { made_for, hidden: self.index().hidden_by_mod().values().sum(), ..Rows::default() };
+        let mut out = Rows { made_for, ..Rows::default() };
         if self.all {
             let index = self.index();
             if words.is_empty() {
@@ -431,6 +431,7 @@ impl App {
             moved: -1.0,
             drawn: [None, None],
             editing: editing::Editing::new(&home.root),
+            config: None,
         });
     }
 
@@ -480,7 +481,10 @@ impl App {
         ui.horizontal(|ui| {
             close = ui.add(theme::button(theme::Kind::Regular, "Back to your mods")).clicked();
             ui.label(RichText::new(theme::heading_text("Top Model")).heading());
-            ui.add(egui::Label::new(small("Compare what your mods have, and pick the one the game uses.")).truncate());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.compare_config_button(ui, &mut c);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(small("Compare what your mods have, and pick the one the game uses.")).truncate()));
+            });
         });
         ui.separator();
         if c.loading.is_some() {
@@ -518,6 +522,7 @@ impl App {
         });
         self.compare_sure(ui.ctx(), &mut c, &mut act);
         self.edit_boxes(ui.ctx(), &mut c);
+        self.compare_config(ui.ctx(), &mut c, running, &mut act);
         if let Some(act) = act {
             self.compare_act(ui.ctx(), &mut c, act);
         }
@@ -600,12 +605,7 @@ impl App {
             if button(ui, !undone.is_empty(), "Redo all…".into(), format!("Does again everything you undid: {}.", many(undone.len(), "change")), "Nothing to redo.") {
                 sure = Some(Sure::RedoAll);
             }
-            let hidden = c.rows.hidden;
-            if button(ui, hidden > 0, format!("Hidden files… ({hidden})"), "Lists the models and textures that are hidden in your mods, so you can bring them back.".into(), "Nothing is hidden.") {
-                sure = Some(Sure::Hidden);
-            }
             c.sure = sure.or(c.sure.take());
-            self.edits_button(ui, c);
             if c.again.is_some() {
                 ui.spinner();
                 ui.label(small("Looking for conflicts again…"));
@@ -792,16 +792,13 @@ impl App {
 
     fn compare_sure(&mut self, ctx: &egui::Context, c: &mut Compare, act: &mut Option<Act>) {
         let Some(sure) = c.sure.clone() else { return };
-        if let Sure::Hidden = sure {
-            return self.compare_hidden(ctx, c, act);
-        }
         let files = |list: &[Change]| many(list.iter().map(|l| l.files.len()).sum(), "file");
         let (title, what, yes) = match &sure {
             Sure::Wins { who, files, fights } => (format!("Use {who} for all {fights}?"), format!("The game uses its copies from now on. {} from other mods will be hidden, not deleted, and Undo brings them back.", many(files.iter().filter(|f| f.hide).count(), "file")), "Use them"),
             Sure::UndoAll => ("Undo everything?".to_string(), format!("Takes back {}, {} in all. Redo all puts them back.", many(c.log.done.len(), "change"), files(&c.log.done)), "Undo all"),
             Sure::RedoAll => ("Redo everything?".to_string(), format!("Does {} again, {} in all.", many(c.log.undone.len(), "change"), files(&c.log.undone)), "Redo all"),
             Sure::Hide { key, .. } => ("Hide the only copy?".to_string(), format!("Nothing else has {}. The game will show nothing in its place, or a red exclamation mark, until you bring it back.", split(key).1), "Hide it"),
-            Sure::Hidden => return,
+            Sure::Swap(s) => (format!("Use the set {}?", s.name), config::swap_words(s), "Use it"),
         };
         let mut answer = (false, false);
         let escape = ask_box(ctx, "box-top-model", &title, 440.0, |ui| {
@@ -813,43 +810,11 @@ impl App {
                 Sure::Wins { who, files, .. } => Act::Many(format!("{who} used for all"), files),
                 Sure::RedoAll => Act::RedoAll,
                 Sure::Hide { copy, .. } => Act::Away(copy, true),
-                Sure::UndoAll | Sure::Hidden => Act::UndoAll,
+                Sure::Swap(swap) => Act::Swap(swap),
+                Sure::UndoAll => Act::UndoAll,
             });
         }
         if answer.0 || answer.1 || escape {
-            c.sure = None;
-        }
-    }
-
-    /// The hidden files by mod, each with a button that brings its own back.
-    fn compare_hidden(&self, ctx: &egui::Context, c: &mut Compare, act: &mut Option<Act>) {
-        let mods: Vec<(usize, String, usize)> = {
-            let index = c.index();
-            index.hidden_by_mod().into_iter().map(|(i, n)| (i, index.mods[i].0.clone(), n)).collect()
-        };
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-top-model-hidden", "Hidden files", 560.0, |ui| {
-            ui.add(egui::Label::new("The game ignores these models and textures. Bring a mod's files back and your mod order decides which copy is used. Undo hides them again.").wrap());
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height((fit_to_screen(ctx).y - 300.0).clamp(140.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
-                for (i, name, n) in &mods {
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add(theme::button(theme::Kind::Regular, "Bring back").small()).clicked() {
-                                *act = Some(Act::Back(Some(*i)));
-                            }
-                            ui.label(small(many(*n, "file")));
-                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(columns::short_name(name)).truncate()).on_hover_text(name));
-                        });
-                    });
-                }
-            });
-            answer = buttons(ui, "Bring all back", "Close");
-        });
-        if answer.0 {
-            *act = Some(Act::Back(None));
-        }
-        if act.is_some() || answer.1 || escape {
             c.sure = None;
         }
     }
@@ -889,6 +854,12 @@ impl App {
                 let what = if hide { format!("{who}'s {file} is hidden") } else { format!("{who}'s {file} is back") };
                 self.compare_change(c, &home, &what, files).map(|_| if n > 1 { format!("{what}, with {} that belong{} to it.", many(n - 1, "texture"), if n == 2 { "s" } else { "" }) } else { format!("{what}.") })
             }
+            Act::Kept(kept) => top::write_kept(&home.root, &kept).map(|()| {
+                c.kept = kept;
+                c.turn += 1;
+                "They're listed again.".to_string()
+            }),
+            Act::Swap(swap) => self.compare_swap(c, &home, swap),
             Act::Undo => self.compare_steps(c, &home, true, 1),
             Act::Redo => self.compare_steps(c, &home, false, 1),
             Act::UndoAll => self.compare_steps(c, &home, true, usize::MAX),
@@ -1017,6 +988,9 @@ enum Act {
     Away(Copy, bool),
     /// Brings back what one mod has hidden, or every one.
     Back(Option<usize>),
+    /// These conflicts are settled, and no others.
+    Kept(HashSet<u64>),
+    Swap(config::Swap),
     Undo,
     UndoAll,
     Redo,

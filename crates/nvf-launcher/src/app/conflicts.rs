@@ -95,6 +95,14 @@ fn by_kind(clashes: &HashMap<String, Vec<Clash>>, order: &HashMap<&str, usize>, 
     groups
 }
 
+fn acks_text<'a>(acks: impl Iterator<Item = (&'a u64, &'a String)>) -> String {
+    acks.map(|(mark, words)| format!("{mark:016x}\t{words}\n")).collect()
+}
+
+fn acks_of<T: FromIterator<(u64, String)>>(text: &str) -> T {
+    text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(mark, words)| Some((u64::from_str_radix(mark, 16).ok()?, words.to_string()))).collect()
+}
+
 impl App {
     /// Which mod wins each file both it and another enabled mod have. A lower mod wins.
     pub(super) fn conflicts_tab(&mut self, ui: &mut egui::Ui) {
@@ -221,7 +229,7 @@ impl App {
     fn read_acks(&mut self) {
         if self.conflict_acks.is_none() {
             let text = self.home.as_ref().and_then(|h| std::fs::read_to_string(h.root.join(ACKS)).ok()).unwrap_or_default();
-            self.conflict_acks = Some(text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(mark, words)| Some((u64::from_str_radix(mark, 16).ok()?, words.to_string()))).collect());
+            self.conflict_acks = Some(acks_of(&text));
         }
     }
 
@@ -235,12 +243,38 @@ impl App {
                 acks.remove(&mark);
             }
         }
-        let text: String = acks.iter().map(|(mark, words)| format!("{mark:016x}\t{words}\n")).collect();
-        let Some(path) = self.home.as_ref().map(|h| h.root.join(ACKS)) else { return };
-        let done = guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string()).and_then(|_| write_whole(&path, text.as_bytes()).map_err(|e| e.to_string()));
-        if let Err(e) = done {
+        if let Err(e) = self.write_acks() {
             self.message = Some((format!("This could not be saved for next time: {e}"), true));
         }
+    }
+
+    fn write_acks(&self) -> Result<(), String> {
+        let text = acks_text(self.conflict_acks.iter().flatten());
+        let Some(path) = self.home.as_ref().map(|h| h.root.join(ACKS)) else { return Ok(()) };
+        guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
+        write_whole(&path, text.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// The acknowledged ones as a config set has them.
+    pub(super) fn acks_now(&mut self) -> (String, String) {
+        self.read_acks();
+        (ACKS.to_string(), acks_text(self.conflict_acks.iter().flatten()))
+    }
+
+    /// Puts the acknowledged ones of a config set in the place of these.
+    pub(super) fn acks_from(&mut self, text: &str) -> Result<(), String> {
+        self.conflict_acks = Some(acks_of(text));
+        self.write_acks()
+    }
+
+    /// Each acknowledged conflict's number and its mods, for Config.
+    pub(super) fn acks_list(&mut self) -> Vec<(u64, String)> {
+        self.read_acks();
+        self.conflict_acks.iter().flatten().map(|(mark, words)| (*mark, words.clone())).collect()
+    }
+
+    pub(super) fn acks_drop(&mut self, marks: Vec<(u64, String)>) {
+        self.keep_acks(marks, false);
     }
 
     /// Makes the groups when the clashes, or the mods picked, are not those they were made for.

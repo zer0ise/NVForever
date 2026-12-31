@@ -270,6 +270,14 @@ fn mapped(record: &[u8; 4], s: &Subrecord, kind: Option<u8>, masters: usize, map
     Ok(out)
 }
 
+/// The fields of `r` with each FormID as `map` gives it, so records of two plugins can be held
+/// against each other. One that can't be read is as it is. None when the record can't be read.
+pub(crate) fn plain(r: &Record, masters: usize, map: &dyn Fn(u32) -> u32) -> Option<Vec<([u8; 4], Vec<u8>)>> {
+    let subs = r.subrecords().ok()?;
+    let sig = r.header.sig;
+    Some(subs.iter().enumerate().map(|(at, s)| (s.sig, mapped(&sig, s, kind_of(&sig, &subs, at), masters, map).unwrap_or_else(|_| s.data.clone()))).collect())
+}
+
 /// `s`, when all of it is a list in one field, without the elements that have a dead FormID.
 fn thinned(record: &[u8; 4], s: &Subrecord, dead: &dyn Fn(u32) -> bool) -> Option<(Vec<u8>, usize)> {
     let schema = schema().ok()?;

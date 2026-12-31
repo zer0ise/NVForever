@@ -3,9 +3,12 @@
 //! be changed there. A backup is made before anything moves.
 
 use super::ask_boxes::{ask_box, buttons, small};
+use super::config::Area;
 use super::*;
+use crate::beats::Beats;
 use crate::plugin_facts;
-use crate::sorter::{self, Rules, Verdict, OTHER};
+use crate::sorter::{self, Cost, Reason, Rules, Verdict, OTHER};
+use crate::values::{self, Costs};
 
 /// Two mods or plugins whose winner changes, by name: `above` is over `below` now.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +17,8 @@ struct Flip {
     below: String,
     count: usize,
     plugins: bool,
+    /// Its reason has the numbers in it.
+    told: bool,
     why: String,
     /// Whether it is ticked.
     on: bool,
@@ -23,6 +28,7 @@ struct Flip {
 struct Way {
     clash: sorter::Clash,
     turn: bool,
+    told: bool,
     why: Option<String>,
 }
 
@@ -55,8 +61,11 @@ impl Plan {
         for way in ways {
             let on = now[way.clash.above] > now[way.clash.below];
             let why = way.why.or_else(|| on.then(|| "It moves because the others do.".to_string()));
-            if let Some(why) = why {
-                self.flips.push(Flip { above: names[way.clash.above].to_string(), below: names[way.clash.below].to_string(), count: way.clash.count, plugins, why, on });
+            if let Some(mut why) = why {
+                if way.turn && !on {
+                    why += " It can't, because of what others need or where you hold them.";
+                }
+                self.flips.push(Flip { above: names[way.clash.above].to_string(), below: names[way.clash.below].to_string(), count: way.clash.count, plugins, told: way.told, why, on });
             }
         }
     }
@@ -64,20 +73,39 @@ impl Plan {
 
 impl Open {
     /// Each clash by the rules and the player's ticks.
-    fn ways(&self, rules: &Rules, clashes: &[sorter::Clash], items: &[sorter::Item], names: &[&str], word: &dyn Fn(usize) -> String) -> Vec<Way> {
+    fn ways(&self, rules: &Rules, beats: &Beats, clashes: &[sorter::Clash], items: &[sorter::Item], names: &[&str], word: &dyn Fn(usize) -> String) -> Vec<Way> {
         let way = |&clash: &sorter::Clash| {
             let (above, below) = (items[clash.above], items[clash.below]);
-            let verdict = rules.verdict(above, below);
-            let why = match verdict {
-                Verdict::Stay => None,
-                Verdict::Turn => Some(format!("The rules put {} below {}.", word(above.kind), word(below.kind))),
-                Verdict::Look => Some("Much smaller, so it may be meant to win. Your call.".to_string()),
+            let (upper, lower) = (names[clash.above], names[clash.below]);
+            let (verdict, reason) = rules.judge(above, below, clash.cost, beats.says(upper, lower));
+            let lost = clash.cost.map(|c| lost(c, upper, lower));
+            let why = match (verdict, reason) {
+                (Verdict::Stay, _) => None,
+                (_, Reason::Said) => Some(format!("You said {upper} wins.")),
+                (_, Reason::Kinds) => Some(format!("The rules put {} below {}. {}", word(above.kind), word(below.kind), lost.unwrap_or_default()).trim_end().to_string()),
+                (Verdict::Turn, _) => lost,
+                (_, Reason::Values) => lost.map(|l| format!("{l} More than that would change hands too, so it's your call.")),
+                _ => Some("Much smaller, so it may be meant to win. Your call.".to_string()),
             };
             let turn = (verdict == Verdict::Turn) != self.ticked.contains(&(names[clash.above].to_string(), names[clash.below].to_string()));
-            Way { clash, turn: turn && why.is_some(), why }
+            let told = reason != Reason::Small && clash.cost.is_some() && reason != Reason::Said;
+            Way { clash, turn: turn && why.is_some(), told, why }
         };
         clashes.iter().map(way).collect()
     }
+}
+
+/// What an order costs, in words. `upper` is over `lower` now.
+fn lost(c: Cost, upper: &str, lower: &str) -> String {
+    let of = |n: usize, who: &str| if n == 0 { "nothing is lost".to_string() } else { format!("{who} loses {}", many(n, "change")) };
+    format!("Now {}. The other way round, {}.", of(c.above, upper), of(c.below, lower))
+}
+
+/// The clashes the values tell of: those of two in the same part of the load order. `at` has each
+/// compared plugin's place there.
+fn weighed(costs: &Costs, at: &[usize], keys: &[String]) -> Vec<sorter::Clash> {
+    let pairs = costs.iter().filter(|(_, c)| !c.harmless()).map(|(&(a, b), &cost)| (at[a], at[b], cost));
+    pairs.filter(|(a, b, _)| keys[*a].ends_with(".esm") == keys[*b].ends_with(".esm")).map(|(above, below, cost)| sorter::Clash { above, below, count: cost.values(), cost: Some(cost) }).collect()
 }
 
 /// What of the lists the plan is made from; read when the box opens.
@@ -85,6 +113,10 @@ struct Seen {
     clashes: Vec<sorter::Clash>,
     plugin_clashes: Vec<sorter::Clash>,
     facts: Vec<Option<Arc<plugin_facts::Facts>>>,
+    /// The plugins that are on, by their places in the load order, and what holding their values
+    /// against each other came to. Until then `plugin_clashes` goes by the records' numbers.
+    compared: Vec<usize>,
+    reading: Option<Receiver<Arc<Costs>>>,
 }
 
 struct Open {
@@ -95,8 +127,6 @@ struct Open {
     all_moves: bool,
     /// Clashes the player ticked or unticked, against what the rules say.
     ticked: HashSet<(String, String)>,
-    /// The rules as they are being changed, while they are shown.
-    editing: Option<Rules>,
     seen: Seen,
     plan: Plan,
 }
@@ -104,6 +134,7 @@ struct Open {
 #[derive(Default)]
 pub(super) struct Sorting {
     rules: Option<Rules>,
+    pub(super) beats: Option<Beats>,
     open: Option<Open>,
 }
 
@@ -155,16 +186,16 @@ fn mod_clashes(rows: &[ModRow], files: &HashMap<String, Vec<String>>, among: &dy
             }
         }
     }
-    pairs.into_iter().map(|((above, below), count)| sorter::Clash { above, below, count }).collect()
+    pairs.into_iter().map(|((above, below), count)| sorter::Clash { above, below, count, cost: None }).collect()
 }
 
 impl App {
-    fn sort_rules(&mut self) -> &Rules {
+    pub(super) fn sort_rules(&mut self) -> &Rules {
         let home = self.home.as_ref().map(|h| h.root.join(sorter::FILE));
         self.sorting.rules.get_or_insert_with(|| Rules::read(&home.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()))
     }
 
-    fn keep_sort_rules(&mut self, rules: Rules) -> Result<(), String> {
+    pub(super) fn keep_sort_rules(&mut self, rules: Rules) -> Result<(), String> {
         let home = self.home.as_ref().ok_or("There is no home folder to keep them in.")?;
         let path = home.root.join(sorter::FILE);
         guard_write(&path, self.game().as_ref()).map_err(|e| e.to_string())?;
@@ -196,7 +227,7 @@ impl App {
                 }
                 let count = a.as_ref().zip(b.as_ref()).map_or(0, |(a, b)| plugin_facts::shared(a, b));
                 if count > 0 {
-                    plugin_clashes.push(sorter::Clash { above, below, count });
+                    plugin_clashes.push(sorter::Clash { above, below, count, cost: None });
                 }
             }
         }
@@ -204,9 +235,39 @@ impl App {
         // A list with separators has an order of the player's own.
         let kinds = !self.mod_rows.iter().any(|r| r.separator || r.locked);
         self.box_error = None;
-        let mut open = Open { mods: with_mods, plugins: true, kinds, all_moves: false, ticked: HashSet::new(), editing: None, seen: Seen { clashes, plugin_clashes, facts }, plan: Plan::default() };
+        let compared: Vec<usize> = (0..names.len()).filter(|&i| on[i] && paths.contains_key(&names[i])).collect();
+        let list: Vec<values::Source> = compared.iter().map(|&i| values::Source { name: names[i].clone(), path: paths[&names[i]].clone(), own: plugins::is_base_game_plugin(&names[i]), last: self.plugin_pins.anchored(&names[i]) }).collect();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(values::compare(&list));
+        });
+        let mut open = Open { mods: with_mods, plugins: true, kinds, all_moves: false, ticked: HashSet::new(), seen: Seen { clashes, plugin_clashes, facts, compared, reading: Some(rx) }, plan: Plan::default() };
         open.plan = self.sort_plan(&open);
         self.sorting.open = Some(open);
+    }
+
+    /// Makes the plan again, after the rules changed.
+    pub(super) fn sort_again(&mut self) {
+        if let Some(mut open) = self.sorting.open.take() {
+            open.plan = self.sort_plan(&open);
+            self.sorting.open = Some(open);
+        }
+    }
+
+    /// Takes the values' answer when it is there.
+    fn sort_values(&mut self, ctx: &egui::Context, open: &mut Open) {
+        let Some(rx) = &open.seen.reading else { return };
+        match rx.try_recv() {
+            Ok(costs) => {
+                let keys: Vec<String> = self.mods.iter().flat_map(|l| &l.entries).map(|e| e.name.to_ascii_lowercase()).collect();
+                open.seen.plugin_clashes = weighed(&costs, &open.seen.compared, &keys);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return ctx.request_repaint_after(Duration::from_millis(50)),
+            // Nothing came of it: the records' numbers have to do.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+        open.seen.reading = None;
+        open.plan = self.sort_plan(open);
     }
 
     /// The kind of plugin `key` in the rules. Only fixes, weather and lighting count: among the others the
@@ -220,21 +281,22 @@ impl App {
     }
 
     fn sort_plan(&mut self, open: &Open) -> Plan {
-        let rules = open.editing.clone().unwrap_or_else(|| self.sort_rules().clone());
+        let rules = self.sort_rules().clone();
+        let beats = self.beats().clone();
         let mut plan = Plan { rows: self.mod_rows.clone(), ..Plan::default() };
         if open.mods {
-            self.plan_mods(open, &rules, &mut plan);
+            self.plan_mods(open, &rules, &beats, &mut plan);
         }
         plan.entries = (0..self.mods.as_ref().map_or(0, |l| l.entries.len())).collect();
         if open.plugins {
-            self.plan_plugins(open, &rules, &mut plan);
+            self.plan_plugins(open, &rules, &beats, &mut plan);
         }
         // What is ticked first, then the biggest.
         plan.flips.sort_by_key(|f| (!f.on, std::cmp::Reverse(f.count)));
         plan
     }
 
-    fn plan_mods(&self, open: &Open, rules: &Rules, plan: &mut Plan) {
+    fn plan_mods(&self, open: &Open, rules: &Rules, beats: &Beats, plan: &mut Plan) {
         let rows = &self.mod_rows;
         let item = |r: &ModRow| sorter::Item {
             kind: rules.rank(if r.separator { Vec::new() } else { self.shown_tags(&r.name) }),
@@ -242,14 +304,14 @@ impl App {
         };
         let items: Vec<sorter::Item> = rows.iter().map(item).collect();
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        let ranks: Vec<usize> = items.iter().map(|i| if open.kinds { i.kind } else { 0 }).collect();
+        let ranks: Vec<usize> = items.iter().map(|i| if open.kinds && rules.kinds { i.kind } else { 0 }).collect();
         // Each separator's mods stay under it: of two in different groups nothing is said.
         let mut group = vec![0; rows.len()];
         for i in 1..rows.len() {
             group[i] = group[i - 1] + usize::from(rows[i].separator);
         }
         let near: Vec<sorter::Clash> = open.seen.clashes.iter().filter(|c| group[c.above] == group[c.below]).copied().collect();
-        let ways = open.ways(rules, &near, &items, &names, &|kind| kind_word(&rules.tags[kind]).to_string());
+        let ways = open.ways(rules, beats, &near, &items, &names, &|kind| kind_word(&rules.tags[kind]).to_string());
         let mut order: Vec<usize> = Vec::with_capacity(rows.len());
         let mut start = 0;
         while start < rows.len() {
@@ -267,7 +329,7 @@ impl App {
         let order = self.grouping.groups.together(rows, &order);
         plan.note(&names, &order, ways, false);
         plan.mods = plan.moves.len();
-        let heads = open.kinds && !rows.iter().any(|r| r.separator || r.locked);
+        let heads = open.kinds && rules.kinds && !rows.iter().any(|r| r.separator || r.locked);
         plan.rows.clear();
         let mut over = None;
         for &i in &order {
@@ -279,7 +341,7 @@ impl App {
         }
     }
 
-    fn plan_plugins(&self, open: &Open, rules: &Rules, plan: &mut Plan) {
+    fn plan_plugins(&self, open: &Open, rules: &Rules, beats: &Beats, plan: &mut Plan) {
         let names: Vec<&str> = self.mods.iter().flat_map(|l| &l.entries).map(|e| e.name.as_str()).collect();
         let keys: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
         let items: Vec<sorter::Item> = keys.iter().zip(&open.seen.facts).map(|(key, facts)| sorter::Item { kind: self.plugin_kind(rules, key, facts.as_deref()), size: facts.as_ref().map_or(0, |f| f.changes.len()) }).collect();
@@ -294,7 +356,7 @@ impl App {
             }
         }
         let word = |kind: usize| if rules.tags[kind] == OTHER { "other plugins".to_string() } else { rules.tags[kind].clone() };
-        let mut ways = open.ways(rules, &open.seen.plugin_clashes, &items, &names, &word);
+        let mut ways = open.ways(rules, beats, &open.seen.plugin_clashes, &items, &names, &word);
         // One that needs the other is below it for good.
         ways.retain(|w| !needs.contains(&(w.clash.above, w.clash.below)));
         let pairs: Vec<(usize, usize)> = ways.iter().map(|w| if w.turn { (w.clash.below, w.clash.above) } else { (w.clash.above, w.clash.below) }).collect();
@@ -313,9 +375,8 @@ impl App {
 
     pub(super) fn sort_box(&mut self, ctx: &egui::Context) {
         let Some(mut open) = self.sorting.open.take() else { return };
-        if open.editing.is_some() {
-            return self.sort_rules_box(ctx, open);
-        }
+        self.sort_values(ctx, &mut open);
+        let reading = open.seen.reading.is_some();
         let (mut answer, mut rules, mut again) = ((false, false), false, false);
         let grouped = self.mod_rows.iter().any(|r| r.separator);
         let escape = ask_box(ctx, "box-sort", "Sort your mods and plugins?", 640.0, |ui| {
@@ -327,12 +388,21 @@ impl App {
                 let heads = !grouped && !self.mod_rows.iter().any(|r| r.locked);
                 let (words, tip) = if heads { ("Group by kind", "Puts mods of a kind together, with a separator over each kind.") } else { ("Put each kind together", "Under each separator, textures go with textures and so on. It's only tidier: the game still uses the same files.") };
                 again |= ui.add_enabled(open.mods, egui::Checkbox::new(&mut open.kinds, words)).on_hover_text(tip).changed();
-                rules = ui.add(theme::button(theme::Kind::Regular, "Rules…")).on_hover_text("See the order the kinds go in, and change it.").clicked();
+                rules = ui.add(theme::button(theme::Kind::Regular, "Config…")).on_hover_text("How Sort decides, your own answers, and what you hold in place.").clicked();
             });
             if grouped && open.mods {
                 ui.label(small("Your separators stay, and every mod stays under its own."));
             }
             ui.add_space(8.0);
+            if reading {
+                // What there is of the plan goes by records only: not worth reading.
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Comparing what your plugins change…");
+                    answer.1 = ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked()).inner;
+                });
+                return;
+            }
             let plan = &open.plan;
             let title = match plan.flips.iter().filter(|f| f.on).count() {
                 0 => "The game uses the same files as now".to_string(),
@@ -343,7 +413,7 @@ impl App {
             if plan.flips.is_empty() {
                 ui.label(small("Where two mods have the same file or record, the same mod is still used."));
             } else {
-                ui.label(small("In each line, two of them have the same thing. Ticked: the game will use the other one. Not ticked: it stays as it is."));
+                ui.label(small("In each line, two of them have the same thing. Ticked: the game will use the other one. Not ticked: it stays as it is. A tick you change is remembered in Config."));
                 egui::ScrollArea::vertical().id_salt("sort-flips").max_height((fit_to_screen(ctx).y - 420.0).clamp(150.0, 420.0)).auto_shrink([false, true]).show(ui, |ui| {
                     for flip in &plan.flips {
                         let pair = (flip.above.clone(), flip.below.clone());
@@ -363,10 +433,11 @@ impl App {
                             }
                             again = true;
                         }
-                        let what = many(flip.count, if flip.plugins { "record" } else { "file" });
+                        let what = many(flip.count, if flip.plugins { "value" } else { "file" });
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
-                            ui.add(egui::Label::new(small(format!("{what}. {}", flip.why))).truncate());
+                            let line = if flip.told { flip.why.clone() } else { format!("{what}. {}", flip.why) };
+                            ui.add(egui::Label::new(small(line)).truncate()).on_hover_text(&flip.why);
                         });
                     }
                 });
@@ -392,10 +463,10 @@ impl App {
             answer = buttons(ui, "Sort", "Cancel");
         });
         if rules {
-            open.editing = Some(self.sort_rules().clone());
+            self.open_config(Area::Sorting);
         }
         if answer.0 {
-            match self.do_sort(&mut open.plan) {
+            match self.do_sort(&mut open.plan, &open.ticked) {
                 Ok(()) => return,
                 Err(e) => self.box_error = Some(e),
             }
@@ -409,98 +480,28 @@ impl App {
         self.sorting.open = Some(open);
     }
 
-    /// The rules, each kind with buttons to move it. The box behind it is made again after.
-    fn sort_rules_box(&mut self, ctx: &egui::Context, mut open: Open) {
-        let Some(mut rules) = open.editing.take() else { return };
-        let mut spare: Vec<String> = self.tags_in_use().into_iter().chain(crate::mod_types::TYPES.iter().chain(crate::mod_types::OFFERED).map(ToString::to_string)).chain(self.user_tags.iter().map(|t| t.to_lowercase())).filter(|t| t != "plugin" && !rules.tags.contains(t)).collect();
-        spare.sort();
-        spare.dedup();
-        let mut answer = (false, false);
-        let escape = ask_box(ctx, "box-sort-rules", "Sorting rules", 520.0, |ui| {
-            ui.add(egui::Label::new("Mods are put in this order, by their tags. If a mod has several tags, the one lowest here decides. To change a mod's tags, right-click it and choose Tags.").wrap());
-            ui.add_space(6.0);
-            let (mut swap, mut gone) = (None, None);
-            egui::ScrollArea::vertical().max_height((fit_to_screen(ctx).y - 330.0).clamp(160.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
-                let last = rules.tags.len() - 1;
-                for (i, tag) in rules.tags.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(i > 0, theme::button(theme::Kind::Regular, "Up").small()).clicked() {
-                            swap = Some((i, i - 1));
-                        }
-                        if ui.add_enabled(i < last, theme::button(theme::Kind::Regular, "Down").small()).clicked() {
-                            swap = Some((i, i + 1));
-                        }
-                        if tag == OTHER {
-                            ui.label("everything else").on_hover_text("Mods with none of the tags here.");
-                        } else {
-                            ui.label(tag);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(theme::button(theme::Kind::Regular, "Remove").small()).on_hover_text("Takes this tag out of the rules. Mods that have it are sorted by their other tags, or go under Everything else.").clicked() {
-                                    gone = Some(i);
-                                }
-                            });
-                        }
-                    });
-                }
-            });
-            if let Some((a, b)) = swap {
-                rules.tags.swap(a, b);
-            }
-            if let Some(i) = gone {
-                rules.tags.remove(i);
-            }
-            ui.add_space(6.0);
-            if !spare.is_empty() {
-                egui::ComboBox::from_id_salt("sort-rules-add").selected_text("Add a tag").show_ui(ui, |ui| {
-                    for tag in &spare {
-                        if ui.add(theme::selectable(theme::Kind::Regular, false, tag)).clicked() {
-                            rules.tags.push(tag.clone());
-                        }
-                    }
-                });
-            }
-            ui.checkbox(&mut rules.small, "Point out a much smaller mod that loses to a big one").on_hover_text("A mod for one gun is often meant to win over a pack for all of them. Sort lists these without a tick, so you decide.");
-            ui.add(egui::Label::new(small("What a mod is for decides which one the game uses: weather beats textures, a patch beats everything, and everything beats the big bug-fix patches. What kind of files a mod has only decides where it sits, unless you move those kinds yourself.")).wrap());
-            ui.add(egui::Label::new(small("For plugins only fixes, weather and lighting count: the rest keep your order. A plugin always stays below the ones it needs, whatever the rules say.")).wrap());
-            self.box_error_line(ui);
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui.add(theme::button(theme::Kind::Regular, "Defaults")).on_hover_text("Puts back the rules the launcher came with.").clicked() {
-                    rules = Rules::default();
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    answer.1 = ui.add(theme::button(theme::Kind::Regular, "Cancel")).clicked();
-                    answer.0 = ui.add(gold_button("Save", true)).clicked();
-                });
-            });
-        });
-        if answer.0 {
-            match self.keep_sort_rules(rules.clone()) {
-                Ok(()) => self.box_error = None,
-                Err(e) => {
-                    self.box_error = Some(e);
-                    open.editing = Some(rules);
-                }
-            }
-        } else if !(answer.1 || escape) {
-            open.editing = Some(rules);
+    /// Backs the lists up, or says why nothing may move.
+    pub(super) fn backup_first(&mut self) -> Result<(), String> {
+        self.message = None;
+        self.save_dated_backup();
+        match self.message.take() {
+            Some((said, true)) => Err(format!("Nothing was changed, because the backup could not be made. {said}")),
+            _ => Ok(()),
         }
-        if open.editing.is_none() {
-            open.plan = self.sort_plan(&open);
-        }
-        self.sorting.open = Some(open);
     }
 
-    fn do_sort(&mut self, plan: &mut Plan) -> Result<(), String> {
+    fn do_sort(&mut self, plan: &mut Plan, ticked: &HashSet<(String, String)>) -> Result<(), String> {
+        // What the player ticked against the rules is an answer for the next time too.
+        let mine: Vec<(String, String)> = plan.flips.iter().filter(|f| ticked.contains(&(f.above.clone(), f.below.clone()))).map(|f| if f.on { (f.above.clone(), f.below.clone()) } else { (f.below.clone(), f.above.clone()) }).collect();
+        if !mine.is_empty() {
+            mine.iter().for_each(|(winner, loser)| self.beats().set(winner, loser));
+            self.keep_beats()?;
+        }
         if plan.rows.iter().map(|r| &r.name).eq(self.mod_rows.iter().map(|r| &r.name)) && plan.entries.is_sorted() {
             self.message = Some(("Everything was in order already.".into(), false));
             return Ok(());
         }
-        self.message = None;
-        self.save_dated_backup();
-        if let Some((said, true)) = self.message.take() {
-            return Err(format!("Nothing was moved, because the backup could not be made. {said}"));
-        }
+        self.backup_first()?;
         self.mod_rows = std::mem::take(&mut plan.rows);
         if let Some(list) = &mut self.mods {
             list.entries = plan.entries.iter().map(|&i| list.entries[i].clone()).collect();
@@ -551,6 +552,16 @@ mod tests {
             .collect();
         let found: Vec<_> = mod_clashes(&rows, &files, &|_| true).into_iter().map(|c| (c.above, c.below, c.count)).collect();
         assert_eq!(found, [(0, 2, 1), (0, 3, 1), (2, 3, 1)]);
+    }
+
+    #[test]
+    fn values_tell_only_of_two_in_the_same_part_of_the_list() {
+        let keys = ["falloutnv.esm", "a.esm", "off.esp", "b.esp", "c.esp"].map(String::from);
+        let some = Cost { above: 3, below: 1, both: 0 };
+        let costs: Costs = [((1, 2), some), ((2, 3), some), ((1, 3), Cost::default())].into();
+        let found = weighed(&costs, &[0, 1, 3, 4], &keys);
+        assert_eq!(found, [sorter::Clash { above: 3, below: 4, count: 4, cost: Some(some) }]);
+        assert_eq!(lost(some, "B", "C"), "Now B loses 3 changes. The other way round, C loses 1 change.");
     }
 
     #[test]

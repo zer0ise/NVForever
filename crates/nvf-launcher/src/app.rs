@@ -23,6 +23,7 @@ mod ask_boxes;
 mod cleaner;
 mod columns;
 mod compare;
+mod config;
 mod compact;
 mod conflicts;
 mod deleting;
@@ -518,6 +519,7 @@ pub struct App {
     xediting: xediting::XEditing,
     xfixing: xfixing::XFixing,
     sorting: sorting::Sorting,
+    config: config::Config,
     /// Top Model's page, while it is open over the mod list.
     compare: Option<compare::Compare>,
     /// The share of the page's width the mod list takes (`[Launcher] ModsSplit`).
@@ -1351,6 +1353,7 @@ impl App {
             xediting: Default::default(),
             xfixing: Default::default(),
             sorting: Default::default(),
+            config: Default::default(),
             compare: None,
             mods_split: MODS_SPLIT_DEFAULT,
             warning: Default::default(),
@@ -5632,6 +5635,8 @@ impl App {
                 }
             }
         }
+        ui.add_space(6.0);
+        self.config_button(ui);
     }
 
     /// The Resources tab: the built-in plugins first (`crate::builtin`, open or closed as the
@@ -7013,7 +7018,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Load order").small().color(theme::p().accent_text)).on_hover_text("Right-click a plugin. An ESM is a master and should sit above the plugins that need it.");
                 ui.label(RichText::new(active.to_string()).small().color(theme::p().weak)).on_hover_text("Plugins that are enabled.");
-                if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too.").clicked() {
+                if ui.add_enabled(active > 0, theme::button(theme::Kind::Regular, RichText::new("Sort…").small())).on_hover_text("Puts your plugins in order. Shows what would change, and why, before anything moves. The Sort over the mod list does your mods too. Its rules are in Config.").clicked() {
                     self.open_sort(false);
                 }
                 self.xedit_button(ui);
@@ -8679,6 +8684,8 @@ impl App {
                 self.skipped_follows(&from, &to);
                 let _ = crate::top_model::mod_renamed(&home.root, &from, &to);
                 let _ = crate::edits::mod_renamed(&home.root, &from, &to);
+                let _ = crate::beats::mod_renamed(&home.root, &from, &to);
+                self.sorting.beats = None;
                 let not_rewritten = self.rename_in_saved_lists(&home, &from, &to);
                 self.forget_mod_plugins(&from);
                 self.mod_rows[index].name = to.clone();

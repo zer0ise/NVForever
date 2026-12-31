@@ -71,7 +71,8 @@ fn place(plugin: &str, id: u32) -> u64 {
     mark << 24 | u64::from(id & 0x00ff_ffff)
 }
 
-fn masters(header: &[u8]) -> Vec<String> {
+/// The masters a plugin's header record names, in lower case.
+pub(crate) fn masters(header: &[u8]) -> Vec<String> {
     let (mut at, mut out) = (0, Vec::new());
     while let Some(head) = header.get(at..at + 6) {
         let size = usize::from(u16::from_le_bytes([head[4], head[5]]));

@@ -42,6 +42,10 @@ pub mod launch;
 #[cfg(any(feature = "desktop", feature = "mobile"))]
 mod minidump;
 #[cfg(feature = "desktop")]
+mod beats;
+#[cfg(feature = "desktop")]
+mod config_sets;
+#[cfg(feature = "desktop")]
 mod edits;
 #[cfg(feature = "desktop")]
 mod masters;
@@ -100,6 +104,8 @@ mod theme_picture;
 mod tools;
 #[cfg(feature = "desktop")]
 mod top_model;
+#[cfg(feature = "desktop")]
+mod values;
 mod update;
 pub mod viewer;
 pub mod watch;

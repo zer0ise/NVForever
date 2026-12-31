@@ -5,8 +5,11 @@
 //! - When two share files or records and one is for something (weather, a patch), the rules'
 //!   order says which wins. What kind of files a mod has does not say so by itself: a gun's own
 //!   animations and an animation pack are both right in some list.
-//! - Of any other two, the much smaller one may be meant to win, since it is made for less. That
-//!   is only pointed out.
+//! - Of any other two plugins, the order that puts fewer changed values back to the original is
+//!   the better one (`crate::values`).
+//! - Else the much smaller one may be meant to win, since it is made for less. That is only
+//!   pointed out.
+//! - What the player said about two of them (`crate::beats`) comes before all of this.
 //! - Else the order stays the player's own.
 //! - A plugin always stays below the ones it needs.
 
@@ -36,22 +39,28 @@ pub struct Rules {
     pub tags: Vec<String>,
     /// Whether the much smaller of two that clash is pointed out.
     pub small: bool,
+    /// Whether the kinds' order counts at all.
+    pub kinds: bool,
+    /// Whether plugins are held against the original, value by value.
+    pub values: bool,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { tags: DEFAULTS.iter().map(ToString::to_string).collect(), small: true }
+        Self { tags: DEFAULTS.iter().map(ToString::to_string).collect(), small: true, kinds: true, values: true }
     }
 }
 
 impl Rules {
     pub fn read(text: &str) -> Rules {
-        let mut out = Rules { tags: Vec::new(), small: true };
+        let mut out = Rules { tags: Vec::new(), ..Rules::default() };
         for line in text.lines().map(|l| l.trim_start_matches('\u{feff}').trim().to_lowercase()).filter(|l| !l.is_empty()) {
-            match line.strip_prefix("smaller=") {
-                Some(on) => out.small = on != "0",
-                None if !out.tags.contains(&line) => out.tags.push(line),
-                None => {}
+            match line.split_once('=') {
+                Some(("smaller", on)) => out.small = on != "0",
+                Some(("kinds", on)) => out.kinds = on != "0",
+                Some(("values", on)) => out.values = on != "0",
+                _ if !out.tags.contains(&line) => out.tags.push(line),
+                _ => {}
             }
         }
         if out.tags.is_empty() {
@@ -64,7 +73,7 @@ impl Rules {
     }
 
     pub fn text(&self) -> String {
-        format!("smaller={}\n{}\n", u8::from(self.small), self.tags.join("\n"))
+        format!("smaller={}\nkinds={}\nvalues={}\n{}\n", u8::from(self.small), u8::from(self.kinds), u8::from(self.values), self.tags.join("\n"))
     }
 
     fn place(&self, tag: &str) -> Option<usize> {
@@ -73,6 +82,9 @@ impl Rules {
 
     /// Where a mod with these tags goes: at its latest one, but for one that fixes the game.
     pub fn rank<'a>(&self, tags: impl IntoIterator<Item = &'a str>) -> usize {
+        if !self.kinds {
+            return self.place(OTHER).unwrap_or(0);
+        }
         let tags: Vec<&str> = tags.into_iter().collect();
         if let (true, Some(at)) = (tags.iter().any(|t| t.eq_ignore_ascii_case(FIXES)), self.place(FIXES)) {
             return at;
@@ -90,12 +102,35 @@ pub struct Item {
     pub size: usize,
 }
 
+/// What an order of two plugins costs, in values that one of them changed: `above`, how many of
+/// the upper one's go back to the original as they stand; `below`, how many of the lower one's
+/// would the other way round; `both`, how many the two changed to different things.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub above: usize,
+    pub below: usize,
+    pub both: usize,
+}
+
+impl Cost {
+    /// Neither order loses anything.
+    pub fn harmless(self) -> bool {
+        self == Cost::default()
+    }
+
+    pub fn values(self) -> usize {
+        self.above + self.below + self.both
+    }
+}
+
 /// Two that share something: `above` is over `below` now, so `below` wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clash {
     pub above: usize,
     pub below: usize,
     pub count: usize,
+    /// When their values were held against each other.
+    pub cost: Option<Cost>,
 }
 
 /// What the rules say about a clash.
@@ -124,6 +159,39 @@ impl Rules {
             return if above.kind > below.kind { Verdict::Turn } else { Verdict::Stay };
         }
         if self.small && above.size.max(1) * MUCH <= below.size { Verdict::Look } else { Verdict::Stay }
+    }
+}
+
+/// What a verdict goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The player's own answer.
+    Said,
+    Kinds,
+    Values,
+    Small,
+}
+
+impl Rules {
+    /// The verdict on a clash with everything known about it. `said`: whether the player wants the
+    /// upper one to win.
+    pub fn judge(&self, above: Item, below: Item, cost: Option<Cost>, said: Option<bool>) -> (Verdict, Reason) {
+        if let Some(above_wins) = said {
+            return (if above_wins { Verdict::Turn } else { Verdict::Stay }, Reason::Said);
+        }
+        let cost = cost.filter(|_| self.values);
+        if cost.is_some_and(Cost::harmless) {
+            return (Verdict::Stay, Reason::Values);
+        }
+        if above.kind != below.kind && self.decides(above.kind, below.kind) {
+            return (self.verdict(above, below), Reason::Kinds);
+        }
+        match cost {
+            // What the two disagree on changes hands too, which is not for a count to decide.
+            Some(c) if c.above > c.below => (if c.above - c.below > c.both { Verdict::Turn } else { Verdict::Look }, Reason::Values),
+            Some(c) if c.both == 0 => (Verdict::Stay, Reason::Values),
+            _ => (self.verdict(above, below), Reason::Small),
+        }
     }
 }
 
@@ -199,7 +267,7 @@ mod tests {
         assert_eq!(Rules::read(&r.text()), r);
         r.tags.retain(|t| t != "script");
         r.tags.push("script".into());
-        r.small = false;
+        (r.small, r.kinds, r.values) = (false, false, false);
         assert_eq!(Rules::read(&r.text()), r);
         // An empty or broken file is the defaults, and "everything else" always has a place.
         assert_eq!(Rules::read(""), Rules::default());
@@ -237,6 +305,31 @@ mod tests {
         assert_eq!(r.verdict(of(300), of(1000)), Verdict::Stay);
         r.small = false;
         assert_eq!(r.verdict(of(10), of(1000)), Verdict::Stay);
+    }
+
+    #[test]
+    fn the_players_word_comes_first_then_the_kinds_then_the_values() {
+        let mut r = Rules::default();
+        let of = |r: &Rules, tag: &str| Item { kind: r.rank([tag]), size: 9 };
+        let (model, patch) = (of(&r, "model"), of(&r, "patch"));
+        let cost = |above, below, both| Some(Cost { above, below, both });
+        assert_eq!(r.judge(patch, model, cost(0, 90, 0), Some(false)), (Verdict::Stay, Reason::Said));
+        assert_eq!(r.judge(model, patch, cost(0, 90, 0), Some(true)), (Verdict::Turn, Reason::Said));
+        assert_eq!(r.judge(patch, model, cost(1, 90, 0), None), (Verdict::Turn, Reason::Kinds));
+        // Where no order loses anything there is nothing to turn.
+        assert_eq!(r.judge(patch, model, cost(0, 0, 0), None).0, Verdict::Stay);
+        // The same kind: the order that loses less, and only a hint when much else would change.
+        assert_eq!(r.judge(model, model, cost(87, 13, 4), None), (Verdict::Turn, Reason::Values));
+        assert_eq!(r.judge(model, model, cost(87, 13, 200), None), (Verdict::Look, Reason::Values));
+        assert_eq!(r.judge(model, model, cost(13, 87, 4), None).0, Verdict::Stay);
+        // A small one that loses nothing where it is needs no hint.
+        let (small, big) = (Item { kind: 0, size: 2 }, Item { kind: 0, size: 900 });
+        assert_eq!(r.judge(small, big, cost(0, 5, 0), None).0, Verdict::Stay);
+        assert_eq!(r.judge(small, big, cost(0, 5, 2), None), (Verdict::Look, Reason::Small));
+        r.values = false;
+        assert_eq!(r.judge(model, model, cost(87, 13, 0), None).0, Verdict::Stay);
+        r.kinds = false;
+        assert_eq!(r.rank(["patch"]), r.rank(["model"]));
     }
 
     #[test]

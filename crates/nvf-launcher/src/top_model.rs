@@ -395,6 +395,23 @@ impl Index {
         all.filter(|(key, i)| only.is_none_or(|o| o == *i) && !self.has(&self.loose, key, *i)).map(|(key, i)| Rename { owner: self.mods[i].0.clone(), key: key.clone(), hide: false }).collect()
     }
 
+    /// Everything that is hidden, by mod and file.
+    pub fn hidden_now(&self) -> BTreeSet<(String, String)> {
+        self.bring_back(None).into_iter().map(|r| (r.owner, r.key)).collect()
+    }
+
+    /// The renames that leave exactly `want` hidden, and how many of those files are not there.
+    pub fn towards(&self, want: &BTreeSet<(String, String)>) -> (Vec<Rename>, usize) {
+        let now = self.hidden_now();
+        let mut out: Vec<Rename> = now.difference(want).map(|(owner, key)| Rename { owner: owner.clone(), key: key.clone(), hide: false }).collect();
+        let mut gone = 0;
+        for (owner, key) in want.difference(&now) {
+            let there = self.mods.iter().position(|(n, _)| n == owner).is_some_and(|i| self.has(&self.loose, key, i) && !self.has(&self.hidden, key, i));
+            if there { out.push(Rename { owner: owner.clone(), key: key.clone(), hide: true }) } else { gone += 1 }
+        }
+        (out, gone)
+    }
+
     /// Does the renames: all of them, or none.
     pub fn apply(&mut self, renames: &[Rename]) -> Result<(), String> {
         let mut ways = Vec::new();
@@ -493,15 +510,22 @@ pub fn write_log(home: &Path, log: &Log) -> Result<(), String> {
     std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn read_kept(home: &Path) -> HashSet<u64> {
-    let text = std::fs::read_to_string(home.join(KEPT)).unwrap_or_default();
+pub fn kept_of(text: &str) -> HashSet<u64> {
     text.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()).collect()
 }
 
-pub fn write_kept(home: &Path, kept: &HashSet<u64>) -> Result<(), String> {
+pub fn kept_text(kept: &HashSet<u64>) -> String {
     let mut lines: Vec<String> = kept.iter().map(|m| format!("{m:016x}\n")).collect();
     lines.sort();
-    std::fs::write(home.join(KEPT), lines.concat()).map_err(|e| e.to_string())
+    lines.concat()
+}
+
+pub fn read_kept(home: &Path) -> HashSet<u64> {
+    kept_of(&std::fs::read_to_string(home.join(KEPT)).unwrap_or_default())
+}
+
+pub fn write_kept(home: &Path, kept: &HashSet<u64>) -> Result<(), String> {
+    std::fs::write(home.join(KEPT), kept_text(kept)).map_err(|e| e.to_string())
 }
 
 /// What is in `folder` (`""` for the top) of the sorted list `all`: the folders, then the files.
@@ -639,6 +663,25 @@ mod tests {
         index.apply(&all).unwrap();
         assert_eq!(who(&index, "meshes/1.nif"), ["B", "A"]);
         assert!(index.hidden_by_mod().is_empty());
+    }
+
+    #[test]
+    fn a_set_of_hidden_files_is_reached_from_any_other() {
+        let (_s, mut index) = made("towards", &[("A", true, &[("meshes/x.nif", "1"), ("meshes/y.nif", "1")]), ("B", true, &[("meshes/x.nif", "2")])]);
+        let set = |all: &[(&str, &str)]| -> BTreeSet<(String, String)> { all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        let first = set(&[("B", "meshes/x.nif")]);
+        let (files, gone) = index.towards(&first);
+        assert_eq!((files.len(), gone), (1, 0));
+        index.apply(&files).unwrap();
+        assert_eq!(index.hidden_now(), first);
+        assert!(index.towards(&first).0.is_empty());
+        // Another one, with a file and a mod that are not there.
+        let (files, gone) = index.towards(&set(&[("A", "meshes/y.nif"), ("A", "meshes/none.nif"), ("Gone", "meshes/x.nif")]));
+        assert_eq!((files.len(), gone), (2, 2));
+        index.apply(&files).unwrap();
+        assert_eq!(index.hidden_now(), set(&[("A", "meshes/y.nif")]));
+        index.apply(&index.towards(&BTreeSet::new()).0.clone()).unwrap();
+        assert!(index.hidden_now().is_empty());
     }
 
     #[test]

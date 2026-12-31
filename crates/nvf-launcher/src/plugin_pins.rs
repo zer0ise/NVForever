@@ -45,6 +45,11 @@ impl Pins {
         self.locks.is_empty() && self.anchors.is_empty()
     }
 
+    /// Each one held, with the number of a locked one.
+    pub fn all(&self) -> Vec<(String, Option<usize>)> {
+        self.locks.iter().map(|(n, at)| (n.clone(), Some(*at))).chain(self.anchors.iter().map(|n| (n.clone(), None))).collect()
+    }
+
     pub fn locked(&self, name: &str) -> Option<usize> {
         self.locks.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, at)| *at)
     }
