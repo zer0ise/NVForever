@@ -1,4 +1,4 @@
-//! The console's `xedit`: which record the selected thing is, written down for the launcher
+//! The console's `xfind`: which record the selected thing is, written down for the launcher
 //! (`xedit-go.txt` in NVForever's folder). The launcher takes the file away, opens xEdit on
 //! the player's list when it isn't open, and goes to the record there [design]. The plugin's
 //! name goes with the number, as xEdit's list may leave plugins out and count differently.
@@ -18,13 +18,13 @@ fn line<'a>(id: u32, name: impl Fn(usize) -> Option<&'a str>) -> Option<String> 
 fn write(dir: &Path, line: &str) -> Result<(), String> {
     // Whole or not at all: the launcher may look at any time.
     let (part, file) = (dir.join("xedit-go.part"), dir.join(GO));
-    std::fs::write(&part, line).and_then(|()| std::fs::rename(&part, &file)).map_err(|e| format!("xedit: {}: {e}", file.display()))
+    std::fs::write(&part, line).and_then(|()| std::fs::rename(&part, &file)).map_err(|e| format!("xfind: {}: {e}", file.display()))
 }
 
 /// Hands `id` to the launcher. What was handed over, in words.
 pub(super) fn send(d: &PlayData, id: u32) -> Result<String, String> {
     let line = line(id, |i| d.lo.plugins.get(i).map(|p| p.name.as_str())).ok_or("This was made while you played, so it's in no plugin and xEdit doesn't have it")?;
-    let dir = fnv_install::EngineHome::default_root().ok_or("xedit: there is no NVForever folder")?;
+    let dir = fnv_install::EngineHome::default_root().ok_or("xfind: there is no NVForever folder")?;
     write(&dir, &line)?;
     let (plugin, number) = line.split_once('\t').unwrap_or((&line, ""));
     Ok(format!("{number} of {plugin}"))
