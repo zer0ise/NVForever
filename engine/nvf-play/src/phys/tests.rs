@@ -6,6 +6,7 @@ use fnv_extender::traits::*;
 use super::*;
 use fnv_collide::{CollisionObject, Iso, Motion, Shape};
 use fnv_phys::{CharacterInput, PreparedRef, PreparedTerrain, RefPose};
+use fnv_sim::refs::PlacedRef;
 use fnv_sim::{FormStore, RefTable, SimConfig, World};
 use fnv_world::land::SIDE;
 use fnv_world::WorldIndex;
@@ -933,6 +934,61 @@ fn a_script_moved_fixed_reference_collides_at_its_new_pose() {
     // Where it was built now: nothing more.
     p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
     assert_eq!(p.refs_built, built + 1);
+}
+
+/// #10949: a crate the plugins place in a square that is not loaded, moved into the loaded
+/// one by a script, gets its collision there, awake; it survives its own square loading and
+/// unloading, comes back with the square it lies in, and is gone when moved to another place.
+#[test]
+fn a_placed_item_moved_in_from_an_unloaded_cell_gets_its_collision() {
+    let (here, home, house) = (0x202, 0x203, 0x204);
+    let mut ix = WorldIndex::default();
+    for (id, world, x) in [(here, Some(0x3C), 0), (home, Some(0x3C), 9), (house, None, 0)] {
+        ix.cells.insert(id, fnv_world::Cell { form_id: id, world, ..Default::default() });
+        if world.is_some() {
+            ix.worldspaces.entry(0x3C).or_default().grid.insert((x, 0), id);
+        }
+    }
+    let d = PlayData { index: Box::leak(Box::new(ix)), ..play_data() };
+    let id = fake_ref(9, 0, 5);
+    let mut sim = SimState::over_placed([PlacedRef { pos: [9.0 * CELL_SIZE + 3300.0, 2400.0, 400.0], cell: Some(FormId(home)), ..crate::sim::placed_ref(id) }]);
+    let (near, far) = (PhysCell::Exterior(0, 0), PhysCell::Exterior(9, 0));
+    let mut p = state(true);
+    p.worldspace = 0x3C;
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, near);
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.0);
+    p.admit_moved(&LoadCtx { d: &d, sim: &sim, data: None });
+    assert!(!p.has_collision(id), "in its own square, which is not loaded");
+    // MoveTo into the loaded square: the test's cells build a reference of the square asked.
+    let to = [2000.0, 600.0, 300.0];
+    {
+        let s = sim.world.get(FormId(id)).expect("placed");
+        (s.cell, s.pos) = (Some(FormId(here)), to);
+    }
+    p.fake = Some(|job| fake_cell(&Job { cell: if job.refs.len() == 1 { PhysCell::Exterior(9, 0) } else { job.cell }, refs: job.refs.clone(), land: None, lands: Default::default(), surface: job.surface, poses: job.poses.clone(), scales: job.scales.clone(), models: job.models.clone() }));
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.1);
+    let body = |p: &PhysState| p.world.ref_bodies(id).first().copied();
+    let b = body(&p).expect("it has its body now");
+    assert!((0..3).all(|i| (b.translation[i] - to[i]).abs() < 1e-2) && !b.sleeping, "{b:?}");
+    assert_eq!(p.ref_cell.get(&id), Some(&near));
+    assert!(p.placed_dynamic.contains_key(&id), "its fall is written back");
+    // Its own square comes and goes: the one body stays.
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, far);
+    assert_eq!(p.world.ref_bodies(id).len(), 1);
+    p.unload(far);
+    assert!(body(&p).is_some() && p.ref_cell.get(&id) == Some(&near));
+    // The square it lies in is left, and entered again.
+    p.unload(near);
+    assert!(body(&p).is_none() && !p.ref_cell.contains_key(&id));
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, near);
+    p.admit_moved(&LoadCtx { d: &d, sim: &sim, data: None });
+    assert!(body(&p).is_some(), "it lies there still");
+    // Into a house: nothing of it is left out here, and its own square does not bring it back.
+    sim.world.get(FormId(id)).expect("placed").cell = Some(FormId(house));
+    p.repose_ref(&LoadCtx { d: &d, sim: &sim, data: None }, id, 0.2);
+    assert!(body(&p).is_none() && !p.ref_cell.contains_key(&id));
+    p.load(&LoadCtx { d: &d, sim: &sim, data: None }, far);
+    assert!(body(&p).is_none(), "it is in the house");
 }
 
 /// JIP's ClampToGround (#9198): a fixed box raised 200 units by a script is put back on
