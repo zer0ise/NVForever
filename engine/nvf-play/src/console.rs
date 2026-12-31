@@ -40,6 +40,8 @@
 //!   unselects it.
 //! - Keys: Enter runs the line, Up/Down recall earlier lines, Page Up/Down scroll, `` ` ``
 //!   or Esc close it.
+//! - `xedit` hands the selected thing to the launcher, which opens xEdit at it; the things
+//!   clicked after it follow, until `xedit off` ([`to_xedit`]).
 //! - `editor` closes the console and switches editor mode on or off (`crate::editor`).
 //! - **Several statements on a line** (2026-10-19) [design; docs/design/console.md]: `;`
 //!   outside quotes ends a statement, so `player.additem f 100; tgm; coc Goodsprings` runs
@@ -55,6 +57,8 @@
 //! `NVF_PLAY_AIDS_FROM_SCRIPTS=1` the lines wait for the scripts to run); the line `click <x> <y>` clicks at that
 //! fraction of the window (0..1 from the top left), `wheel <steps>` turns the wheel (up
 //! positive), `close` closes the console.
+
+mod to_xedit;
 
 use crate::activate::pick::{self, RayHit};
 use crate::phys::PhysState;
@@ -466,6 +470,8 @@ pub struct Console {
     /// The references the last click's ray passed through, nearest first: the mouse
     /// wheel steps the selection along them ([`step_along`]).
     along: Vec<u32>,
+    /// `xedit` was said: each thing selected is handed to xEdit too ([`to_xedit`]).
+    xedit: bool,
     /// `rbat`: the statements recorded so far, while it records.
     recording: Option<Vec<String>>,
     /// `SetConsoleOuputFile`: the file every console line is added to.
@@ -996,7 +1002,7 @@ impl Console {
             "clear", "cls", "clr", "coc", "cow", "delhome", "editor",
             "help", "home", "load", "poker", "prid", "rbat", "repl", "save",
             "saves", "scof", "SetConsoleOuputFile", "sethome", "tcg",
-            "tgm", "ToggleCollisionGeometry",
+            "tgm", "ToggleCollisionGeometry", "xedit",
         ];
         let cycle = if let Some(cycle) = &mut self.completion {
             let len = cycle.names.len();
@@ -2101,6 +2107,19 @@ fn typing(
             },
             // `editor place <#n | Editor ID>` (a FormID is an `Op::Place`).
             "editor" if crate::editor::verb_is(rest, "place") && editor.on => editor.place_named = Some(rest[5..].trim().to_string()),
+            // The selected thing in xEdit, by way of the launcher (`to_xedit`).
+            "xedit" => {
+                c.xedit = !rest.eq_ignore_ascii_case("off");
+                let said = match c.selected {
+                    _ if !c.xedit => "xEdit no longer follows what you click".to_string(),
+                    None => "Click a thing in the world, and the launcher opens it in xEdit. xedit off stops it".to_string(),
+                    Some(id) => match to_xedit::send(&play.0, id) {
+                        Ok(what) => format!("{what} goes to xEdit, by way of the launcher. What you click next follows. xedit off stops it"),
+                        Err(e) => e,
+                    },
+                };
+                c.print(said);
+            }
             // Editor mode (`crate::editor`) takes the screen: the console closes.
             "editor" => {
                 editor.asked = true;
@@ -2244,7 +2263,7 @@ fn overlay_command(word: &str, homes_on: bool) -> bool {
     match word {
         "sethome" | "delhome" | "home" | "back" => homes_on,
         "cls" | "clear" | "clr" | "repl" | "coop.presence" | "coop.ledger" | "rbat" | "setconsoleouputfile"
-        | "scof" | "help" | "close" | "editor" | "bat" | "save" | "load" | "saves" | "tcg"
+        | "scof" | "help" | "close" | "editor" | "xedit" | "bat" | "save" | "load" | "saves" | "tcg"
         | "togglecollisiongeometry" | "click" | "wheel" | "poker" | "coc" | "cow" | "centeronworld"
         | "coe" | "centeronexterior" => true,
         _ => false,
@@ -2413,6 +2432,11 @@ fn replies(
 
 fn select(c: &mut Console, id: u32, d: &PlayData, sim: &SimState, rt: Option<&mut Runtime>) {
     c.selected = Some(id);
+    if c.xedit {
+        if let Err(e) = to_xedit::send(d, id) {
+            c.print(e);
+        }
+    }
     let lines = describe(id, d, sim, rt);
     c.selected_text = lines.join("   ");
     for l in lines {
